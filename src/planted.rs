@@ -179,9 +179,8 @@ mod tests {
     #[test]
     fn a_change_affects_its_package_and_every_dependent() {
         let packages = workspace();
-        let changed = |paths: &[&str]| -> BTreeSet<PathBuf> {
-            paths.iter().map(PathBuf::from).collect()
-        };
+        let changed =
+            |paths: &[&str]| -> BTreeSet<PathBuf> { paths.iter().map(PathBuf::from).collect() };
         let names = |set: Option<BTreeSet<String>>| -> Option<Vec<String>> {
             set.map(|s| s.into_iter().collect())
         };
@@ -196,11 +195,20 @@ mod tests {
         );
         // Documentation outside every package affects none.
         assert_eq!(
-            names(affected(root, &packages, &changed(&["README.md", "docs/a.md"]))),
+            names(affected(
+                root,
+                &packages,
+                &changed(&["README.md", "docs/a.md"])
+            )),
             Some(vec![])
         );
         // A workspace-wide build input affects all.
-        for wide in ["Cargo.lock", "Cargo.toml", ".cargo/config.toml", "rust-toolchain.toml"] {
+        for wide in [
+            "Cargo.lock",
+            "Cargo.toml",
+            ".cargo/config.toml",
+            "rust-toolchain.toml",
+        ] {
             assert_eq!(affected(root, &packages, &changed(&[wide])), None, "{wide}");
         }
     }

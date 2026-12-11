@@ -994,6 +994,7 @@ fn check(x: i32) -> bool
             source_roots: vec![directory.path().join("src")],
             is_verus: true,
             dependencies: Vec::new(),
+            features: Vec::new(),
         };
         let mut mutants = Vec::new();
         discover_file(
@@ -1092,6 +1093,7 @@ fn check(x: i32) -> bool
             source_roots: vec![directory.path().join("src")],
             is_verus: true,
             dependencies: Vec::new(),
+            features: Vec::new(),
         };
         let mut mutants = Vec::new();
         discover_file(

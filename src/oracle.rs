@@ -522,7 +522,10 @@ mod tests {
         let outcome = |code: Option<i32>, output: &str| classify(&m, code, false, output).0;
         // Verus rejects the sabotaged program.
         assert_eq!(
-            outcome(Some(1), "error: postcondition not satisfied\n --> app/src/lib.rs:3:5\n"),
+            outcome(
+                Some(1),
+                "error: postcondition not satisfied\n --> app/src/lib.rs:3:5\n"
+            ),
             Outcome::KilledByProof
         );
         assert_eq!(
@@ -531,15 +534,24 @@ mod tests {
         );
         // rustc rejects it with a coded error: the control is a type violation.
         assert_eq!(
-            outcome(Some(101), "error[E0308]: mismatched types\n --> app/src/lib.rs:9:1\n"),
+            outcome(
+                Some(101),
+                "error[E0308]: mismatched types\n --> app/src/lib.rs:9:1\n"
+            ),
             Outcome::KilledByType
         );
         assert_eq!(
-            outcome(Some(101), "   Compiling app\n  error[E0382]: use of moved value: `r`\n"),
+            outcome(
+                Some(101),
+                "   Compiling app\n  error[E0382]: use of moved value: `r`\n"
+            ),
             Outcome::KilledByType
         );
         // The sabotage built cleanly: the control is vacuous.
-        assert_eq!(outcome(Some(0), "verification results:: 9 verified, 0 errors"), Outcome::Survived);
+        assert_eq!(
+            outcome(Some(0), "verification results:: 9 verified, 0 errors"),
+            Outcome::Survived
+        );
         // Failures that say nothing about the program are never kills.
         for infra in [
             "error: Package `app v0.1.0 (/w/app)` does not have the feature `mut-skpi`",
@@ -550,7 +562,11 @@ mod tests {
             "error[Ex123]: not a rustc code",
             "",
         ] {
-            assert_eq!(outcome(Some(101), infra), Outcome::InfrastructureFailure, "{infra:?}");
+            assert_eq!(
+                outcome(Some(101), infra),
+                Outcome::InfrastructureFailure,
+                "{infra:?}"
+            );
         }
     }
 
@@ -559,7 +575,15 @@ mod tests {
         let m = planted();
         assert_eq!(
             expand(&m.oracle.command, &m, 0),
-            ["cargo", "verus", "build", "-p", "app", "--features", "mut-skip"]
+            [
+                "cargo",
+                "verus",
+                "build",
+                "-p",
+                "app",
+                "--features",
+                "mut-skip"
+            ]
         );
         // Other mutants expand it to nothing.
         let other = mutant(OracleKind::Verus);

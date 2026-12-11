@@ -96,7 +96,10 @@ fn proof_and_type_rejections_pass_the_run() {
     assert!(ok, "{stdout}");
     assert_eq!(
         pairs(&results),
-        [("mut-proof", "killed-by-proof"), ("mut-type", "killed-by-type")]
+        [
+            ("mut-proof", "killed-by-proof"),
+            ("mut-type", "killed-by-type")
+        ]
     );
 }
 
@@ -107,9 +110,15 @@ fn a_planted_feature_that_builds_fails_the_run_and_is_named() {
     assert!(!ok, "{stdout}");
     assert_eq!(
         pairs(&results),
-        [("mut-proof", "killed-by-proof"), ("mut-vacuous", "survived")]
+        [
+            ("mut-proof", "killed-by-proof"),
+            ("mut-vacuous", "survived")
+        ]
     );
-    assert!(stdout.contains("cargo feature `mut-vacuous` of app"), "{stdout}");
+    assert!(
+        stdout.contains("cargo feature `mut-vacuous` of app"),
+        "{stdout}"
+    );
 }
 
 /// Negative control for the classifier: a feature the build does not know is
@@ -127,9 +136,10 @@ fn an_unknown_feature_is_an_infrastructure_failure() {
 fn a_failing_clean_build_stops_the_run() {
     let project = project(&["mut-proof"]);
     let config = project.path().join(".verus-mutants.toml");
-    let text = fs::read_to_string(&config)
-        .unwrap()
-        .replace("baseline_command = [\"true\"]", "baseline_command = [\"false\"]");
+    let text = fs::read_to_string(&config).unwrap().replace(
+        "baseline_command = [\"true\"]",
+        "baseline_command = [\"false\"]",
+    );
     fs::write(&config, text).unwrap();
     let (ok, _, results) = run(project.path(), &["run", "--planted-only"]);
     assert!(!ok);

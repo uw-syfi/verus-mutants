@@ -450,7 +450,11 @@ fn execute_planted(
                 &log_root.join(format!("baseline-planted-{}.log", mutant.package)),
             )?;
         }
-        eprintln!("planted {}: --features {}", mutant.package, mutant.feature());
+        eprintln!(
+            "planted {}: --features {}",
+            mutant.package,
+            mutant.feature()
+        );
         let execution = oracle::execute(root, &target, &mutant, verification, 0)?;
         let log = PathBuf::from(format!("target/verus-mutants/logs/{}.log", mutant.id));
         fs::write(root.join(&log), &execution.output)?;
