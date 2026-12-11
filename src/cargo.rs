@@ -13,6 +13,8 @@ pub struct WorkspacePackage {
     pub is_verus: bool,
     /// Workspace members this package depends on (normal and build edges).
     pub dependencies: Vec<String>,
+    /// The package's Cargo features, sorted.
+    pub features: Vec<String>,
 }
 
 pub fn workspace_packages(root: &Path) -> Result<Vec<WorkspacePackage>> {
@@ -65,6 +67,7 @@ pub fn workspace_packages(root: &Path) -> Result<Vec<WorkspacePackage>> {
                 })
                 .map(|dependency| dependency.name.clone())
                 .collect(),
+            features: package.features.keys().cloned().collect(),
         });
     }
     Ok(packages)
@@ -124,6 +127,21 @@ pub fn verus_dependents(packages: &[WorkspacePackage], package: &str) -> Vec<Str
     found
 }
 
+/// `package` and every workspace package it transitively depends on.
+pub fn dependency_closure(packages: &[WorkspacePackage], package: &str) -> BTreeSet<String> {
+    let mut closure = BTreeSet::new();
+    let mut todo = vec![package.to_owned()];
+    while let Some(name) = todo.pop() {
+        if !closure.insert(name.clone()) {
+            continue;
+        }
+        if let Some(found) = packages.iter().find(|candidate| candidate.name == name) {
+            todo.extend(found.dependencies.iter().cloned());
+        }
+    }
+    closure
+}
+
 #[cfg(test)]
 mod tests {
     use super::workspace_packages;
@@ -158,6 +176,7 @@ mod tests {
             source_roots: Vec::new(),
             is_verus,
             dependencies: dependencies.iter().map(|d| d.to_string()).collect(),
+            features: Vec::new(),
         };
         let packages = [
             package("base", &[], true),

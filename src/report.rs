@@ -16,7 +16,7 @@ pub fn print_list(mutants: &[Mutant], json: bool) -> Result<()> {
                 mutant.id,
                 mutant.operator,
                 mutant.package,
-                mutant.function.as_deref().unwrap_or("<manual>"),
+                subject_name(mutant),
                 mutant.file.display()
             );
         }
@@ -61,6 +61,10 @@ pub fn publish(root: &Path, summary: &RunSummary, json_stdout: bool) -> Result<(
         }
         println!("  {} killed by tests", count(Outcome::KilledByTest));
         println!("  {} killed by policy", count(Outcome::KilledByPolicy));
+        println!(
+            "  {} killed by rustc (planted features)",
+            count(Outcome::KilledByType)
+        );
         println!("  {} survived", count(Outcome::Survived));
         println!(
             "  {} redundant (findings, not failures)",
@@ -74,7 +78,8 @@ pub fn publish(root: &Path, summary: &RunSummary, json_stdout: bool) -> Result<(
         );
         let killed = count(Outcome::KilledByProof)
             + count(Outcome::KilledByTest)
-            + count(Outcome::KilledByPolicy);
+            + count(Outcome::KilledByPolicy)
+            + count(Outcome::KilledByType);
         let survived = count(Outcome::Survived);
         if killed + survived > 0 {
             println!(
@@ -84,9 +89,24 @@ pub fn publish(root: &Path, summary: &RunSummary, json_stdout: bool) -> Result<(
         }
         print_section("Survivors", summary, Outcome::Survived);
         print_section("Redundant", summary, Outcome::Redundant);
+        print_section("Timed out", summary, Outcome::Timeout);
+        print_section(
+            "Infrastructure failures",
+            summary,
+            Outcome::InfrastructureFailure,
+        );
         println!("summary: {}", final_path.display());
     }
     Ok(())
+}
+
+/// The function a mutant edits, or what stands in for one.
+fn subject_name(mutant: &Mutant) -> &str {
+    match (&mutant.function, mutant.is_planted()) {
+        (Some(function), _) => function,
+        (None, true) => mutant.feature(),
+        (None, false) => "<manual>",
+    }
 }
 
 /// One line per result with this outcome, naming the function, the clause or
@@ -103,18 +123,27 @@ fn print_section(title: &str, summary: &RunSummary, outcome: Outcome) {
     println!("\n{title} ({}):", rows.len());
     for result in rows {
         let mutant = &result.mutant;
-        let subject = mutant
-            .detail
-            .clone()
-            .unwrap_or_else(|| format!("{} -> {}", mutant.original, mutant.replacement));
+        let subject = if mutant.is_planted() {
+            format!("cargo feature `{}` of {}", mutant.feature(), mutant.package)
+        } else {
+            mutant
+                .detail
+                .clone()
+                .unwrap_or_else(|| format!("{} -> {}", mutant.original, mutant.replacement))
+        };
         println!(
             "  {} {}::{} [{}] {}",
             mutant.operator,
             mutant.file.display(),
-            mutant.function.as_deref().unwrap_or("<manual>"),
+            subject_name(mutant),
             mutant.id,
             subject
         );
+        if outcome != Outcome::Survived && outcome != Outcome::Redundant {
+            if let Some(diagnostic) = &result.diagnostic {
+                println!("    {diagnostic} (log: {})", result.log.display());
+            }
+        }
         if !result.verified_packages.is_empty() {
             println!("    re-verified: {}", result.verified_packages.join(", "));
         }

@@ -15,6 +15,7 @@ use crate::discover;
 use crate::materialize;
 use crate::model::{Mutant, MutantResult, Outcome, RunSummary};
 use crate::oracle;
+use crate::planted;
 use crate::report;
 use crate::rust;
 
@@ -27,10 +28,49 @@ fn enable_redundancy(loaded: &mut config::LoadedConfig, all: bool, selected: &[S
     operators.dead_refusal |= wanted("dead-refusal");
 }
 
-pub fn list(manifest: &Path, json: bool, redundancy: bool) -> Result<()> {
+/// Which campaigns discovery includes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Selection {
+    /// Automatic, manual and (with a prefix) planted mutants.
+    #[default]
+    All,
+    ManualOnly,
+    AutomaticOnly,
+    PlantedOnly,
+}
+
+/// A `--feature-prefix` overrides `[planted_features] prefix`.
+fn set_feature_prefix(
+    loaded: &mut config::LoadedConfig,
+    prefix: Option<&str>,
+    selection: Selection,
+) -> Result<()> {
+    if let Some(prefix) = prefix {
+        loaded.config.planted_features.prefix = Some(prefix.to_owned());
+    }
+    let prefix = loaded.config.planted_features.prefix.as_deref();
+    anyhow::ensure!(
+        prefix.is_none_or(|p| !p.is_empty()),
+        "the planted feature prefix must not be empty"
+    );
+    anyhow::ensure!(
+        selection != Selection::PlantedOnly || prefix.is_some(),
+        "--planted-only needs --feature-prefix or [planted_features] prefix"
+    );
+    Ok(())
+}
+
+pub fn list(
+    manifest: &Path,
+    json: bool,
+    redundancy: bool,
+    feature_prefix: Option<&str>,
+    selection: Selection,
+) -> Result<()> {
     let mut loaded = config::load(manifest)?;
     enable_redundancy(&mut loaded, redundancy, &[]);
-    let mutants = discover_all(&loaded, false, false)?;
+    set_feature_prefix(&mut loaded, feature_prefix, selection)?;
+    let mutants = discover_all(&loaded, selection)?;
     report::print_list(&mutants, json)
 }
 
@@ -38,8 +78,8 @@ pub struct RunOptions<'a> {
     pub manifest: &'a Path,
     pub json: bool,
     pub redundancy: bool,
-    pub manual_only: bool,
-    pub automatic_only: bool,
+    pub selection: Selection,
+    pub feature_prefix: Option<&'a str>,
     pub fail_fast: bool,
     pub limit: Option<usize>,
     pub selected_ids: &'a [String],
@@ -59,8 +99,8 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         manifest,
         json,
         redundancy,
-        manual_only,
-        automatic_only,
+        selection,
+        feature_prefix,
         fail_fast,
         limit,
         selected_ids,
@@ -87,9 +127,10 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     }
     let mut loaded = config::load(manifest)?;
     enable_redundancy(&mut loaded, redundancy, selected_operators);
+    set_feature_prefix(&mut loaded, feature_prefix, selection)?;
     let root = &loaded.root;
     let accepted = baseline.map(baseline::load).transpose()?;
-    let mut mutants = discover_all(&loaded, manual_only, automatic_only)?;
+    let mut mutants = discover_all(&loaded, selection)?;
     let discovered = mutants.clone();
     if !selected_ids.is_empty() {
         let selected: BTreeSet<_> = selected_ids.iter().collect();
@@ -111,19 +152,14 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
             "selected automatic operators were not found: {missing:?}"
         );
     }
+    let scoped = in_diff.is_some() || !selected_files.is_empty();
     if let Some(reference) = in_diff {
         let changed = changed_files_since(root, reference)?;
-        let exhaustive: BTreeSet<_> = exhaustive_operators.iter().collect();
-        mutants.retain(|mutant| {
-            exhaustive.contains(&mutant.operator) || changed.contains(&mutant.file)
-        });
+        retain_in_scope(&mut mutants, root, &changed, exhaustive_operators)?;
     }
     if !selected_files.is_empty() {
-        let selected: BTreeSet<_> = selected_files.iter().collect();
-        let exhaustive: BTreeSet<_> = exhaustive_operators.iter().collect();
-        mutants.retain(|mutant| {
-            exhaustive.contains(&mutant.operator) || selected.contains(&mutant.file)
-        });
+        let selected: BTreeSet<PathBuf> = selected_files.iter().cloned().collect();
+        retain_in_scope(&mut mutants, root, &selected, exhaustive_operators)?;
     }
     if let Some(per_operator) = limit_per_operator {
         let exhaustive: BTreeSet<_> = exhaustive_operators.iter().collect();
@@ -146,17 +182,29 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     if let Some(limit) = limit {
         mutants.truncate(limit);
     }
+    if mutants.is_empty() && scoped {
+        // A change that touches no mutable code is not a failure.
+        println!("no mutants in the selected files or diff");
+        return Ok(());
+    }
     anyhow::ensure!(!mutants.is_empty(), "no mutants discovered");
     let digest = source_digest(root)?;
     let log_root = root.join("target/verus-mutants/logs");
     fs::create_dir_all(&log_root)?;
+    let (planted_mutants, mutants): (Vec<_>, Vec<_>) =
+        mutants.into_iter().partition(Mutant::is_planted);
+    let mut results = execute_planted(root, planted_mutants, &loaded.config, fail_fast)?;
+    let stopped = fail_fast && results.iter().any(stops_fail_fast);
+    let mutants = if stopped { Vec::new() } else { mutants };
     let dependents = dependents_of(&mutants, root)?;
     let worker_count = jobs.min(mutants.len());
     let mut assignments = vec![Vec::new(); worker_count];
     for (index, mutant) in mutants.into_iter().enumerate() {
         assignments[index % worker_count].push(mutant);
     }
-    let mut results = if worker_count == 1 {
+    results.extend(if worker_count == 0 {
+        Vec::new()
+    } else if worker_count == 1 {
         execute_worker(
             0,
             root,
@@ -185,7 +233,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
             }
             Ok(combined)
         })?
-    };
+    });
     results.sort_by(|left, right| left.mutant.id.cmp(&right.mutant.id));
     let summary = RunSummary {
         schema_version: 1,
@@ -213,7 +261,10 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         .filter(|result| {
             matches!(
                 result.outcome,
-                Outcome::KilledByProof | Outcome::KilledByTest | Outcome::KilledByPolicy
+                Outcome::KilledByProof
+                    | Outcome::KilledByTest
+                    | Outcome::KilledByPolicy
+                    | Outcome::KilledByType
             )
         })
         .count();
@@ -320,6 +371,111 @@ fn report_baseline(verdict: &baseline::Verdict) {
     }
 }
 
+fn stops_fail_fast(result: &MutantResult) -> bool {
+    matches!(
+        result.outcome,
+        Outcome::Survived | Outcome::Timeout | Outcome::InfrastructureFailure
+    )
+}
+
+/// Keeps the mutants a change to `changed` (workspace-relative files) can
+/// affect, plus every mutant of an exhaustive operator. A source mutant is in
+/// scope when its file changed; a planted feature when its package, or a
+/// workspace package it depends on, owns a changed file (see
+/// `planted::affected`).
+fn retain_in_scope(
+    mutants: &mut Vec<Mutant>,
+    root: &Path,
+    changed: &BTreeSet<PathBuf>,
+    exhaustive_operators: &[String],
+) -> Result<()> {
+    let affected = if mutants.iter().any(Mutant::is_planted) {
+        planted::affected(root, &cargo::workspace_packages(root)?, changed)
+    } else {
+        Some(BTreeSet::new())
+    };
+    let exhaustive: BTreeSet<_> = exhaustive_operators.iter().collect();
+    mutants.retain(|mutant| {
+        exhaustive.contains(&mutant.operator)
+            || if mutant.is_planted() {
+                affected
+                    .as_ref()
+                    .is_none_or(|packages| packages.contains(&mutant.package))
+            } else {
+                changed.contains(&mutant.file)
+            }
+    });
+    Ok(())
+}
+
+/// The Cargo target directory for in-place builds: `CARGO_TARGET_DIR` when
+/// set (relative to the workspace root), else `target/` in the workspace.
+fn in_place_target(root: &Path) -> PathBuf {
+    match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) if !dir.is_empty() => root.join(dir),
+        _ => root.join("target"),
+    }
+}
+
+/// Runs planted features one at a time in the project's own tree and Cargo
+/// target directory: they edit no file, so they need no isolated copy, and an
+/// already-built workspace stays warm. Each package is first built without its
+/// features (`[planted_features] baseline_command`, exit status only); a
+/// planted kill means nothing if the clean package fails too.
+fn execute_planted(
+    root: &Path,
+    mutants: Vec<Mutant>,
+    config: &config::Config,
+    fail_fast: bool,
+) -> Result<Vec<MutantResult>> {
+    let mut results = Vec::new();
+    if mutants.is_empty() {
+        return Ok(results);
+    }
+    let target = in_place_target(root);
+    let verification = &config.verification;
+    let log_root = root.join("target/verus-mutants/logs");
+    let mut clean = BTreeSet::new();
+    for mutant in mutants {
+        if clean.insert(mutant.package.clone()) {
+            let command = oracle::expand(&config.planted_features.baseline_command, &mutant, 0);
+            eprintln!("planted baseline: {}", command.join(" "));
+            oracle::baseline(
+                root,
+                &target,
+                &command,
+                verification.baseline_timeout(),
+                &crate::model::OracleKind::Command,
+                None,
+                &log_root.join(format!("baseline-planted-{}.log", mutant.package)),
+            )?;
+        }
+        eprintln!("planted {}: --features {}", mutant.package, mutant.feature());
+        let execution = oracle::execute(root, &target, &mutant, verification, 0)?;
+        let log = PathBuf::from(format!("target/verus-mutants/logs/{}.log", mutant.id));
+        fs::write(root.join(&log), &execution.output)?;
+        eprintln!(
+            "planted   {:?} ({:.2}s)",
+            execution.outcome, execution.elapsed_seconds
+        );
+        results.push(MutantResult {
+            mutant,
+            outcome: execution.outcome,
+            command: execution.command,
+            returncode: execution.returncode,
+            elapsed_seconds: execution.elapsed_seconds,
+            diagnostic: execution.diagnostic,
+            kill: execution.kill,
+            verified_packages: Vec::new(),
+            log,
+        });
+        if fail_fast && results.last().is_some_and(stops_fail_fast) {
+            break;
+        }
+    }
+    Ok(results)
+}
+
 fn execute_worker(
     worker: usize,
     root: &Path,
@@ -381,10 +537,6 @@ fn execute_worker(
             "worker {worker}   {:?} ({:.2}s)",
             execution.outcome, execution.elapsed_seconds
         );
-        let stop = matches!(
-            execution.outcome,
-            Outcome::Survived | Outcome::Timeout | Outcome::InfrastructureFailure
-        );
         results.push(MutantResult {
             mutant,
             outcome: execution.outcome,
@@ -396,7 +548,7 @@ fn execute_worker(
             verified_packages,
             log,
         });
-        if fail_fast && stop {
+        if fail_fast && results.last().is_some_and(stops_fail_fast) {
             break;
         }
     }
@@ -440,11 +592,12 @@ fn changed_files_since(root: &Path, reference: &str) -> Result<BTreeSet<PathBuf>
     Ok(changed)
 }
 
-fn discover_all(
-    loaded: &config::LoadedConfig,
-    manual_only: bool,
-    automatic_only: bool,
-) -> Result<Vec<Mutant>> {
+fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<Vec<Mutant>> {
+    let manual_only = selection == Selection::ManualOnly;
+    let automatic = matches!(selection, Selection::All | Selection::AutomaticOnly);
+    let manual = matches!(selection, Selection::All | Selection::ManualOnly);
+    let prefix = loaded.config.planted_features.prefix.as_deref();
+    let planted = prefix.is_some() && matches!(selection, Selection::All | Selection::PlantedOnly);
     let mut mutants = Vec::new();
     let needs_packages = !manual_only
         || loaded
@@ -457,7 +610,15 @@ fn discover_all(
     } else {
         Vec::new()
     };
-    if !manual_only {
+    if let (true, Some(prefix)) = (planted, prefix) {
+        mutants.extend(planted::mutants(
+            &loaded.root,
+            &packages,
+            prefix,
+            &loaded.config.planted_features,
+        ));
+    }
+    if automatic {
         let verified: Vec<_> = packages
             .iter()
             .filter(|package| package.is_verus)
@@ -477,7 +638,7 @@ fn discover_all(
             &loaded.config.rust_mutants,
         )?);
     }
-    if !automatic_only {
+    if manual {
         for configured in loaded.config.manual_mutants.clone() {
             mutants.push(configured.into_mutant(&loaded.root, &packages)?);
         }
@@ -663,7 +824,7 @@ mod tests {
     fn baseline_command_expands_package_per_mutant_package() {
         let project = project();
         let loaded = config::load(project.path()).unwrap();
-        let mutants = discover_all(&loaded, false, false).unwrap();
+        let mutants = discover_all(&loaded, super::Selection::All).unwrap();
         let verification = config::VerificationConfig {
             baseline_command: vec!["verify".into(), "-p".into(), "{package}".into()],
             ..config::VerificationConfig::default()
@@ -680,7 +841,7 @@ mod tests {
         let project = project();
         fs::create_dir_all(project.path().join("target/verus-mutants/logs")).unwrap();
         let loaded = config::load(project.path()).unwrap();
-        let mut mutants = discover_all(&loaded, false, false).unwrap();
+        let mut mutants = discover_all(&loaded, super::Selection::All).unwrap();
         mutants.truncate(1);
         let sh = |script: &str| vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()];
         let mut verification = config::VerificationConfig {
@@ -719,7 +880,7 @@ mod tests {
     fn zero_config_discovers_exec_mutants() {
         let project = project();
         let loaded = config::load(project.path()).unwrap();
-        let mutants = discover_all(&loaded, false, false).unwrap();
+        let mutants = discover_all(&loaded, super::Selection::All).unwrap();
 
         assert!(!mutants.is_empty());
         assert!(mutants.iter().all(|mutant| {
@@ -748,7 +909,7 @@ with = "true"
         )
         .unwrap();
         let loaded = config::load(project.path()).unwrap();
-        let mutants = discover_all(&loaded, true, false).unwrap();
+        let mutants = discover_all(&loaded, super::Selection::ManualOnly).unwrap();
 
         assert_eq!(mutants.len(), 1);
         assert_eq!(mutants[0].package, "fixture");

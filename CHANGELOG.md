@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0
+
+- Planted features: `--feature-prefix PREFIX` (or `[planted_features]
+  prefix`) turns every Cargo feature whose name starts with `PREFIX` into a
+  negative control that must make its package's build fail; `--planted-only`
+  runs just those. They run in place, one at a time, after one clean build
+  per package. A failed proof is `killed-by-proof`, a coded rustc error is the
+  new outcome `killed-by-type`, a clean build is `survived`, and anything else
+  (an unknown feature, a manifest error) is an `infrastructure-failure`.
+  Commands take a `{feature}` placeholder.
+- `--in-diff` and `--file` scope planted features by package: a change to a
+  package or to a workspace package it depends on keeps its features.
+- A diff-scoped run (`--in-diff`, `--file`) with no mutant in scope now
+  succeeds with nothing to run instead of failing with "no mutants
+  discovered".
+- The terminal report lists timed-out and infrastructure-failure mutants with
+  their first error and log, as it did survivors.
+
 ## 0.3.2
 
 - `[verification] baseline_timeout_seconds` sets a separate wall-clock limit

@@ -55,6 +55,11 @@ depends_on = []
 path = "config"
 depends_on = ["cargo", "model"]
 
+# Planted negative controls come from Cargo metadata only; they are not parsed.
+[[crate.module]]
+path = "planted"
+depends_on = ["cargo", "config", "model"]
+
 [[crate.module]]
 path = "materialize"
 depends_on = ["model"]
@@ -71,7 +76,7 @@ depends_on = ["model"]
 # The orchestrator. It reaches Verus output only through `oracle`.
 [[crate.module]]
 path = "runner"
-depends_on = ["baseline", "cargo", "config", "discover", "materialize", "model", "oracle", "report", "rust"]
+depends_on = ["baseline", "cargo", "config", "discover", "materialize", "model", "oracle", "planted", "report", "rust"]
 
 # Source syntax: one `verus_syn` release parses every supported Verus release,
 # and only discovery may use it.

@@ -19,13 +19,14 @@ pub struct Execution {
     pub kill: Option<KillLocation>,
 }
 
-/// Expands `{package}`, `{module}`, `{function}` and `{worker}` in a command
-/// template for one mutant on one worker.
+/// Expands `{package}`, `{module}`, `{function}`, `{feature}` and `{worker}`
+/// in a command template for one mutant on one worker.
 ///
 /// `{module}` is the Verus module path of the mutated file, derived from its
 /// path below `src/` (`src/a/b.rs` and `src/a/b/mod.rs` give `a::b`). For
 /// `lib.rs` and `main.rs` it is the package's crate name. `{function}` is the
-/// mutated function, empty for manual mutants.
+/// mutated function, empty for manual mutants. `{feature}` is a planted
+/// mutant's Cargo feature, empty for the others.
 pub fn expand(template: &[String], mutant: &Mutant, worker: usize) -> Vec<String> {
     let package = mutant.oracle.package.as_deref().unwrap_or(&mutant.package);
     let module = module_path(mutant);
@@ -37,6 +38,7 @@ pub fn expand(template: &[String], mutant: &Mutant, worker: usize) -> Vec<String
             part.replace("{package}", package)
                 .replace("{module}", &module)
                 .replace("{function}", function)
+                .replace("{feature}", mutant.feature())
                 .replace("{worker}", &worker)
         })
         .collect()
@@ -315,6 +317,9 @@ fn classify(
     if returncode == Some(0) {
         return (Outcome::Survived, None);
     }
+    if mutant.is_planted() {
+        return classify_planted(output);
+    }
     match mutant.oracle.kind {
         OracleKind::Verus => {
             // A verification command may compose Verus with executable
@@ -365,6 +370,32 @@ fn classify(
             }
         }
     }
+}
+
+/// A planted feature is killed only by a recognized rejection of the program:
+/// a failed Verus obligation, or a coded rustc error (`error[E0308]`, a type,
+/// borrow or ownership violation). Anything else, such as an unknown feature,
+/// a manifest error or a missing tool, is an infrastructure failure, never a
+/// kill: a typo in a feature name must not pass as a working control.
+fn classify_planted(output: &str) -> (Outcome, Option<String>) {
+    if let Some(kind) = adapters::proof_failure(output) {
+        (Outcome::KilledByProof, Some(kind.into()))
+    } else if let Some(line) = rustc_coded_error(output) {
+        (Outcome::KilledByType, Some(line.to_owned()))
+    } else {
+        (Outcome::InfrastructureFailure, first_error(output))
+    }
+}
+
+/// The first `error[E....]` line rustc printed. The code is what separates a
+/// compiler rejection of the source from a Cargo or tool error, which rustc
+/// never prints with a code.
+fn rustc_coded_error(output: &str) -> Option<&str> {
+    output.lines().map(str::trim_start).find(|line| {
+        line.strip_prefix("error[E")
+            .and_then(|rest| rest.split_once(']'))
+            .is_some_and(|(code, _)| code.len() == 4 && code.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 fn passed_test_count(output: &str) -> usize {
@@ -419,6 +450,7 @@ fn tail(text: &str, bytes: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{baseline, bind_paths, classify, error_excerpt, expand, passed_test_count};
+    use crate::config::PlantedFeaturesConfig;
     use crate::model::{Campaign, Mutant, OracleKind, OracleSpec, Outcome};
     use std::path::PathBuf;
 
@@ -470,6 +502,68 @@ mod tests {
             "error[E0308]: mismatched types",
         );
         assert_eq!(compile.0, Outcome::Invalid);
+    }
+
+    fn planted() -> Mutant {
+        let mut m = mutant(OracleKind::Verus);
+        m.campaign = Campaign::Planted;
+        m.operator = "planted-feature".into();
+        m.package = "app".into();
+        m.file = PathBuf::from("app/Cargo.toml");
+        m.original = String::new();
+        m.replacement = "mut-skip".into();
+        m.oracle.command = PlantedFeaturesConfig::default().command;
+        m
+    }
+
+    #[test]
+    fn a_planted_feature_is_killed_only_by_a_real_rejection() {
+        let m = planted();
+        let outcome = |code: Option<i32>, output: &str| classify(&m, code, false, output).0;
+        // Verus rejects the sabotaged program.
+        assert_eq!(
+            outcome(Some(1), "error: postcondition not satisfied\n --> app/src/lib.rs:3:5\n"),
+            Outcome::KilledByProof
+        );
+        assert_eq!(
+            outcome(Some(1), "verification results:: 9 verified, 2 errors\n"),
+            Outcome::KilledByProof
+        );
+        // rustc rejects it with a coded error: the control is a type violation.
+        assert_eq!(
+            outcome(Some(101), "error[E0308]: mismatched types\n --> app/src/lib.rs:9:1\n"),
+            Outcome::KilledByType
+        );
+        assert_eq!(
+            outcome(Some(101), "   Compiling app\n  error[E0382]: use of moved value: `r`\n"),
+            Outcome::KilledByType
+        );
+        // The sabotage built cleanly: the control is vacuous.
+        assert_eq!(outcome(Some(0), "verification results:: 9 verified, 0 errors"), Outcome::Survived);
+        // Failures that say nothing about the program are never kills.
+        for infra in [
+            "error: Package `app v0.1.0 (/w/app)` does not have the feature `mut-skpi`",
+            "error: none of the selected packages contains this feature: mut-skip",
+            "error: failed to parse manifest at `/w/app/Cargo.toml`",
+            "error: no such command: `verus`",
+            "error: could not compile `app` (lib) due to 1 previous error",
+            "error[Ex123]: not a rustc code",
+            "",
+        ] {
+            assert_eq!(outcome(Some(101), infra), Outcome::InfrastructureFailure, "{infra:?}");
+        }
+    }
+
+    #[test]
+    fn the_feature_placeholder_names_the_planted_feature() {
+        let m = planted();
+        assert_eq!(
+            expand(&m.oracle.command, &m, 0),
+            ["cargo", "verus", "build", "-p", "app", "--features", "mut-skip"]
+        );
+        // Other mutants expand it to nothing.
+        let other = mutant(OracleKind::Verus);
+        assert_eq!(expand(&["f={feature}".to_owned()], &other, 0), ["f="]);
     }
 
     #[test]
