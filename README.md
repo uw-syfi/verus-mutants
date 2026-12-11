@@ -327,8 +327,9 @@ clean once with `baseline_command`, which must succeed.
 
 A planted feature passes only when the build fails for a recognized reason:
 `killed-by-proof` (a failed Verus obligation, as for other mutants) or
-`killed-by-type` (a coded rustc error such as `error[E0308]`, for controls
-that are type, borrow or ownership violations). A clean build is `survived`
+`killed-by-compiler` (a compiler error located in a `.rs` file: rustc's type,
+borrow and ownership checks, or Verus's mode and visibility checks, for
+controls that forge a capability or misuse a value). A clean build is `survived`
 and fails the run. Any other failure, such as an unknown feature (a typo in a
 control's name), a manifest error or a missing tool, is an
 `infrastructure-failure` and also fails the run: it is never counted as a kill.
@@ -417,7 +418,8 @@ Results have distinct meanings:
   proof diagnostic.
 - `killed-by-test` or `killed-by-policy`: a configured dynamic or structural
   oracle rejected it.
-- `killed-by-type`: rustc rejected a planted feature with a coded error.
+- `killed-by-compiler`: the compiler rejected a planted feature with an error
+  located in a source file.
 - `survived`: the oracle accepted the mutant. This is the result to inspect.
 - `redundant`: a redundancy-operator mutant that still verified (see above).
 - `invalid`: the edit did not produce a type-correct, supported Verus program.

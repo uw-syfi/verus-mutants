@@ -27,7 +27,7 @@ fn project(features: &[&str]) -> tempfile::TempDir {
     fs::write(root.join("app/src/lib.rs"), "pub fn f() {}\n").unwrap();
     let script = "case {feature} in \
          mut-proof) echo 'error: postcondition not satisfied'; echo ' --> app/src/lib.rs:1:1'; exit 1;; \
-         mut-type) echo 'error[E0308]: mismatched types'; exit 101;; \
+         mut-type) echo 'error[E0308]: mismatched types'; echo ' --> app/src/lib.rs:1:1'; exit 101;; \
          mut-vacuous) echo 'verification results:: 3 verified, 0 errors'; exit 0;; \
          *) echo 'error: Package `app` does not have the feature `{feature}`'; exit 101;; esac";
     fs::write(
@@ -98,7 +98,7 @@ fn proof_and_type_rejections_pass_the_run() {
         pairs(&results),
         [
             ("mut-proof", "killed-by-proof"),
-            ("mut-type", "killed-by-type")
+            ("mut-type", "killed-by-compiler")
         ]
     );
 }

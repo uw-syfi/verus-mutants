@@ -373,29 +373,46 @@ fn classify(
 }
 
 /// A planted feature is killed only by a recognized rejection of the program:
-/// a failed Verus obligation, or a coded rustc error (`error[E0308]`, a type,
-/// borrow or ownership violation). Anything else, such as an unknown feature,
-/// a manifest error or a missing tool, is an infrastructure failure, never a
-/// kill: a typo in a feature name must not pass as a working control.
+/// a failed Verus obligation, or a compiler error located in a Rust source
+/// file (rustc's type, borrow and ownership checks, and Verus's own mode and
+/// visibility checks, which run before verification). Anything else, such as
+/// an unknown feature, a manifest error or a missing tool, is an
+/// infrastructure failure, never a kill: a typo in a feature name must not
+/// pass as a working control.
 fn classify_planted(output: &str) -> (Outcome, Option<String>) {
     if let Some(kind) = adapters::proof_failure(output) {
         (Outcome::KilledByProof, Some(kind.into()))
-    } else if let Some(line) = rustc_coded_error(output) {
-        (Outcome::KilledByType, Some(line.to_owned()))
+    } else if let Some(line) = source_error(output) {
+        (Outcome::KilledByCompiler, Some(line.to_owned()))
     } else {
         (Outcome::InfrastructureFailure, first_error(output))
     }
 }
 
-/// The first `error[E....]` line rustc printed. The code is what separates a
-/// compiler rejection of the source from a Cargo or tool error, which rustc
-/// never prints with a code.
-fn rustc_coded_error(output: &str) -> Option<&str> {
-    output.lines().map(str::trim_start).find(|line| {
-        line.strip_prefix("error[E")
-            .and_then(|rest| rest.split_once(']'))
-            .is_some_and(|(code, _)| code.len() == 4 && code.bytes().all(|b| b.is_ascii_digit()))
-    })
+/// The first `error` diagnostic whose primary span (the ` --> ` line after
+/// it) is in a `.rs` file: the compiler rejected the source. Cargo and tool
+/// errors (unknown features, manifests, missing commands) carry no source
+/// span, and a manifest span names `Cargo.toml`.
+fn source_error(output: &str) -> Option<&str> {
+    let mut lines = output.lines().map(str::trim_start).peekable();
+    while let Some(line) = lines.next() {
+        if !(line.starts_with("error:") || line.starts_with("error[")) {
+            continue;
+        }
+        let in_source = lines
+            .peek()
+            .and_then(|next| next.strip_prefix("--> "))
+            .is_some_and(|span| {
+                let mut parts = span.trim_end().rsplitn(3, ':');
+                let column = parts.next().is_some_and(|c| c.parse::<usize>().is_ok());
+                let row = parts.next().is_some_and(|r| r.parse::<usize>().is_ok());
+                column && row && parts.next().is_some_and(|file| file.ends_with(".rs"))
+            });
+        if in_source {
+            return Some(line);
+        }
+    }
+    None
 }
 
 fn passed_test_count(output: &str) -> usize {
@@ -532,21 +549,15 @@ mod tests {
             outcome(Some(1), "verification results:: 9 verified, 2 errors\n"),
             Outcome::KilledByProof
         );
-        // rustc rejects it with a coded error: the control is a type violation.
-        assert_eq!(
-            outcome(
-                Some(101),
-                "error[E0308]: mismatched types\n --> app/src/lib.rs:9:1\n"
-            ),
-            Outcome::KilledByType
-        );
-        assert_eq!(
-            outcome(
-                Some(101),
-                "   Compiling app\n  error[E0382]: use of moved value: `r`\n"
-            ),
-            Outcome::KilledByType
-        );
+        // The compiler rejects the source: a rustc type or ownership error,
+        // or a Verus mode or visibility error before verification.
+        for rejected in [
+            "error[E0308]: mismatched types\n --> app/src/lib.rs:9:1\n",
+            "   Compiling app\n  error[E0382]: use of moved value: `r`\n   --> app/src/a.rs:4:13\n",
+            "error: disallowed: constructor for an opaque datatype\n   --> engines/m/src/sync.rs:88:9\n",
+        ] {
+            assert_eq!(outcome(Some(101), rejected), Outcome::KilledByCompiler, "{rejected}");
+        }
         // The sabotage built cleanly: the control is vacuous.
         assert_eq!(
             outcome(Some(0), "verification results:: 9 verified, 0 errors"),
@@ -559,7 +570,10 @@ mod tests {
             "error: failed to parse manifest at `/w/app/Cargo.toml`",
             "error: no such command: `verus`",
             "error: could not compile `app` (lib) due to 1 previous error",
-            "error[Ex123]: not a rustc code",
+            // No source span: says nothing about the program.
+            "error[E0308]: mismatched types",
+            "error: unused manifest key\n --> app/Cargo.toml:7:1",
+            "error: failed\n --> app/src/lib.rs",
             "",
         ] {
             assert_eq!(

@@ -289,7 +289,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
                 Outcome::KilledByProof
                     | Outcome::KilledByTest
                     | Outcome::KilledByPolicy
-                    | Outcome::KilledByType
+                    | Outcome::KilledByCompiler
             )
         })
         .count();

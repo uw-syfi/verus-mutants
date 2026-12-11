@@ -87,9 +87,10 @@ pub enum Outcome {
     KilledByProof,
     KilledByTest,
     KilledByPolicy,
-    /// A planted feature rustc rejected with a coded error (`error[E....]`):
-    /// the planted control is a type, borrow or ownership violation.
-    KilledByType,
+    /// The compiler rejected a planted feature with an error located in a
+    /// source file: rustc's type, borrow or ownership checks, or Verus's mode
+    /// and visibility checks before verification.
+    KilledByCompiler,
     Survived,
     /// A redundancy mutant that still verified: a finding, not a failure.
     Redundant,

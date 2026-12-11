@@ -62,8 +62,8 @@ pub fn publish(root: &Path, summary: &RunSummary, json_stdout: bool) -> Result<(
         println!("  {} killed by tests", count(Outcome::KilledByTest));
         println!("  {} killed by policy", count(Outcome::KilledByPolicy));
         println!(
-            "  {} killed by rustc (planted features)",
-            count(Outcome::KilledByType)
+            "  {} killed by the compiler (planted features)",
+            count(Outcome::KilledByCompiler)
         );
         println!("  {} survived", count(Outcome::Survived));
         println!(
@@ -79,7 +79,7 @@ pub fn publish(root: &Path, summary: &RunSummary, json_stdout: bool) -> Result<(
         let killed = count(Outcome::KilledByProof)
             + count(Outcome::KilledByTest)
             + count(Outcome::KilledByPolicy)
-            + count(Outcome::KilledByType);
+            + count(Outcome::KilledByCompiler);
         let survived = count(Outcome::Survived);
         if killed + survived > 0 {
             println!(

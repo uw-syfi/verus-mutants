@@ -6,8 +6,9 @@
   prefix`) turns every Cargo feature whose name starts with `PREFIX` into a
   negative control that must make its package's build fail; `--planted-only`
   runs just those. They run in place, one at a time, after one clean build
-  per package. A failed proof is `killed-by-proof`, a coded rustc error is the
-  new outcome `killed-by-type`, a clean build is `survived`, and anything else
+  per package. A failed proof is `killed-by-proof`, a compiler error located in a
+  `.rs` file (rustc, or Verus's mode checks) is the
+  new outcome `killed-by-compiler`, a clean build is `survived`, and anything else
   (an unknown feature, a manifest error) is an `infrastructure-failure`.
   Commands take a `{feature}` placeholder.
 - `-p NAME` (`--package`, repeatable) on `list` and `run` keeps only those
