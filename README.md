@@ -271,6 +271,8 @@ be the only oracle. The inventory command, production feature matrix, and
 architecture oracle remain project inputs because a generic mutation engine
 cannot infer those policies.
 
+Repeat `-p NAME` (`--package`) to keep only those workspace packages' mutants;
+a name that is not a workspace package is an error.
 Use repeated `--operator` arguments to focus an operator class, or
 `--limit-per-operator N` for a deterministic sample from every package/operator
 pair. Repeat `--exhaustive-operator NAME` to keep every mutant for a small,
@@ -306,6 +308,7 @@ feature name starts with `PREFIX`; `--planted-only` runs just those:
 cargo verus-mutants list --planted-only --feature-prefix mut-
 cargo verus-mutants run --planted-only --feature-prefix mut-
 cargo verus-mutants run --planted-only --feature-prefix mut- --in-diff origin/main
+cargo verus-mutants run --planted-only --feature-prefix mut- -p my-crate
 ```
 
 ```toml

@@ -10,6 +10,8 @@
   new outcome `killed-by-type`, a clean build is `survived`, and anything else
   (an unknown feature, a manifest error) is an `infrastructure-failure`.
   Commands take a `{feature}` placeholder.
+- `-p NAME` (`--package`, repeatable) on `list` and `run` keeps only those
+  workspace packages' mutants; an unknown name is an error.
 - `--in-diff` and `--file` scope planted features by package: a change to a
   package or to a workspace package it depends on keeps its features.
 - A diff-scoped run (`--in-diff`, `--file`) with no mutant in scope now

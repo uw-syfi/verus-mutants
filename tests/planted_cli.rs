@@ -159,3 +159,13 @@ fn planted_only_needs_a_prefix() {
     assert!(ok, "{stdout}");
     assert!(stdout.contains("PF-app.mut-proof"), "{stdout}");
 }
+
+#[test]
+fn package_filter_selects_and_rejects_unknown_names() {
+    let project = project(&["mut-proof"]);
+    let (ok, stdout, _) = run(project.path(), &["list", "--planted-only", "-p", "app"]);
+    assert!(ok, "{stdout}");
+    assert!(stdout.contains("1 mutants"), "{stdout}");
+    let (ok, _, _) = run(project.path(), &["list", "--planted-only", "-p", "apq"]);
+    assert!(!ok, "a misspelled package must fail");
+}

@@ -65,13 +65,35 @@ pub fn list(
     json: bool,
     redundancy: bool,
     feature_prefix: Option<&str>,
+    selected_packages: &[String],
     selection: Selection,
 ) -> Result<()> {
     let mut loaded = config::load(manifest)?;
     enable_redundancy(&mut loaded, redundancy, &[]);
     set_feature_prefix(&mut loaded, feature_prefix, selection)?;
-    let mutants = discover_all(&loaded, selection)?;
+    let mut mutants = discover_all(&loaded, selection)?;
+    retain_packages(&mut mutants, &loaded.root, selected_packages)?;
     report::print_list(&mutants, json)
+}
+
+/// Keeps the mutants of `selected` packages (all when empty). Every name must
+/// be a workspace package: a misspelled package must not select nothing and
+/// pass.
+fn retain_packages(mutants: &mut Vec<Mutant>, root: &Path, selected: &[String]) -> Result<()> {
+    if selected.is_empty() {
+        return Ok(());
+    }
+    let known: BTreeSet<String> = cargo::workspace_packages(root)?
+        .into_iter()
+        .map(|package| package.name)
+        .collect();
+    let unknown: Vec<_> = selected
+        .iter()
+        .filter(|name| !known.contains(*name))
+        .collect();
+    anyhow::ensure!(unknown.is_empty(), "not workspace packages: {unknown:?}");
+    mutants.retain(|mutant| selected.contains(&mutant.package));
+    Ok(())
 }
 
 pub struct RunOptions<'a> {
@@ -80,6 +102,7 @@ pub struct RunOptions<'a> {
     pub redundancy: bool,
     pub selection: Selection,
     pub feature_prefix: Option<&'a str>,
+    pub selected_packages: &'a [String],
     pub fail_fast: bool,
     pub limit: Option<usize>,
     pub selected_ids: &'a [String],
@@ -101,6 +124,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         redundancy,
         selection,
         feature_prefix,
+        selected_packages,
         fail_fast,
         limit,
         selected_ids,
@@ -131,6 +155,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     let root = &loaded.root;
     let accepted = baseline.map(baseline::load).transpose()?;
     let mut mutants = discover_all(&loaded, selection)?;
+    retain_packages(&mut mutants, root, selected_packages)?;
     let discovered = mutants.clone();
     if !selected_ids.is_empty() {
         let selected: BTreeSet<_> = selected_ids.iter().collect();

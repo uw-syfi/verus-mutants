@@ -54,6 +54,9 @@ struct CommonArgs {
     /// fail. Overrides `[planted_features] prefix`.
     #[arg(long, value_name = "PREFIX")]
     feature_prefix: Option<String>,
+    /// Only mutants of this workspace package. May be repeated.
+    #[arg(short = 'p', long = "package", value_name = "NAME")]
+    packages: Vec<String>,
     /// Only the planted features (needs a prefix).
     #[arg(long)]
     planted_only: bool,
@@ -128,6 +131,7 @@ fn main() -> Result<()> {
                 json: false,
                 redundancy: false,
                 feature_prefix: None,
+                packages: Vec::new(),
                 planted_only: false,
             },
             manual_only: false,
@@ -151,6 +155,7 @@ fn main() -> Result<()> {
             args.json,
             args.redundancy,
             args.feature_prefix.as_deref(),
+            &args.packages,
             if args.planted_only {
                 runner::Selection::PlantedOnly
             } else {
@@ -171,6 +176,7 @@ fn main() -> Result<()> {
                 runner::Selection::All
             },
             feature_prefix: args.common.feature_prefix.as_deref(),
+            selected_packages: &args.common.packages,
             fail_fast: args.fail_fast,
             limit: args.limit,
             selected_ids: &args.mutants,
