@@ -8,6 +8,9 @@ pub enum Campaign {
     Exec,
     Rust,
     Manual,
+    /// A Cargo feature the project planted as a negative control: building the
+    /// package with it must fail. Nothing is edited.
+    Planted,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -36,6 +39,8 @@ pub struct OracleSpec {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Mutant {
     pub id: String,
+    /// For a planted mutant: `original` is empty, `replacement` is the Cargo
+    /// feature, and `file` is the package's `Cargo.toml`.
     pub campaign: Campaign,
     pub operator: String,
     pub package: String,
@@ -60,6 +65,20 @@ impl Mutant {
     pub fn is_redundancy(&self) -> bool {
         REDUNDANCY_OPERATORS.contains(&self.operator.as_str())
     }
+
+    /// A planted Cargo feature: it runs in place, with no source edit.
+    pub fn is_planted(&self) -> bool {
+        self.campaign == Campaign::Planted
+    }
+
+    /// The Cargo feature a planted mutant enables, empty for the others.
+    pub fn feature(&self) -> &str {
+        if self.is_planted() {
+            &self.replacement
+        } else {
+            ""
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -68,6 +87,10 @@ pub enum Outcome {
     KilledByProof,
     KilledByTest,
     KilledByPolicy,
+    /// The compiler rejected a planted feature with an error located in a
+    /// source file: rustc's type, borrow or ownership checks, or Verus's mode
+    /// and visibility checks before verification.
+    KilledByCompiler,
     Survived,
     /// A redundancy mutant that still verified: a finding, not a failure.
     Redundant,

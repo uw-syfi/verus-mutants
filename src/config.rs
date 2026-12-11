@@ -17,6 +17,7 @@ pub struct Config {
     pub operators: OperatorsConfig,
     pub operator_oracles: BTreeMap<String, ManualOracleConfig>,
     pub rust_mutants: RustMutantsConfig,
+    pub planted_features: PlantedFeaturesConfig,
     #[serde(rename = "manual_mutant")]
     pub manual_mutants: Vec<ManualMutantConfig>,
 }
@@ -186,6 +187,38 @@ pub struct RustMutantsConfig {
     pub enabled: bool,
     pub inventory_command: Vec<String>,
     pub oracle: Option<ManualOracleConfig>,
+}
+
+/// Planted negative controls: Cargo features whose name starts with `prefix`.
+/// Building a package with one of its planted features must fail.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct PlantedFeaturesConfig {
+    /// Feature-name prefix that marks a planted control (for example `mut-`).
+    /// Unset (and no `--feature-prefix`): the campaign is off.
+    pub prefix: Option<String>,
+    /// Builds `{package}` with `{feature}` enabled; it must fail.
+    pub command: Vec<String>,
+    /// Builds `{package}` without the feature; it must succeed, once per
+    /// package, before its planted features run.
+    pub baseline_command: Vec<String>,
+}
+
+impl Default for PlantedFeaturesConfig {
+    fn default() -> Self {
+        let cargo = |extra: &[&str]| -> Vec<String> {
+            ["cargo", "verus", "build", "-p", "{package}"]
+                .iter()
+                .chain(extra)
+                .map(|part| (*part).to_owned())
+                .collect()
+        };
+        Self {
+            prefix: None,
+            command: cargo(&["--features", "{feature}"]),
+            baseline_command: cargo(&[]),
+        }
+    }
 }
 
 fn one() -> usize {

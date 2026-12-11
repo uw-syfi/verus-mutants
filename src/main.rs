@@ -6,6 +6,7 @@ mod discover;
 mod materialize;
 mod model;
 mod oracle;
+mod planted;
 mod process;
 mod report;
 mod runner;
@@ -48,6 +49,17 @@ struct CommonArgs {
     /// dead-refusal). Naming one with --operator enables just that one.
     #[arg(long)]
     redundancy: bool,
+    /// Also discover planted negative controls: every Cargo feature whose name
+    /// starts with PREFIX (for example `mut-`) must make its package's build
+    /// fail. Overrides `[planted_features] prefix`.
+    #[arg(long, value_name = "PREFIX")]
+    feature_prefix: Option<String>,
+    /// Only mutants of this workspace package. May be repeated.
+    #[arg(short = 'p', long = "package", value_name = "NAME")]
+    packages: Vec<String>,
+    /// Only the planted features (needs a prefix).
+    #[arg(long)]
+    planted_only: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -55,10 +67,10 @@ struct RunArgs {
     #[command(flatten)]
     common: CommonArgs,
     /// Run only manually configured mutants.
-    #[arg(long, conflicts_with = "automatic_only")]
+    #[arg(long, conflicts_with_all = ["automatic_only", "planted_only"])]
     manual_only: bool,
     /// Run only automatically discovered exec mutants.
-    #[arg(long, conflicts_with = "manual_only")]
+    #[arg(long, conflicts_with_all = ["manual_only", "planted_only"])]
     automatic_only: bool,
     /// Stop after the first survivor or infrastructure failure.
     #[arg(long)]
@@ -118,6 +130,9 @@ fn main() -> Result<()> {
                 manifest_path: PathBuf::from("."),
                 json: false,
                 redundancy: false,
+                feature_prefix: None,
+                packages: Vec::new(),
+                planted_only: false,
             },
             manual_only: false,
             automatic_only: false,
@@ -135,13 +150,33 @@ fn main() -> Result<()> {
             jobs: 1,
         }))
     }) {
-        Command::List(args) => runner::list(&args.manifest_path, args.json, args.redundancy),
+        Command::List(args) => runner::list(
+            &args.manifest_path,
+            args.json,
+            args.redundancy,
+            args.feature_prefix.as_deref(),
+            &args.packages,
+            if args.planted_only {
+                runner::Selection::PlantedOnly
+            } else {
+                runner::Selection::All
+            },
+        ),
         Command::Run(args) => runner::run(runner::RunOptions {
             manifest: &args.common.manifest_path,
             json: args.common.json,
             redundancy: args.common.redundancy,
-            manual_only: args.manual_only,
-            automatic_only: args.automatic_only,
+            selection: if args.common.planted_only {
+                runner::Selection::PlantedOnly
+            } else if args.manual_only {
+                runner::Selection::ManualOnly
+            } else if args.automatic_only {
+                runner::Selection::AutomaticOnly
+            } else {
+                runner::Selection::All
+            },
+            feature_prefix: args.common.feature_prefix.as_deref(),
+            selected_packages: &args.common.packages,
             fail_fast: args.fail_fast,
             limit: args.limit,
             selected_ids: &args.mutants,

@@ -67,6 +67,7 @@ The engine is independent of the workspace it analyzes:
 src/cargo.rs        Cargo metadata and verified-package discovery
 src/config.rs       .verus-mutants.toml schema
 src/discover.rs     Verus parsing and automatic operators
+src/planted.rs      planted Cargo-feature controls and their diff scope
 src/materialize.rs  isolated copies and guarded source edits
 src/oracle.rs       oracle commands and result classification
 src/adapters/       Verus output knowledge, one adapter per output generation
@@ -270,6 +271,8 @@ be the only oracle. The inventory command, production feature matrix, and
 architecture oracle remain project inputs because a generic mutation engine
 cannot infer those policies.
 
+Repeat `-p NAME` (`--package`) to keep only those workspace packages' mutants;
+a name that is not a workspace package is an error.
 Use repeated `--operator` arguments to focus an operator class, or
 `--limit-per-operator N` for a deterministic sample from every package/operator
 pair. Repeat `--exhaustive-operator NAME` to keep every mutant for a small,
@@ -290,6 +293,52 @@ same exhaustive-operator behavior as `--in-diff`.
 `--jobs N` runs N isolated workers. Each worker owns its source and Cargo target
 directories, so concurrent mutations cannot share edited source or stale build
 artifacts. Baselines are repeated per worker to preserve that isolation.
+
+### Planted features
+
+Projects often keep hand-written negative controls as Cargo features: code
+behind `#[cfg(feature = "mut-skip-check")]` that breaks a property the proofs
+claim, so building the package with that feature must fail. If one ever
+builds, the specification no longer rules the sabotage out (it became
+vacuous, or the proof stopped depending on it). `--feature-prefix PREFIX` (or
+`[planted_features] prefix`) adds one mutant per `(package, feature)` whose
+feature name starts with `PREFIX`; `--planted-only` runs just those:
+
+```sh
+cargo verus-mutants list --planted-only --feature-prefix mut-
+cargo verus-mutants run --planted-only --feature-prefix mut-
+cargo verus-mutants run --planted-only --feature-prefix mut- --in-diff origin/main
+cargo verus-mutants run --planted-only --feature-prefix mut- -p my-crate
+```
+
+```toml
+[planted_features]
+prefix = "mut-"
+# Defaults shown; {feature} is the planted feature.
+command = ["cargo", "verus", "build", "-p", "{package}", "--features", "{feature}"]
+baseline_command = ["cargo", "verus", "build", "-p", "{package}"]
+```
+
+A planted feature edits no file, so these run one at a time in place: in the
+project's own tree and Cargo target directory (`CARGO_TARGET_DIR`, else
+`target/`), where an already-built workspace keeps every dependency warm.
+`--jobs` applies to the source-editing campaigns. Each package first builds
+clean once with `baseline_command`, which must succeed.
+
+A planted feature passes only when the build fails for a recognized reason:
+`killed-by-proof` (a failed Verus obligation, as for other mutants) or
+`killed-by-compiler` (a compiler error located in a `.rs` file: rustc's type,
+borrow and ownership checks, or Verus's mode and visibility checks, for
+controls that forge a capability or misuse a value). A clean build is `survived`
+and fails the run. Any other failure, such as an unknown feature (a typo in a
+control's name), a manifest error or a missing tool, is an
+`infrastructure-failure` and also fails the run: it is never counted as a kill.
+
+With `--in-diff REF` or `--file`, a planted feature is in scope when its
+package, or a workspace package it depends on, owns a changed file. A change
+to a build input outside every package (`Cargo.toml`, `Cargo.lock`,
+`rust-toolchain*`, `.cargo/`) keeps every planted feature. A diff with no
+mutant in scope succeeds with nothing to run.
 
 ### Redundancy campaign
 
@@ -369,6 +418,8 @@ Results have distinct meanings:
   proof diagnostic.
 - `killed-by-test` or `killed-by-policy`: a configured dynamic or structural
   oracle rejected it.
+- `killed-by-compiler`: the compiler rejected a planted feature with an error
+  located in a source file.
 - `survived`: the oracle accepted the mutant. This is the result to inspect.
 - `redundant`: a redundancy-operator mutant that still verified (see above).
 - `invalid`: the edit did not produce a type-correct, supported Verus program.
