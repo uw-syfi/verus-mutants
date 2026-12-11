@@ -602,7 +602,10 @@ fn changed_files_since(root: &Path, reference: &str) -> Result<BTreeSet<PathBuf>
     };
     let top = PathBuf::from(output(&["rev-parse", "--show-toplevel"])?);
     let root = root.canonicalize()?;
-    let base = output(&["merge-base", reference, "HEAD"])?;
+    // A shallow clone (CI) may hold REF and HEAD without their merge base:
+    // then diff against REF itself.
+    let base = output(&["merge-base", reference, "HEAD"])
+        .or_else(|_| output(&["rev-parse", "--verify", &format!("{reference}^{{commit}}")]))?;
     let tracked = output(&["diff", "--name-only", "--diff-filter=ACMR", &base, "--"])?;
     let untracked = output(&[
         "ls-files",

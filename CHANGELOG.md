@@ -15,6 +15,8 @@
   workspace packages' mutants; an unknown name is an error.
 - `--in-diff` and `--file` scope planted features by package: a change to a
   package or to a workspace package it depends on keeps its features.
+- `--in-diff REF` in a shallow clone that holds REF but not its merge base
+  with HEAD diffs against REF itself instead of failing.
 - A diff-scoped run (`--in-diff`, `--file`) with no mutant in scope now
   succeeds with nothing to run instead of failing with "no mutants
   discovered".
