@@ -4,8 +4,10 @@
 
 - Planted features can declare where they must be refused:
   `[planted_features.expect]` maps a control id (`PF-<package>.<feature>`) to
-  `path::function`, a workspace-relative source file and the function around
-  the rejecting error (the innermost `fn`, inside `verus!` blocks too). A
+  `path.rs::function` (or `path.rs::Type::method`), a workspace-relative
+  source file and the function around the rejecting error (the innermost
+  `fn`, inside `verus!` blocks too). Each entry must name exactly one function
+  of a file that parses, checked before any build. A
   control refused only elsewhere (an unrelated compile error, a different
   proof) is the new outcome `killed-elsewhere`, which fails the run and names
   every site it was refused at. A control without an entry behaves as before.
