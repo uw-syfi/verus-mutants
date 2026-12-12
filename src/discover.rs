@@ -238,6 +238,7 @@ impl ExecVisitor<'_> {
                 package: Some(self.package.name.clone()),
                 command: Vec::new(),
                 expected_pattern: None,
+                refused_by: None,
                 invalid_pattern: None,
                 required_test_count: None,
             },
@@ -941,13 +942,23 @@ fn byte_offset(source: &str, location: LineColumn) -> Option<usize> {
 }
 
 /// A function of a source file: its name, `Type::name` for a method of an
-/// `impl Type` (or of a trait), and the lines its item spans (1-based).
+/// `impl Type` (or of a trait), the lines its item spans (1-based), and
+/// whether a `#[cfg]` attribute on it or on an enclosing `impl`, `trait` or
+/// `mod` decides if it is compiled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FnSpan {
     pub name: String,
     pub qualified: Option<String>,
     pub start: usize,
     pub end: usize,
+    pub cfg: bool,
+}
+
+/// True when `attributes` hold a `#[cfg(..)]`.
+fn has_cfg(attributes: &[verus_syn::Attribute]) -> bool {
+    attributes
+        .iter()
+        .any(|attribute| attribute.path().is_ident("cfg"))
 }
 
 /// Every function of `source`, free functions, impl and trait methods,
@@ -957,6 +968,7 @@ pub fn functions(source: &str) -> Option<Vec<FnSpan>> {
     let syntax = verus_syn::parse_file(source).ok()?;
     let mut collector = FnCollector {
         owner: None,
+        in_cfg: false,
         found: Vec::new(),
     };
     collector.visit_file(&syntax);
@@ -966,11 +978,13 @@ pub fn functions(source: &str) -> Option<Vec<FnSpan>> {
 struct FnCollector {
     /// The type of the `impl` or the name of the trait being visited.
     owner: Option<String>,
+    /// Inside an `impl`, `trait` or `mod` with a `#[cfg]` attribute.
+    in_cfg: bool,
     found: Vec<FnSpan>,
 }
 
 impl FnCollector {
-    fn push(&mut self, span: Span, name: String, method: bool) {
+    fn push(&mut self, span: Span, name: String, method: bool, cfg: bool) {
         let qualified = method
             .then(|| self.owner.as_ref().map(|owner| format!("{owner}::{name}")))
             .flatten();
@@ -979,7 +993,16 @@ impl FnCollector {
             qualified,
             start: span.start().line,
             end: span.end().line,
+            cfg: cfg || self.in_cfg,
         });
+    }
+
+    /// Visits an item's body with `in_cfg` also set when the item has a `#[cfg]`.
+    fn with_cfg(&mut self, attributes: &[verus_syn::Attribute], body: impl FnOnce(&mut Self)) {
+        let outer = self.in_cfg;
+        self.in_cfg |= has_cfg(attributes);
+        body(self);
+        self.in_cfg = outer;
     }
 
     fn visit_verus_tokens(&mut self, tokens: &proc_macro2::TokenStream) -> bool {
@@ -1002,8 +1025,13 @@ fn is_verus_macro(path: &verus_syn::Path) -> bool {
 impl<'ast> Visit<'ast> for FnCollector {
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         let owner = self.owner.take();
-        self.push(node.span(), node.sig.ident.to_string(), false);
-        visit::visit_item_fn(self, node);
+        self.push(
+            node.span(),
+            node.sig.ident.to_string(),
+            false,
+            has_cfg(&node.attrs),
+        );
+        self.with_cfg(&node.attrs, |s| visit::visit_item_fn(s, node));
         self.owner = owner;
     }
 
@@ -1017,24 +1045,38 @@ impl<'ast> Visit<'ast> for FnCollector {
             _ => None,
         };
         let owner = std::mem::replace(&mut self.owner, ty);
-        visit::visit_item_impl(self, node);
+        self.with_cfg(&node.attrs, |s| visit::visit_item_impl(s, node));
         self.owner = owner;
     }
 
     fn visit_item_trait(&mut self, node: &'ast verus_syn::ItemTrait) {
         let owner = self.owner.replace(node.ident.to_string());
-        visit::visit_item_trait(self, node);
+        self.with_cfg(&node.attrs, |s| visit::visit_item_trait(s, node));
         self.owner = owner;
     }
 
+    fn visit_item_mod(&mut self, node: &'ast ItemMod) {
+        self.with_cfg(&node.attrs, |s| visit::visit_item_mod(s, node));
+    }
+
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
-        self.push(node.span(), node.sig.ident.to_string(), true);
-        visit::visit_impl_item_fn(self, node);
+        self.push(
+            node.span(),
+            node.sig.ident.to_string(),
+            true,
+            has_cfg(&node.attrs),
+        );
+        self.with_cfg(&node.attrs, |s| visit::visit_impl_item_fn(s, node));
     }
 
     fn visit_trait_item_fn(&mut self, node: &'ast verus_syn::TraitItemFn) {
-        self.push(node.span(), node.sig.ident.to_string(), true);
-        visit::visit_trait_item_fn(self, node);
+        self.push(
+            node.span(),
+            node.sig.ident.to_string(),
+            true,
+            has_cfg(&node.attrs),
+        );
+        self.with_cfg(&node.attrs, |s| visit::visit_trait_item_fn(s, node));
     }
 
     fn visit_item_macro(&mut self, node: &'ast ItemMacro) {

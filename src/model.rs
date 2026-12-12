@@ -30,6 +30,9 @@ pub struct OracleSpec {
     pub command: Vec<String>,
     #[serde(default)]
     pub expected_pattern: Option<String>,
+    /// For a planted feature with an expected site: how it must be refused.
+    #[serde(default)]
+    pub refused_by: Option<RefusedBy>,
     #[serde(default)]
     pub invalid_pattern: Option<String>,
     #[serde(default)]
@@ -81,6 +84,18 @@ impl Mutant {
     }
 }
 
+/// How a planted control must be refused: by a failed verification
+/// obligation (the default), or by the compiler (rustc's type, borrow and
+/// ownership checks, Verus's mode and visibility checks), for a control whose
+/// sabotage forges a capability the type system withholds.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RefusedBy {
+    #[default]
+    Proof,
+    Compiler,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Outcome {
@@ -92,8 +107,9 @@ pub enum Outcome {
     /// and visibility checks before verification.
     KilledByCompiler,
     /// A planted feature whose build was refused, but not at the site its
-    /// `[planted_features.expect]` entry names: the check it targets may be
-    /// dead. A failure.
+    /// `[planted_features.expect]` entry names, or not by the check it names
+    /// (a compile error where a proof refusal is expected, or the reverse):
+    /// the check it targets may be dead. A failure.
     KilledElsewhere,
     Survived,
     /// A redundancy mutant that still verified: a finding, not a failure.

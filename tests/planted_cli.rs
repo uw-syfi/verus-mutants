@@ -172,8 +172,9 @@ fn package_filter_selects_and_rejects_unknown_names() {
 }
 
 /// Adds `[planted_features.expect]` entries (and `require_sites`) to the
-/// project's config. The fixture's `mut-proof` is refused at
-/// `app/src/lib.rs:1`, inside `fn f`; `mut-type` at the same line.
+/// project's config: a site string, or an inline table given as `{ ... }`.
+/// The fixture's `mut-proof` is refused at `app/src/lib.rs:1`, inside `fn f`;
+/// `mut-type` at the same line, by the compiler.
 fn expect(project: &tempfile::TempDir, require_sites: bool, entries: &[(&str, &str)]) {
     let config = project.path().join(".verus-mutants.toml");
     let mut text = fs::read_to_string(&config).unwrap();
@@ -185,7 +186,11 @@ fn expect(project: &tempfile::TempDir, require_sites: bool, entries: &[(&str, &s
     }
     text.push_str("\n[planted_features.expect]\n");
     for (id, site) in entries {
-        text.push_str(&format!("\"{id}\" = \"{site}\"\n"));
+        if site.starts_with('{') {
+            text.push_str(&format!("\"{id}\" = {site}\n"));
+        } else {
+            text.push_str(&format!("\"{id}\" = \"{site}\"\n"));
+        }
     }
     fs::write(&config, text).unwrap();
 }
@@ -198,7 +203,10 @@ fn a_refusal_at_the_expected_site_passes_the_run() {
         true,
         &[
             ("PF-app.mut-proof", "app/src/lib.rs::f"),
-            ("PF-app.mut-type", "app/src/lib.rs::f"),
+            (
+                "PF-app.mut-type",
+                r#"{ site = "app/src/lib.rs::f", by = "compiler" }"#,
+            ),
         ],
     );
     let (ok, stdout, results) = run(project.path(), &["run", "--planted-only"]);
@@ -231,6 +239,64 @@ fn a_control_refused_away_from_its_site_fails_the_run_and_is_named() {
         stdout.contains("expected a refusal in app/src/lib.rs::g"),
         "{stdout}"
     );
+}
+
+/// The planted test of the refusal kind: a control that must be refused by
+/// verification but no longer type-checks (its error inside the expected
+/// function) must fail the run and be named, as must a capability control
+/// declared compiler-refused that only a proof refuses.
+#[test]
+fn a_control_refused_by_the_wrong_check_fails_the_run_and_is_named() {
+    let project = project(&["mut-proof", "mut-type"]);
+    expect(
+        &project,
+        true,
+        &[
+            (
+                "PF-app.mut-proof",
+                r#"{ site = "app/src/lib.rs::f", by = "compiler" }"#,
+            ),
+            ("PF-app.mut-type", "app/src/lib.rs::f"),
+        ],
+    );
+    let (ok, stdout, results) = run(project.path(), &["run", "--planted-only"]);
+    assert!(!ok, "{stdout}");
+    assert_eq!(
+        pairs(&results),
+        [
+            ("mut-proof", "killed-elsewhere"),
+            ("mut-type", "killed-elsewhere")
+        ]
+    );
+    assert!(
+        stdout.contains(
+            "expected a refusal by verification in app/src/lib.rs::f; refused by the compiler"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "expected a refusal by the compiler in app/src/lib.rs::f; refused by verification"
+        ),
+        "{stdout}"
+    );
+}
+
+/// A misspelled key or value in an entry is reported as such.
+#[test]
+fn a_misspelled_entry_names_the_mistake() {
+    for (entry, want) in [
+        (
+            r#"{ site = "app/src/lib.rs::f", by = "compile" }"#,
+            "unknown variant `compile`",
+        ),
+        (r#"{ sit = "app/src/lib.rs::f" }"#, "unknown field `sit`"),
+    ] {
+        let project = project(&["mut-proof"]);
+        expect(&project, false, &[("PF-app.mut-proof", entry)]);
+        let (ok, stdout, _) = run(project.path(), &["list", "--planted-only"]);
+        assert!(!ok && stdout.contains(want), "{entry}: {stdout}");
+    }
 }
 
 #[test]

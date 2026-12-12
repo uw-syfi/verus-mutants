@@ -7,7 +7,7 @@ use cargo_metadata::MetadataCommand;
 use serde::Deserialize;
 
 use crate::cargo::WorkspacePackage;
-use crate::model::{Campaign, Mutant, OracleKind, OracleSpec};
+use crate::model::{Campaign, Mutant, OracleKind, OracleSpec, RefusedBy};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -175,6 +175,7 @@ impl ManualOracleConfig {
                 .or_else(|| Some(default_package.to_owned())),
             command: self.command.clone(),
             expected_pattern: self.expected_pattern.clone(),
+            refused_by: None,
             invalid_pattern: self.invalid_pattern.clone(),
             required_test_count: self.required_test_count,
         }
@@ -187,6 +188,68 @@ pub struct RustMutantsConfig {
     pub enabled: bool,
     pub inventory_command: Vec<String>,
     pub oracle: Option<ManualOracleConfig>,
+}
+
+/// One `[planted_features.expect]` entry: a site refused by verification, or a
+/// site with the check that must refuse it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExpectEntry {
+    Site(String),
+    Full(ExpectFull),
+}
+
+/// A string is a site; a table is `{ site, by }` read strictly, so a misspelled
+/// key or value is reported as such (an untagged enum would hide the cause).
+impl<'de> Deserialize<'de> for ExpectEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = ExpectEntry;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str(r#"a site "path.rs::function" or { site = "path.rs::function", by = "proof" | "compiler" }"#)
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<ExpectEntry, E> {
+                Ok(ExpectEntry::Site(v.to_owned()))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> std::result::Result<ExpectEntry, A::Error> {
+                ExpectFull::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(ExpectEntry::Full)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// `{ site = "path::function", by = "proof" | "compiler" }`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectFull {
+    pub site: String,
+    #[serde(default)]
+    pub by: RefusedBy,
+}
+
+impl ExpectEntry {
+    /// The `path::function` site.
+    pub fn site(&self) -> &str {
+        match self {
+            ExpectEntry::Site(site) | ExpectEntry::Full(ExpectFull { site, .. }) => site,
+        }
+    }
+
+    /// The check that must refuse the control.
+    pub fn by(&self) -> RefusedBy {
+        match self {
+            ExpectEntry::Site(_) => RefusedBy::Proof,
+            ExpectEntry::Full(full) => full.by,
+        }
+    }
 }
 
 /// Planted negative controls: Cargo features whose name starts with `prefix`.
@@ -202,11 +265,13 @@ pub struct PlantedFeaturesConfig {
     /// Builds `{package}` without the feature; it must succeed, once per
     /// package, before its planted features run.
     pub baseline_command: Vec<String>,
-    /// Where each control must be refused, keyed by control id
+    /// Where and how each control must be refused, keyed by control id
     /// (`PF-<package>.<feature>`): `path::function`, a workspace-relative
-    /// source file and the function around the rejecting error. A control
-    /// refused elsewhere is `killed-elsewhere`, a failure.
-    pub expect: std::collections::BTreeMap<String, String>,
+    /// source file and the function around the rejecting error, refused by
+    /// verification; or `{ site = "path::function", by = "compiler" }` for a
+    /// control the compiler must refuse. A control refused elsewhere or by the
+    /// other check is `killed-elsewhere`, a failure.
+    pub expect: std::collections::BTreeMap<String, ExpectEntry>,
     /// Every planted control must have an `expect` entry; discovery fails on
     /// a control without one, and on an entry that names no control.
     pub require_sites: bool,
@@ -323,6 +388,7 @@ impl ManualMutantConfig {
                 package: oracle.package,
                 command: oracle.command,
                 expected_pattern: oracle.expected_pattern,
+                refused_by: None,
                 invalid_pattern: oracle.invalid_pattern,
                 required_test_count: oracle.required_test_count,
             },

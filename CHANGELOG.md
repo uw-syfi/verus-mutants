@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.0
+
+Breaking: a plain expect entry now requires a refusal by verification. A control
+the compiler refuses by design needs `by = "compiler"` in its entry.
+
+- An expected site also says how its control must be refused. A plain
+  `path.rs::function` entry must be refused by verification; a capability
+  control the compiler must refuse is `{ site = "path.rs::function", by =
+  "compiler" }`. A control refused by the other check, even inside its
+  function, is `killed-elsewhere`, a failure: a sabotage that stopped
+  type-checking tests nothing, and a forged capability the type checker
+  accepts means its guard is gone.
+- An expected site may name a function given as `#[cfg]` alternatives:
+  same-named items of one identity, each under a `#[cfg]` on itself or an
+  enclosing `impl`, `trait` or `mod` (such as the guarded body and the swapped
+  one a planted feature turns on), are one site, and an error in either
+  matches. Same-named functions without `#[cfg]` (two modules, two types) are
+  still refused as ambiguous.
+
 ## 0.5.0
 
 - Planted features can declare where they must be refused:

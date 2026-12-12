@@ -44,7 +44,9 @@ pub fn mutants(
             }
             // Package names cannot contain `.`, so the id is unambiguous.
             let id = format!("PF-{}.{feature}", package.name);
-            let expected_pattern = config.expect.get(&id).cloned();
+            let entry = config.expect.get(&id);
+            let expected_pattern = entry.map(|e| e.site().to_owned());
+            let refused_by = entry.map(|e| e.by());
             found.push(Mutant {
                 id,
                 campaign: Campaign::Planted,
@@ -65,6 +67,7 @@ pub fn mutants(
                     // For a planted feature: its expected refusal site,
                     // `path::function` (see `crate::site`).
                     expected_pattern,
+                    refused_by,
                     invalid_pattern: None,
                     required_test_count: None,
                 },
@@ -87,7 +90,8 @@ pub fn check_sites(
     config: &PlantedFeaturesConfig,
 ) -> anyhow::Result<()> {
     let mut problems = Vec::new();
-    for (id, site) in &config.expect {
+    for (id, entry) in &config.expect {
+        let site = entry.site();
         match crate::site::Site::parse(site) {
             None => problems.push(format!(
                 "expect entry {id} = {site:?} is not `path.rs::function`"

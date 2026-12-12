@@ -56,6 +56,15 @@ pub fn proof_failure(output: &str) -> Option<&'static str> {
         .map(|_| "verification error")
 }
 
+/// Whether one diagnostic header reports a failed proof obligation: an
+/// `error: ` header (never `error[E...]`) with a known proof diagnostic.
+pub fn is_proof_error(header: &str) -> bool {
+    header
+        .strip_prefix("error: ")
+        .and_then(diagnostic)
+        .is_some()
+}
+
 /// Locates the first failed proof obligation in Verus output: the diagnostic
 /// class and the `--> file:line:col` line that follows its `error:` header.
 pub fn kill_location(output: &str) -> Option<KillLocation> {
@@ -91,6 +100,13 @@ pub fn kill_location(output: &str) -> Option<KillLocation> {
 /// The largest error count among Verus's `verification results::` summary
 /// lines. A command that verifies several crates prints one line per crate,
 /// and the failing crate need not come first.
+/// Whether Verus verified the program and reported a failed obligation (a
+/// `verification results:: N verified, M errors` line with `M > 0`): the
+/// program type-checked, so none of its errors is a compile error.
+pub fn verified_with_errors(output: &str) -> bool {
+    verification_errors(output).is_some_and(|errors| errors > 0)
+}
+
 fn verification_errors(output: &str) -> Option<usize> {
     output
         .lines()
