@@ -2,10 +2,12 @@
 
 ## 0.5.1
 
-- An expected site may name a function given under `#[cfg]` alternatives (two
-  same-named items of one identity, such as the swapped body a planted feature
-  turns on): together they are one site, and an error in either matches.
-  Same-named methods of two types still need `Type::method`.
+- An expected site may name a function given as `#[cfg]` alternatives:
+  same-named items of one identity, each under a `#[cfg]` on itself or an
+  enclosing `impl`, `trait` or `mod` (such as the guarded body and the swapped
+  one a planted feature turns on), are one site, and an error in either
+  matches. Same-named functions without `#[cfg]` (two modules, two types) are
+  still refused as ambiguous.
 
 ## 0.5.0
 

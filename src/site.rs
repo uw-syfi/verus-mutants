@@ -38,9 +38,10 @@ impl Site {
 
     /// Checks the site against the workspace at `root` before any build: its
     /// file exists and parses, and the name picks out one function. Same-named
-    /// items with one identity (`Type::method`, or a free function) are
-    /// alternatives of that function under `#[cfg]`, such as the swapped body a
-    /// planted feature turns on, so together they are one site.
+    /// items of one identity (`Type::method`, or a free function) that are
+    /// each under a `#[cfg]` are alternatives of one function, such as the
+    /// guarded body and the swapped one a planted feature turns on, so
+    /// together they are one site.
     pub fn check(&self, root: &Path) -> Result<(), String> {
         let source = std::fs::read_to_string(root.join(&self.file))
             .map_err(|error| format!("{}: cannot read {}: {error}", self, self.file))?;
@@ -53,7 +54,12 @@ impl Site {
                 "{self}: no function `{}` in {}",
                 self.function, self.file
             )),
-            [first, rest @ ..] if rest.iter().all(|f| identity(f) == identity(first)) => Ok(()),
+            [_] => Ok(()),
+            [first, rest @ ..]
+                if found.iter().all(|f| f.cfg) && rest.iter().all(|f| identity(f) == identity(first)) =>
+            {
+                Ok(())
+            }
             _ => Err(format!(
                 "{self}: {} functions are named `{}` in {}; name one as Type::method",
                 found.len(),
@@ -167,6 +173,14 @@ fn swapped() -> u64 {
 fn swapped() -> u64 {
     2
 }
+
+mod a {
+    fn twin() {}
+}
+
+mod b {
+    fn twin() {}
+}
 ";
 
     fn workspace() -> tempfile::TempDir {
@@ -206,6 +220,12 @@ fn swapped() -> u64 {
         assert!(
             check("app/src/lib.rs::swapped").is_ok(),
             "#[cfg] alternatives of one function are one site"
+        );
+        assert!(
+            check("app/src/lib.rs::twin")
+                .unwrap_err()
+                .contains("2 functions"),
+            "same-named functions of two modules, neither under #[cfg]"
         );
         assert!(check("app/src/lib.rs::S::method").is_ok());
         assert!(
