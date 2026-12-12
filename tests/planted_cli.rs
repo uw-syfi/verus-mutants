@@ -169,3 +169,58 @@ fn package_filter_selects_and_rejects_unknown_names() {
     let (ok, _, _) = run(project.path(), &["list", "--planted-only", "-p", "apq"]);
     assert!(!ok, "a misspelled package must fail");
 }
+
+/// Adds `[planted_features.expect]` entries (and `require_sites`) to the
+/// project's config. The fixture's `mut-proof` is refused at
+/// `app/src/lib.rs:1`, inside `fn f`; `mut-type` at the same line.
+fn expect(project: &tempfile::TempDir, require_sites: bool, entries: &[(&str, &str)]) {
+    let config = project.path().join(".verus-mutants.toml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    if require_sites {
+        text = text.replace("prefix = \"mut-\"", "prefix = \"mut-\"\nrequire_sites = true");
+    }
+    text.push_str("\n[planted_features.expect]\n");
+    for (id, site) in entries {
+        text.push_str(&format!("\"{id}\" = \"{site}\"\n"));
+    }
+    fs::write(&config, text).unwrap();
+}
+
+#[test]
+fn a_refusal_at_the_expected_site_passes_the_run() {
+    let project = project(&["mut-proof", "mut-type"]);
+    expect(&project, true, &[("PF-app.mut-proof", "app/src/lib.rs::f"), ("PF-app.mut-type", "app/src/lib.rs::f")]);
+    let (ok, stdout, results) = run(project.path(), &["run", "--planted-only"]);
+    assert!(ok, "{stdout}");
+    assert_eq!(pairs(&results), [("mut-proof", "killed-by-proof"), ("mut-type", "killed-by-compiler")]);
+}
+
+/// The planted test of the site check: a control rigged to be refused at
+/// another site than the one it declares must fail the run and be named.
+#[test]
+fn a_control_refused_away_from_its_site_fails_the_run_and_is_named() {
+    let project = project(&["mut-proof"]);
+    fs::write(project.path().join("app/src/lib.rs"), "pub fn f() {}\n\npub fn g() {}\n").unwrap();
+    expect(&project, true, &[("PF-app.mut-proof", "app/src/lib.rs::g")]);
+    let (ok, stdout, results) = run(project.path(), &["run", "--planted-only"]);
+    assert!(!ok, "{stdout}");
+    assert_eq!(pairs(&results), [("mut-proof", "killed-elsewhere")]);
+    assert!(stdout.contains("app/src/lib.rs:1 in fn f"), "{stdout}");
+    assert!(stdout.contains("expected a refusal in app/src/lib.rs::g"), "{stdout}");
+}
+
+#[test]
+fn require_sites_refuses_a_control_without_a_site_and_a_stale_entry() {
+    let project = project(&["mut-proof", "mut-type"]);
+    expect(&project, true, &[("PF-app.mut-proof", "app/src/lib.rs::f")]);
+    let (ok, stdout, results) = run(project.path(), &["run", "--planted-only"]);
+    assert!(!ok && results.is_empty(), "{stdout}");
+    let project = project(&["mut-proof"]);
+    expect(&project, false, &[("PF-app.mut-proof", "app/src/lib.rs::f"), ("PF-app.mut-gone", "app/src/lib.rs::f")]);
+    let (ok, _, results) = run(project.path(), &["list", "--planted-only"]);
+    assert!(!ok && results.is_empty(), "an entry naming no control is refused");
+    let project = project(&["mut-proof"]);
+    expect(&project, false, &[("PF-app.mut-proof", "no-function-here")]);
+    let (ok, _, _) = run(project.path(), &["list", "--planted-only"]);
+    assert!(!ok, "a malformed site is refused");
+}

@@ -11,6 +11,7 @@ mod process;
 mod report;
 mod runner;
 mod rust;
+mod site;
 
 use std::path::PathBuf;
 

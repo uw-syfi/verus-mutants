@@ -91,6 +91,10 @@ pub enum Outcome {
     /// source file: rustc's type, borrow or ownership checks, or Verus's mode
     /// and visibility checks before verification.
     KilledByCompiler,
+    /// A planted feature whose build was refused, but not at the site its
+    /// `[planted_features.expect]` entry names: the check it targets may be
+    /// dead. A failure.
+    KilledElsewhere,
     Survived,
     /// A redundancy mutant that still verified: a finding, not a failure.
     Redundant,

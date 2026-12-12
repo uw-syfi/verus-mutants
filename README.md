@@ -68,6 +68,7 @@ src/cargo.rs        Cargo metadata and verified-package discovery
 src/config.rs       .verus-mutants.toml schema
 src/discover.rs     Verus parsing and automatic operators
 src/planted.rs      planted Cargo-feature controls and their diff scope
+src/site.rs         where a planted control was refused, and its expected site
 src/materialize.rs  isolated copies and guarded source edits
 src/oracle.rs       oracle commands and result classification
 src/adapters/       Verus output knowledge, one adapter per output generation
@@ -317,6 +318,12 @@ prefix = "mut-"
 # Defaults shown; {feature} is the planted feature.
 command = ["cargo", "verus", "build", "-p", "{package}", "--features", "{feature}"]
 baseline_command = ["cargo", "verus", "build", "-p", "{package}"]
+# Optional: every control must name where it is refused (see below).
+require_sites = false
+
+[planted_features.expect]
+# control id = "workspace-relative/path.rs::function"
+"PF-my-crate.mut-skip-bounds" = "my-crate/src/lib.rs::checked_get"
 ```
 
 A planted feature edits no file, so these run one at a time in place: in the
@@ -333,6 +340,16 @@ controls that forge a capability or misuse a value). A clean build is `survived`
 and fails the run. Any other failure, such as an unknown feature (a typo in a
 control's name), a manifest error or a missing tool, is an
 `infrastructure-failure` and also fails the run: it is never counted as a kill.
+
+A control that is refused for a reason unrelated to the check it targets (a
+compile error elsewhere, another proof) passes that rule while its check may
+be dead. `[planted_features.expect]` names where each control must be refused:
+`path::function`, matched against every rejecting error's primary span (path
+by suffix, so the tool's working directory does not matter) and the innermost
+`fn` around it. A control refused only elsewhere is `killed-elsewhere`, a
+failure whose report lists every site it was refused at. With
+`require_sites = true` every planted control needs an entry; an entry naming no
+control, or not of the form `path::function`, is an error either way.
 
 With `--in-diff REF` or `--file`, a planted feature is in scope when its
 package, or a workspace package it depends on, owns a changed file. A change

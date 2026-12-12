@@ -42,9 +42,11 @@ pub fn mutants(
             if feature.len() <= prefix.len() || !feature.starts_with(prefix) {
                 continue;
             }
+            // Package names cannot contain `.`, so the id is unambiguous.
+            let id = format!("PF-{}.{feature}", package.name);
+            let expected_pattern = config.expect.get(&id).cloned();
             found.push(Mutant {
-                // Package names cannot contain `.`, so the id is unambiguous.
-                id: format!("PF-{}.{feature}", package.name),
+                id,
                 campaign: Campaign::Planted,
                 operator: OPERATOR.into(),
                 package: package.name.clone(),
@@ -60,7 +62,9 @@ pub fn mutants(
                     kind: OracleKind::Verus,
                     package: None,
                     command: config.command.clone(),
-                    expected_pattern: None,
+                    // For a planted feature: its expected refusal site,
+                    // `path::function` (see `crate::site`).
+                    expected_pattern,
                     invalid_pattern: None,
                     required_test_count: None,
                 },
@@ -69,6 +73,29 @@ pub fn mutants(
     }
     found.sort_by(|a, b| (&a.package, &a.replacement).cmp(&(&b.package, &b.replacement)));
     found
+}
+
+/// Checks the `[planted_features.expect]` table against the discovered
+/// controls `found`: every entry is `path::function` and names a control, and
+/// with `require_sites` every control has an entry. A run never starts with a
+/// control whose refusal site is unchecked.
+pub fn check_sites(found: &[Mutant], config: &PlantedFeaturesConfig) -> anyhow::Result<()> {
+    let mut problems = Vec::new();
+    for (id, site) in &config.expect {
+        if crate::site::Site::parse(site).is_none() {
+            problems.push(format!("expect entry {id} = {site:?} is not `path::function`"));
+        }
+        if !found.iter().any(|mutant| &mutant.id == id) {
+            problems.push(format!("expect entry {id} names no planted control"));
+        }
+    }
+    if config.require_sites {
+        for mutant in found.iter().filter(|mutant| !config.expect.contains_key(&mutant.id)) {
+            problems.push(format!("planted control {} has no expect entry (require_sites = true)", mutant.id));
+        }
+    }
+    anyhow::ensure!(problems.is_empty(), "[planted_features.expect]:\n  {}", problems.join("\n  "));
+    Ok(())
 }
 
 /// The packages whose planted features a change to `changed`
