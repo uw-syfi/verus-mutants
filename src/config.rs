@@ -12,6 +12,9 @@ use crate::model::{Campaign, Mutant, OracleKind, OracleSpec, RefusedBy};
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Directories, relative to this file, whose `*.toml` files each hold one
+    /// `[planted_features.expect]` entry (see [`merge_includes`]).
+    pub include: Vec<PathBuf>,
     pub project: ProjectConfig,
     pub verification: VerificationConfig,
     pub operators: OperatorsConfig,
@@ -337,9 +340,96 @@ pub fn load(path: &Path) -> Result<LoadedConfig> {
     }
     let text = fs::read_to_string(&config_path)
         .with_context(|| format!("reading {}", config_path.display()))?;
-    let config =
+    let mut config: Config =
         toml::from_str(&text).with_context(|| format!("parsing {}", config_path.display()))?;
+    merge_includes(&mut config, &config_path)?;
     Ok(LoadedConfig { root, config })
+}
+
+/// An included file: only `[planted_features.expect]`, read strictly.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IncludedFile {
+    planted_features: IncludedPlanted,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IncludedPlanted {
+    expect: BTreeMap<String, ExpectEntry>,
+}
+
+/// Reads every `*.toml` file of each `include` directory, in name order, into
+/// `planted_features.expect`. One file holds one control, named after it: the
+/// entry for `PF-pkg.mut-x` lives in `PF-pkg.mut-x.toml`, so adding a control
+/// adds a file and edits none. A file with any other key or table, with zero or
+/// several entries, or named after another id is refused, and so is an id that
+/// two files (or a file and the main config) both define.
+fn merge_includes(config: &mut Config, config_path: &Path) -> Result<()> {
+    let base = config_path.parent().unwrap_or(Path::new("."));
+    let mut defined_in: BTreeMap<String, PathBuf> = config
+        .planted_features
+        .expect
+        .keys()
+        .map(|id| (id.clone(), config_path.to_path_buf()))
+        .collect();
+    for dir in &config.include {
+        let dir = base.join(dir);
+        anyhow::ensure!(
+            dir.is_dir(),
+            "{}: include directory {} does not exist",
+            config_path.display(),
+            dir.display()
+        );
+        let mut files = Vec::new();
+        for entry in
+            fs::read_dir(&dir).with_context(|| format!("reading directory {}", dir.display()))?
+        {
+            let path = entry?.path();
+            if path.is_file() && path.extension().is_some_and(|ext| ext == "toml") {
+                files.push(path);
+            }
+        }
+        files.sort();
+        for file in files {
+            let text =
+                fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+            let included: IncludedFile = toml::from_str(&text).with_context(|| {
+                format!(
+                    "parsing {} (an included file holds only [planted_features.expect])",
+                    file.display()
+                )
+            })?;
+            let entries = included.planted_features.expect;
+            let stem = file
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default();
+            anyhow::ensure!(
+                entries.len() == 1,
+                "{}: an included file holds exactly one control, found {}",
+                file.display(),
+                entries.len()
+            );
+            for (id, site) in entries {
+                anyhow::ensure!(
+                    id == stem,
+                    "{}: the file defines {id}, so it must be named {id}.toml",
+                    file.display()
+                );
+                if let Some(first) = defined_in.get(&id) {
+                    anyhow::bail!(
+                        "control {id} is defined twice: in {} and in {}",
+                        first.display(),
+                        file.display()
+                    );
+                }
+                defined_in.insert(id.clone(), file.clone());
+                config.planted_features.expect.insert(id, site);
+            }
+        }
+    }
+    Ok(())
 }
 
 impl ManualMutantConfig {
@@ -417,8 +507,116 @@ fn infer_package<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{load, VerificationConfig};
+    use super::{load, ExpectEntry, VerificationConfig};
     use std::fs;
+    use std::path::Path;
+
+    /// A config file with `main` as its text and `files` in `controls.d/`.
+    fn included(main: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("mutants.toml"), main).unwrap();
+        fs::create_dir(dir.path().join("controls.d")).unwrap();
+        for (name, text) in files {
+            fs::write(dir.path().join("controls.d").join(name), text).unwrap();
+        }
+        dir
+    }
+
+    fn load_error(dir: &Path) -> String {
+        format!("{:#}", load(&dir.join("mutants.toml")).err().unwrap())
+    }
+
+    const MAIN: &str = "include = [\"controls.d\"]\n[planted_features]\nprefix = \"mut-\"\n";
+
+    #[test]
+    fn included_files_merge_into_the_expect_table() {
+        let dir = included(
+            &format!("{MAIN}[planted_features.expect]\n\"PF-a.mut-x\" = \"a/src/lib.rs::f\"\n"),
+            &[
+                (
+                    "PF-b.mut-y.toml",
+                    "[planted_features.expect]\n\"PF-b.mut-y\" = \"b/src/lib.rs::g\"\n",
+                ),
+                (
+                    "PF-c.mut-z.toml",
+                    "[planted_features.expect]\n\"PF-c.mut-z\" = { site = \"c/src/lib.rs::h\", by = \"compiler\" }\n",
+                ),
+                ("README.md", "not a control\n"),
+            ],
+        );
+        let expect = load(&dir.path().join("mutants.toml"))
+            .unwrap()
+            .config
+            .planted_features
+            .expect;
+        let ids: Vec<_> = expect.keys().map(String::as_str).collect();
+        assert_eq!(ids, ["PF-a.mut-x", "PF-b.mut-y", "PF-c.mut-z"]);
+        assert_eq!(expect["PF-c.mut-z"].site(), "c/src/lib.rs::h");
+        assert!(matches!(expect["PF-c.mut-z"], ExpectEntry::Full(_)));
+    }
+
+    #[test]
+    fn a_control_defined_twice_names_both_files() {
+        let entry = "[planted_features.expect]\n\"PF-b.mut-y\" = \"b/src/lib.rs::g\"\n";
+        let dir = included(
+            &format!("{MAIN}[planted_features.expect]\n\"PF-b.mut-y\" = \"b/src/lib.rs::g\"\n"),
+            &[("PF-b.mut-y.toml", entry)],
+        );
+        let error = load_error(dir.path());
+        assert!(
+            error.contains("PF-b.mut-y is defined twice")
+                && error.contains("mutants.toml")
+                && error.contains("PF-b.mut-y.toml"),
+            "{error}"
+        );
+
+        // Across two included directories.
+        let dir = included(
+            "include = [\"controls.d\", \"more.d\"]\n",
+            &[("PF-b.mut-y.toml", entry)],
+        );
+        fs::create_dir(dir.path().join("more.d")).unwrap();
+        fs::write(dir.path().join("more.d/PF-b.mut-y.toml"), entry).unwrap();
+        let error = load_error(dir.path());
+        assert!(
+            error.contains("controls.d/PF-b.mut-y.toml")
+                && error.contains("more.d/PF-b.mut-y.toml"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_included_file_holds_only_its_one_named_control() {
+        let refused = [
+            // Another table.
+            "[verification]\ntimeout_seconds = 1\n[planted_features.expect]\n\"PF-b.mut-y\" = \"b::g\"\n",
+            // Another key beside expect.
+            "[planted_features]\nprefix = \"x-\"\n[planted_features.expect]\n\"PF-b.mut-y\" = \"b::g\"\n",
+            // An unknown top-level key.
+            "include = []\n[planted_features.expect]\n\"PF-b.mut-y\" = \"b::g\"\n",
+            // A misspelled entry key.
+            "[planted_features.expect]\n\"PF-b.mut-y\" = { sit = \"b::g\" }\n",
+            // Two controls.
+            "[planted_features.expect]\n\"PF-b.mut-y\" = \"b::g\"\n\"PF-b.mut-w\" = \"b::g\"\n",
+            // None.
+            "[planted_features.expect]\n",
+            // Named after another control.
+            "[planted_features.expect]\n\"PF-b.mut-w\" = \"b::g\"\n",
+        ];
+        for text in refused {
+            let dir = included(MAIN, &[("PF-b.mut-y.toml", text)]);
+            let error = load_error(dir.path());
+            assert!(error.contains("PF-b.mut-y.toml"), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_missing_include_directory_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("mutants.toml"), MAIN).unwrap();
+        let error = load_error(dir.path());
+        assert!(error.contains("does not exist"), "{error}");
+    }
 
     #[test]
     fn the_baseline_timeout_defaults_to_the_mutant_timeout() {

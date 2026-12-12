@@ -346,3 +346,74 @@ fn require_sites_refuses_a_control_without_a_site_and_a_stale_entry() {
         "a site naming no function is refused before any build: {stdout}"
     );
 }
+
+/// Each control's entry in its own file under an `include` directory: the run
+/// reads them as one table, so a control refused at its site passes and a
+/// control refused elsewhere fails, as with entries in the main file; a second
+/// file for one control stops discovery.
+#[test]
+fn included_entries_act_as_the_main_table() {
+    let project = project(&["mut-proof", "mut-type"]);
+    let config = project.path().join(".verus-mutants.toml");
+    let text = fs::read_to_string(&config).unwrap().replace(
+        "prefix = \"mut-\"",
+        "prefix = \"mut-\"\nrequire_sites = true",
+    );
+    fs::write(&config, format!("include = [\"controls.d\"]\n{text}")).unwrap();
+    let dir = project.path().join("controls.d");
+    fs::create_dir(&dir).unwrap();
+    fs::write(
+        dir.join("PF-app.mut-proof.toml"),
+        "[planted_features.expect]\n\"PF-app.mut-proof\" = \"app/src/lib.rs::f\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("PF-app.mut-type.toml"),
+        "[planted_features.expect]\n\"PF-app.mut-type\" = { site = \"app/src/lib.rs::f\", by = \"compiler\" }\n",
+    )
+    .unwrap();
+    let (ok, stdout, _) = run(project.path(), &["list", "--planted-only"]);
+    assert!(ok && stdout.contains("2 mutants"), "{stdout}");
+    let (ok, stdout, results) = run(project.path(), &["run", "--planted-only"]);
+    assert!(ok, "{stdout}");
+    assert_eq!(
+        pairs(&results),
+        [
+            ("mut-proof", "killed-by-proof"),
+            ("mut-type", "killed-by-compiler")
+        ]
+    );
+
+    fs::write(
+        dir.join("PF-app.mut-type.toml"),
+        "[planted_features.expect]\n\"PF-app.mut-type\" = \"app/src/lib.rs::f\"\n",
+    )
+    .unwrap();
+    let (ok, stdout, results) = run(project.path(), &["run", "--planted-only"]);
+    assert!(!ok, "{stdout}");
+    assert_eq!(
+        pairs(&results),
+        [
+            ("mut-proof", "killed-by-proof"),
+            ("mut-type", "killed-elsewhere")
+        ]
+    );
+
+    fs::create_dir(project.path().join("more.d")).unwrap();
+    fs::copy(
+        dir.join("PF-app.mut-type.toml"),
+        project.path().join("more.d/PF-app.mut-type.toml"),
+    )
+    .unwrap();
+    let text = fs::read_to_string(&config).unwrap().replacen(
+        "include = [\"controls.d\"]",
+        "include = [\"controls.d\", \"more.d\"]",
+        1,
+    );
+    fs::write(&config, text).unwrap();
+    let (ok, stdout, _) = run(project.path(), &["list", "--planted-only"]);
+    assert!(
+        !ok && stdout.contains("control PF-app.mut-type is defined twice"),
+        "{stdout}"
+    );
+}

@@ -365,6 +365,26 @@ failure whose report lists every site it was refused at (`fn ?` where the file
 does not parse or the line is in no function). With `require_sites = true`
 every planted control needs an entry.
 
+So that adding a control adds a file instead of editing a shared one, the
+entries can live one per file. A top-level `include` lists directories,
+relative to the config file; each `*.toml` file in them (other files are
+ignored) holds exactly one `[planted_features.expect]` entry and is named after
+its control id:
+
+```toml
+# .verus-mutants.toml
+include = [".verus-mutants.d"]
+
+# .verus-mutants.d/PF-my-crate.mut-skip-bounds.toml
+[planted_features.expect]
+"PF-my-crate.mut-skip-bounds" = "my-crate/src/lib.rs::checked_get"
+```
+
+The entries merge into the main table. Loading fails on a control defined in
+two files (or in a file and the main config; the error names both), on an
+included file with any other key or table, with zero or several entries, or
+named after another id, and on a missing directory.
+
 With `--in-diff REF` or `--file`, a planted feature is in scope when its
 package, or a workspace package it depends on, owns a changed file. A change
 to a build input outside every package (`Cargo.toml`, `Cargo.lock`,
