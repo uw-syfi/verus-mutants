@@ -37,21 +37,28 @@ impl Site {
     }
 
     /// Checks the site against the workspace at `root` before any build: its
-    /// file exists and parses, and exactly one function in it has the name.
+    /// file exists and parses, and the name picks out one function. Same-named
+    /// items with one identity (`Type::method`, or a free function) are
+    /// alternatives of that function under `#[cfg]`, such as the swapped body a
+    /// planted feature turns on, so together they are one site.
     pub fn check(&self, root: &Path) -> Result<(), String> {
         let source = std::fs::read_to_string(root.join(&self.file))
             .map_err(|error| format!("{}: cannot read {}: {error}", self, self.file))?;
         let fns =
             functions(&source).ok_or_else(|| format!("{self}: {} does not parse", self.file))?;
-        match fns.iter().filter(|f| self.names(f)).count() {
-            1 => Ok(()),
-            0 => Err(format!(
+        let found: Vec<&FnSpan> = fns.iter().filter(|f| self.names(f)).collect();
+        let identity = |f: &FnSpan| f.qualified.clone().unwrap_or_else(|| f.name.clone());
+        match found.as_slice() {
+            [] => Err(format!(
                 "{self}: no function `{}` in {}",
                 self.function, self.file
             )),
-            n => Err(format!(
-                "{self}: {n} functions are named `{}` in {}; name one as Type::method",
-                self.function, self.file
+            [first, rest @ ..] if rest.iter().all(|f| identity(f) == identity(first)) => Ok(()),
+            _ => Err(format!(
+                "{self}: {} functions are named `{}` in {}; name one as Type::method",
+                found.len(),
+                self.function,
+                self.file
             )),
         }
     }
@@ -150,6 +157,16 @@ impl R {
 fn plain() {
     let z = 2;
 }
+
+#[cfg(not(feature = \"x\"))]
+fn swapped() -> u64 {
+    1
+}
+
+#[cfg(feature = \"x\")]
+fn swapped() -> u64 {
+    2
+}
 ";
 
     fn workspace() -> tempfile::TempDir {
@@ -186,6 +203,10 @@ fn plain() {
         let dir = workspace();
         let check = |text: &str| Site::parse(text).unwrap().check(dir.path());
         assert!(check("app/src/lib.rs::outer").is_ok());
+        assert!(
+            check("app/src/lib.rs::swapped").is_ok(),
+            "#[cfg] alternatives of one function are one site"
+        );
         assert!(check("app/src/lib.rs::S::method").is_ok());
         assert!(
             check("app/src/lib.rs::method")
@@ -229,6 +250,10 @@ fn plain() {
         assert!(
             refusal_matches(dir.path(), &at(26), &site("app/src/lib.rs::plain")).0,
             "outside verus!"
+        );
+        assert!(
+            refusal_matches(dir.path(), &at(36), &site("app/src/lib.rs::swapped")).0,
+            "the planted #[cfg] alternative"
         );
         assert!(
             !refusal_matches(dir.path(), &at(6), &site("app/src/other.rs::outer")).0,

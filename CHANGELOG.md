@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+- An expected site may name a function given under `#[cfg]` alternatives (two
+  same-named items of one identity, such as the swapped body a planted feature
+  turns on): together they are one site, and an error in either matches.
+  Same-named methods of two types still need `Type::method`.
+
 ## 0.5.0
 
 - Planted features can declare where they must be refused:
