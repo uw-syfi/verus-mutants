@@ -192,11 +192,38 @@ pub struct RustMutantsConfig {
 
 /// One `[planted_features.expect]` entry: a site refused by verification, or a
 /// site with the check that must refuse it.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(untagged)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExpectEntry {
     Site(String),
     Full(ExpectFull),
+}
+
+/// A string is a site; a table is `{ site, by }` read strictly, so a misspelled
+/// key or value is reported as such (an untagged enum would hide the cause).
+impl<'de> Deserialize<'de> for ExpectEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = ExpectEntry;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str(r#"a site "path.rs::function" or { site = "path.rs::function", by = "proof" | "compiler" }"#)
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<ExpectEntry, E> {
+                Ok(ExpectEntry::Site(v.to_owned()))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> std::result::Result<ExpectEntry, A::Error> {
+                ExpectFull::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(ExpectEntry::Full)
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 /// `{ site = "path::function", by = "proof" | "compiler" }`.

@@ -77,9 +77,10 @@ impl std::fmt::Display for Site {
     }
 }
 
-/// The primary span (`file`, `line`) of every `error` diagnostic whose span
-/// is in a `.rs` file, in output order.
-pub fn error_spans(output: &str) -> Vec<(String, usize)> {
+/// The header line (`error: ...` or `error[E...]: ...`) and primary span
+/// (`file`, `line`) of every `error` diagnostic whose span is in a `.rs` file,
+/// in output order.
+pub fn error_spans(output: &str) -> Vec<(String, String, usize)> {
     let mut spans = Vec::new();
     let mut lines = output.lines().map(str::trim_start).peekable();
     while let Some(line) = lines.next() {
@@ -95,7 +96,7 @@ pub fn error_spans(output: &str) -> Vec<(String, usize)> {
             continue;
         };
         if let (true, Ok(row)) = (file.ends_with(".rs"), row.parse::<usize>()) {
-            spans.push((file.to_owned(), row));
+            spans.push((line.to_owned(), file.to_owned(), row));
         }
     }
     spans
@@ -110,19 +111,25 @@ fn innermost(fns: &[FnSpan], line: usize) -> Option<&FnSpan> {
 
 /// Where the build was refused, as `file:line in fn name` per error span
 /// (`fn ?` when the file cannot be read or parsed, or the line is in no
-/// function), and whether one of them is in `expected`. A span's file is read
-/// under `root` (tools print paths relative to the workspace root or
-/// absolute); it matches `expected.file` exactly or as a path suffix.
-pub fn refusal_matches(root: &Path, output: &str, expected: &Site) -> (bool, Vec<String>) {
+/// function), and whether one of them whose header `kind` accepts is in
+/// `expected`. A span's file is read under `root` (tools print paths relative
+/// to the workspace root or absolute); it matches `expected.file` exactly or as
+/// a path suffix.
+pub fn refusal_matches(
+    root: &Path,
+    output: &str,
+    expected: &Site,
+    kind: impl Fn(&str) -> bool,
+) -> (bool, Vec<String>) {
     let mut seen = Vec::new();
     let mut hit = false;
-    for (file, line) in error_spans(output) {
+    for (header, file, line) in error_spans(output) {
         let fns = std::fs::read_to_string(root.join(&file))
             .ok()
             .and_then(|source| functions(&source));
         let function = fns.as_deref().and_then(|fns| innermost(fns, line));
         let at_file = file == expected.file || file.ends_with(&format!("/{}", expected.file));
-        hit |= at_file && function.is_some_and(|f| expected.names(f));
+        hit |= at_file && kind(&header) && function.is_some_and(|f| expected.names(f));
         let shown = function.map(|f| f.qualified.clone().unwrap_or_else(|| f.name.clone()));
         seen.push(format!(
             "{file}:{line} in fn {}",
@@ -251,7 +258,18 @@ mod b {
         let output = "error: postcondition not satisfied\n   --> src/a.rs:6:5\nerror[E0308]: mismatched types\n --> src/b.rs:13:9\nerror: could not compile `x`\nwarning: unused\n --> src/c.rs:1:1\n";
         assert_eq!(
             error_spans(output),
-            vec![("src/a.rs".into(), 6), ("src/b.rs".into(), 13)]
+            vec![
+                (
+                    "error: postcondition not satisfied".into(),
+                    "src/a.rs".into(),
+                    6
+                ),
+                (
+                    "error[E0308]: mismatched types".into(),
+                    "src/b.rs".into(),
+                    13
+                )
+            ]
         );
     }
 
@@ -261,23 +279,48 @@ mod b {
         let at = |line: usize| format!("error: assertion failed\n --> app/src/lib.rs:{line}:1\n");
         let site = |text: &str| Site::parse(text).unwrap();
         assert!(
-            refusal_matches(dir.path(), &at(6), &site("app/src/lib.rs::outer")).0,
+            refusal_matches(dir.path(), &at(6), &site("app/src/lib.rs::outer"), |_| true).0,
             "the ensures clause"
         );
-        assert!(refusal_matches(dir.path(), &at(13), &site("app/src/lib.rs::S::method")).0);
-        let (hit, seen) = refusal_matches(dir.path(), &at(19), &site("app/src/lib.rs::S::method"));
+        assert!(
+            refusal_matches(
+                dir.path(),
+                &at(13),
+                &site("app/src/lib.rs::S::method"),
+                |_| true
+            )
+            .0
+        );
+        let (hit, seen) = refusal_matches(
+            dir.path(),
+            &at(19),
+            &site("app/src/lib.rs::S::method"),
+            |_| true,
+        );
         assert!(!hit, "a same-named method of another type");
         assert_eq!(seen, vec!["app/src/lib.rs:19 in fn R::method".to_string()]);
         assert!(
-            refusal_matches(dir.path(), &at(26), &site("app/src/lib.rs::plain")).0,
+            refusal_matches(dir.path(), &at(26), &site("app/src/lib.rs::plain"), |_| {
+                true
+            })
+            .0,
             "outside verus!"
         );
         assert!(
-            refusal_matches(dir.path(), &at(36), &site("app/src/lib.rs::swapped")).0,
+            refusal_matches(
+                dir.path(),
+                &at(36),
+                &site("app/src/lib.rs::swapped"),
+                |_| true
+            )
+            .0,
             "the planted #[cfg] alternative"
         );
         assert!(
-            !refusal_matches(dir.path(), &at(6), &site("app/src/other.rs::outer")).0,
+            !refusal_matches(dir.path(), &at(6), &site("app/src/other.rs::outer"), |_| {
+                true
+            })
+            .0,
             "same name, other file"
         );
         let absolute = format!(
@@ -285,13 +328,20 @@ mod b {
             dir.path().join("app/src/lib.rs").display()
         );
         assert!(
-            refusal_matches(dir.path(), &absolute, &site("app/src/lib.rs::outer")).0,
+            refusal_matches(
+                dir.path(),
+                &absolute,
+                &site("app/src/lib.rs::outer"),
+                |_| true
+            )
+            .0,
             "an absolute path"
         );
         let (hit, seen) = refusal_matches(
             dir.path(),
             "error: x\n --> app/src/broken.rs:1:1\n",
             &site("app/src/broken.rs::broken"),
+            |_| true,
         );
         assert!(
             !hit && seen == vec!["app/src/broken.rs:1 in fn ?".to_string()],

@@ -50,6 +50,12 @@ pub fn proof_failure(output: &str) -> Option<&'static str> {
     v2026::proof_failure(output)
 }
 
+/// Whether one diagnostic header line (`error: ...`) reports a failed proof
+/// obligation rather than a compile error.
+pub fn is_proof_error(header: &str) -> bool {
+    v2026::is_proof_error(header)
+}
+
 /// Where the first failed proof obligation in `output` is.
 pub fn kill_location(output: &str) -> Option<KillLocation> {
     v2026::kill_location(output)

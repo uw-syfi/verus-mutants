@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.5.1
+## 0.6.0
+
+Breaking: a plain expect entry now requires a refusal by verification. A control
+the compiler refuses by design needs `by = "compiler"` in its entry.
 
 - An expected site also says how its control must be refused. A plain
   `path.rs::function` entry must be refused by verification; a capability

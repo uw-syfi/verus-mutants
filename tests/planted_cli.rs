@@ -282,6 +282,23 @@ fn a_control_refused_by_the_wrong_check_fails_the_run_and_is_named() {
     );
 }
 
+/// A misspelled key or value in an entry is reported as such.
+#[test]
+fn a_misspelled_entry_names_the_mistake() {
+    for (entry, want) in [
+        (
+            r#"{ site = "app/src/lib.rs::f", by = "compile" }"#,
+            "unknown variant `compile`",
+        ),
+        (r#"{ sit = "app/src/lib.rs::f" }"#, "unknown field `sit`"),
+    ] {
+        let project = project(&["mut-proof"]);
+        expect(&project, false, &[("PF-app.mut-proof", entry)]);
+        let (ok, stdout, _) = run(project.path(), &["list", "--planted-only"]);
+        assert!(!ok && stdout.contains(want), "{entry}: {stdout}");
+    }
+}
+
 #[test]
 fn require_sites_refuses_a_control_without_a_site_and_a_stale_entry() {
     let missing = project(&["mut-proof", "mut-type"]);

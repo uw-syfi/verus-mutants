@@ -411,39 +411,55 @@ fn classify_planted(
     } else {
         return (Outcome::InfrastructureFailure, first_error(output));
     };
-    if let Some((site, want)) = expected {
-        if by != want {
-            let got = match by {
-                RefusedBy::Proof => "verification",
-                RefusedBy::Compiler => "the compiler",
-            };
-            let wanted = match want {
-                RefusedBy::Proof => "verification",
-                RefusedBy::Compiler => "the compiler",
-            };
-            let detail = killed.1.unwrap_or_default();
-            return (
-                Outcome::KilledElsewhere,
-                Some(format!(
-                    "expected a refusal by {wanted} in {site}; refused by {got} ({detail})"
-                )),
-            );
-        }
+    let Some((site, want)) = expected else {
+        return killed;
+    };
+    // Each error is weighed by its own kind: a proof failure elsewhere never
+    // vouches for a compile error at the site, nor the reverse.
+    let wants_proof = want == RefusedBy::Proof;
+    let (hit, seen) = crate::site::refusal_matches(root, output, site, |header| {
+        adapters::is_proof_error(header) == wants_proof
+    });
+    let label = |b: RefusedBy| match b {
+        RefusedBy::Proof => "verification",
+        RefusedBy::Compiler => "the compiler",
+    };
+    if hit {
+        return match (want, by == want) {
+            (_, true) => killed,
+            (RefusedBy::Proof, false) => (
+                Outcome::KilledByProof,
+                Some("proof failure at the site".into()),
+            ),
+            (RefusedBy::Compiler, false) => (
+                Outcome::KilledByCompiler,
+                Some("compile error at the site".into()),
+            ),
+        };
     }
-    match expected.map(|(site, _)| (site, crate::site::refusal_matches(root, output, site))) {
-        Some((site, (false, seen))) => {
-            let at = if seen.is_empty() {
-                "no located error".to_owned()
-            } else {
-                seen.join(", ")
-            };
-            (
-                Outcome::KilledElsewhere,
-                Some(format!("expected a refusal in {site}; refused at {at}")),
-            )
-        }
-        _ => killed,
-    }
+    let (other, _) = crate::site::refusal_matches(root, output, site, |header| {
+        adapters::is_proof_error(header) != wants_proof
+    });
+    let at = if seen.is_empty() {
+        "no located error".to_owned()
+    } else {
+        seen.join(", ")
+    };
+    let why = if other {
+        let got = if wants_proof {
+            RefusedBy::Compiler
+        } else {
+            RefusedBy::Proof
+        };
+        format!(
+            "expected a refusal by {} in {site}; refused by {} ({at})",
+            label(want),
+            label(got)
+        )
+    } else {
+        format!("expected a refusal in {site}; refused at {at}")
+    };
+    (Outcome::KilledElsewhere, Some(why))
 }
 
 /// The first `error` diagnostic whose primary span (the ` --> ` line after
@@ -708,6 +724,21 @@ mod tests {
         );
         assert!(why.unwrap().contains("expected a refusal by the compiler"));
         m.oracle.refused_by = None;
+        // Mixed output: a compile error at the site and a proof failure in
+        // another function. Each error counts only for its own kind, so the
+        // proof failure elsewhere does not vouch for the compile error.
+        let mixed = "error[E0308]: mismatched types\n --> app/src/lib.rs:2:13\nerror: assertion failed\n --> app/src/lib.rs:6:5\n";
+        let (outcome, why) = run(&m, mixed);
+        assert_eq!(outcome, Outcome::KilledElsewhere, "mixed output");
+        assert!(why.unwrap().contains("refused by the compiler"));
+        // A panic message quoting a proof diagnostic is not a proof failure
+        // at the site: the header is not Verus's.
+        let quoted = "thread 'main' panicked: assertion failed: x\nerror[E0308]: mismatched types\n --> app/src/lib.rs:2:13\n";
+        assert_eq!(
+            run(&m, quoted).0,
+            Outcome::KilledElsewhere,
+            "a quoted diagnostic"
+        );
         assert_eq!(
             run(&m, "error: Package `app` does not have the feature `x`\n").0,
             Outcome::InfrastructureFailure

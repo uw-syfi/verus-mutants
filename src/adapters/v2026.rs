@@ -56,6 +56,15 @@ pub fn proof_failure(output: &str) -> Option<&'static str> {
         .map(|_| "verification error")
 }
 
+/// Whether one diagnostic header reports a failed proof obligation: an
+/// `error: ` header (never `error[E...]`) with a known proof diagnostic.
+pub fn is_proof_error(header: &str) -> bool {
+    header
+        .strip_prefix("error: ")
+        .and_then(diagnostic)
+        .is_some()
+}
+
 /// Locates the first failed proof obligation in Verus output: the diagnostic
 /// class and the `--> file:line:col` line that follows its `error:` header.
 pub fn kill_location(output: &str) -> Option<KillLocation> {
