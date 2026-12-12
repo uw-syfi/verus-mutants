@@ -83,18 +83,30 @@ pub fn check_sites(found: &[Mutant], config: &PlantedFeaturesConfig) -> anyhow::
     let mut problems = Vec::new();
     for (id, site) in &config.expect {
         if crate::site::Site::parse(site).is_none() {
-            problems.push(format!("expect entry {id} = {site:?} is not `path::function`"));
+            problems.push(format!(
+                "expect entry {id} = {site:?} is not `path::function`"
+            ));
         }
         if !found.iter().any(|mutant| &mutant.id == id) {
             problems.push(format!("expect entry {id} names no planted control"));
         }
     }
     if config.require_sites {
-        for mutant in found.iter().filter(|mutant| !config.expect.contains_key(&mutant.id)) {
-            problems.push(format!("planted control {} has no expect entry (require_sites = true)", mutant.id));
+        for mutant in found
+            .iter()
+            .filter(|mutant| !config.expect.contains_key(&mutant.id))
+        {
+            problems.push(format!(
+                "planted control {} has no expect entry (require_sites = true)",
+                mutant.id
+            ));
         }
     }
-    anyhow::ensure!(problems.is_empty(), "[planted_features.expect]:\n  {}", problems.join("\n  "));
+    anyhow::ensure!(
+        problems.is_empty(),
+        "[planted_features.expect]:\n  {}",
+        problems.join("\n  ")
+    );
     Ok(())
 }
 

@@ -50,7 +50,8 @@ pub fn error_spans(output: &str) -> Vec<(String, usize)> {
             continue;
         };
         let mut parts = span.trim_end().rsplitn(3, ':');
-        let (Some(_column), Some(row), Some(file)) = (parts.next(), parts.next(), parts.next()) else {
+        let (Some(_column), Some(row), Some(file)) = (parts.next(), parts.next(), parts.next())
+        else {
             continue;
         };
         if let (true, Ok(row)) = (file.ends_with(".rs"), row.parse::<usize>()) {
@@ -104,8 +105,16 @@ impl<'ast> Visit<'ast> for Finder {
     }
 
     fn visit_item_macro(&mut self, node: &'ast ItemMacro) {
-        let is_verus = node.mac.path.segments.last().is_some_and(|segment| segment.ident == "verus");
-        match (is_verus, verus_syn::parse2::<verus_syn::File>(node.mac.tokens.clone())) {
+        let is_verus = node
+            .mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "verus");
+        match (
+            is_verus,
+            verus_syn::parse2::<verus_syn::File>(node.mac.tokens.clone()),
+        ) {
             (true, Ok(file)) => self.visit_file(&file),
             _ => visit::visit_item_macro(self, node),
         }
@@ -126,7 +135,10 @@ pub fn refusal_matches(root: &Path, output: &str, expected: &Site) -> (bool, Vec
             .and_then(|source| enclosing_function(&source, line));
         let at_file = file == expected.file || file.ends_with(&format!("/{}", expected.file));
         hit |= at_file && function.as_deref() == Some(expected.function.as_str());
-        seen.push(format!("{file}:{line} in fn {}", function.as_deref().unwrap_or("?")));
+        seen.push(format!(
+            "{file}:{line} in fn {}",
+            function.as_deref().unwrap_or("?")
+        ));
     }
     (hit, seen)
 }
@@ -163,7 +175,10 @@ fn plain() {
     fn a_site_is_a_path_and_a_function() {
         assert_eq!(
             Site::parse("runtime/plan/src/reader/lift.rs::read_weights"),
-            Some(Site { file: "runtime/plan/src/reader/lift.rs".into(), function: "read_weights".into() })
+            Some(Site {
+                file: "runtime/plan/src/reader/lift.rs".into(),
+                function: "read_weights".into()
+            })
         );
         assert_eq!(Site::parse("no-function"), None);
         assert_eq!(Site::parse("file.rs::"), None);
@@ -172,12 +187,19 @@ fn plain() {
     #[test]
     fn errors_are_located_by_their_primary_span() {
         let output = "error: postcondition not satisfied\n   --> src/a.rs:6:5\nerror[E0308]: mismatched types\n --> src/b.rs:13:9\nerror: could not compile `x`\nwarning: unused\n --> src/c.rs:1:1\n";
-        assert_eq!(error_spans(output), vec![("src/a.rs".into(), 6), ("src/b.rs".into(), 13)]);
+        assert_eq!(
+            error_spans(output),
+            vec![("src/a.rs".into(), 6), ("src/b.rs".into(), 13)]
+        );
     }
 
     #[test]
     fn the_innermost_function_holds_the_line_inside_and_outside_verus() {
-        assert_eq!(enclosing_function(SOURCE, 6).as_deref(), Some("outer"), "the ensures clause");
+        assert_eq!(
+            enclosing_function(SOURCE, 6).as_deref(),
+            Some("outer"),
+            "the ensures clause"
+        );
         assert_eq!(enclosing_function(SOURCE, 13).as_deref(), Some("method"));
         assert_eq!(enclosing_function(SOURCE, 20).as_deref(), Some("plain"));
         assert_eq!(enclosing_function(SOURCE, 1), None);
@@ -195,6 +217,9 @@ fn plain() {
         assert!(!hit, "refused in another function");
         assert_eq!(seen, vec!["app/src/lib.rs:13 in fn method".to_string()]);
         let other_file = Site::parse("app/src/other.rs::outer").unwrap();
-        assert!(!refusal_matches(dir.path(), &at(6), &other_file).0, "same function name, other file");
+        assert!(
+            !refusal_matches(dir.path(), &at(6), &other_file).0,
+            "same function name, other file"
+        );
     }
 }

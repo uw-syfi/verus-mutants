@@ -406,7 +406,10 @@ fn report_baseline(verdict: &baseline::Verdict) {
 fn stops_fail_fast(result: &MutantResult) -> bool {
     matches!(
         result.outcome,
-        Outcome::Survived | Outcome::Timeout | Outcome::InfrastructureFailure | Outcome::KilledElsewhere
+        Outcome::Survived
+            | Outcome::Timeout
+            | Outcome::InfrastructureFailure
+            | Outcome::KilledElsewhere
     )
 }
 
@@ -650,7 +653,12 @@ fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<V
         Vec::new()
     };
     if let (true, Some(prefix)) = (planted, prefix) {
-        let found = planted::mutants(&loaded.root, &packages, prefix, &loaded.config.planted_features);
+        let found = planted::mutants(
+            &loaded.root,
+            &packages,
+            prefix,
+            &loaded.config.planted_features,
+        );
         planted::check_sites(&found, &loaded.config.planted_features)?;
         mutants.extend(found);
     }

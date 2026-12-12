@@ -92,7 +92,11 @@ pub fn publish(root: &Path, summary: &RunSummary, json_stdout: bool) -> Result<(
             );
         }
         print_section("Survivors", summary, Outcome::Survived);
-        print_section("Refused away from the expected site", summary, Outcome::KilledElsewhere);
+        print_section(
+            "Refused away from the expected site",
+            summary,
+            Outcome::KilledElsewhere,
+        );
         print_section("Redundant", summary, Outcome::Redundant);
         print_section("Timed out", summary, Outcome::Timeout);
         print_section(

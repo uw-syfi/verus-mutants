@@ -94,7 +94,8 @@ pub fn execute(
 ) -> Result<Execution> {
     let command = command_for(mutant, verification, worker)?;
     let raw = run_process(source, target, &command, verification.timeout_seconds)?;
-    let (outcome, diagnostic) = classify(source, mutant, raw.returncode, raw.timed_out, &raw.output);
+    let (outcome, diagnostic) =
+        classify(source, mutant, raw.returncode, raw.timed_out, &raw.output);
     let kill = (outcome == Outcome::KilledByProof)
         .then(|| adapters::kill_location(&raw.output))
         .flatten();
@@ -160,7 +161,8 @@ pub fn execute_redundancy(
         if first_command.is_empty() {
             first_command = command;
         }
-        let (outcome, diagnostic) = classify(source, mutant, raw.returncode, raw.timed_out, &raw.output);
+        let (outcome, diagnostic) =
+            classify(source, mutant, raw.returncode, raw.timed_out, &raw.output);
         if outcome != Outcome::Survived {
             let kill = (outcome == Outcome::KilledByProof)
                 .then(|| adapters::kill_location(&raw.output))
@@ -319,7 +321,11 @@ fn classify(
         return (Outcome::Survived, None);
     }
     if mutant.is_planted() {
-        let expected = mutant.oracle.expected_pattern.as_deref().and_then(crate::site::Site::parse);
+        let expected = mutant
+            .oracle
+            .expected_pattern
+            .as_deref()
+            .and_then(crate::site::Site::parse);
         return classify_planted(root, output, expected.as_ref());
     }
     match mutant.oracle.kind {
@@ -397,7 +403,10 @@ fn classify_planted(
     match expected.map(|site| (site, crate::site::refusal_matches(root, output, site))) {
         Some((site, (false, seen))) => (
             Outcome::KilledElsewhere,
-            Some(format!("expected a refusal in {site}; refused at {}", seen.join(", "))),
+            Some(format!(
+                "expected a refusal in {site}; refused at {}",
+                seen.join(", ")
+            )),
         ),
         _ => killed,
     }
@@ -553,7 +562,9 @@ mod tests {
     #[test]
     fn a_planted_feature_is_killed_only_by_a_real_rejection() {
         let m = planted();
-        let outcome = |code: Option<i32>, output: &str| classify(std::path::Path::new("."), &m, code, false, output).0;
+        let outcome = |code: Option<i32>, output: &str| {
+            classify(std::path::Path::new("."), &m, code, false, output).0
+        };
         // Verus rejects the sabotaged program.
         assert_eq!(
             outcome(
@@ -612,17 +623,38 @@ mod tests {
         .unwrap();
         let mut m = planted();
         m.oracle.expected_pattern = Some("app/src/lib.rs::checked".into());
-        let at = |line: usize| format!("error: assertion failed\n --> app/src/lib.rs:{line}:5\nverification results:: 1 verified, 1 errors\n");
+        let at = |line: usize| {
+            format!("error: assertion failed\n --> app/src/lib.rs:{line}:5\nverification results:: 1 verified, 1 errors\n")
+        };
         let run = |m: &Mutant, out: &str| classify(dir.path(), m, Some(1), false, out);
-        assert_eq!(run(&m, &at(2)).0, Outcome::KilledByProof, "refused in the expected function");
+        assert_eq!(
+            run(&m, &at(2)).0,
+            Outcome::KilledByProof,
+            "refused in the expected function"
+        );
         let (outcome, why) = run(&m, &at(6));
-        assert_eq!(outcome, Outcome::KilledElsewhere, "refused in another function");
+        assert_eq!(
+            outcome,
+            Outcome::KilledElsewhere,
+            "refused in another function"
+        );
         assert!(why.unwrap().contains("app/src/lib.rs:6 in fn unrelated"));
         let compile = "error[E0308]: mismatched types\n --> app/src/lib.rs:6:13\n";
-        assert_eq!(run(&m, compile).0, Outcome::KilledElsewhere, "an unrelated compile error is not a kill");
-        assert_eq!(run(&m, "error: Package `app` does not have the feature `x`\n").0, Outcome::InfrastructureFailure);
+        assert_eq!(
+            run(&m, compile).0,
+            Outcome::KilledElsewhere,
+            "an unrelated compile error is not a kill"
+        );
+        assert_eq!(
+            run(&m, "error: Package `app` does not have the feature `x`\n").0,
+            Outcome::InfrastructureFailure
+        );
         m.oracle.expected_pattern = None;
-        assert_eq!(run(&m, &at(6)).0, Outcome::KilledByProof, "no expected site: any rejection counts, as before");
+        assert_eq!(
+            run(&m, &at(6)).0,
+            Outcome::KilledByProof,
+            "no expected site: any rejection counts, as before"
+        );
     }
 
     #[test]
@@ -653,7 +685,13 @@ mod tests {
             "error: possible arithmetic underflow/overflow",
             "error: possible array index out of bounds",
         ] {
-            let result = classify(std::path::Path::new("."), &mutant(OracleKind::Verus), Some(101), false, text);
+            let result = classify(
+                std::path::Path::new("."),
+                &mutant(OracleKind::Verus),
+                Some(101),
+                false,
+                text,
+            );
             assert_eq!(result.0, Outcome::KilledByProof, "{text}");
         }
         // An unrecognized diagnostic is still a kill once the verification
@@ -685,7 +723,13 @@ mod tests {
                       error: some future diagnostic\n\
                       verification results:: 3 verified, 1 errors\n\
                       error: could not compile `app` (lib) due to 1 previous error";
-        let result = classify(std::path::Path::new("."), &mutant(OracleKind::Verus), Some(101), false, output);
+        let result = classify(
+            std::path::Path::new("."),
+            &mutant(OracleKind::Verus),
+            Some(101),
+            false,
+            output,
+        );
         assert_eq!(result.0, Outcome::KilledByProof);
     }
 
