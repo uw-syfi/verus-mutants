@@ -56,7 +56,8 @@ impl Site {
             )),
             [_] => Ok(()),
             [first, rest @ ..]
-                if found.iter().all(|f| f.cfg) && rest.iter().all(|f| identity(f) == identity(first)) =>
+                if found.iter().all(|f| f.cfg)
+                    && rest.iter().all(|f| identity(f) == identity(first)) =>
             {
                 Ok(())
             }

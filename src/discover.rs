@@ -955,7 +955,9 @@ pub struct FnSpan {
 
 /// True when `attributes` hold a `#[cfg(..)]`.
 fn has_cfg(attributes: &[verus_syn::Attribute]) -> bool {
-    attributes.iter().any(|attribute| attribute.path().is_ident("cfg"))
+    attributes
+        .iter()
+        .any(|attribute| attribute.path().is_ident("cfg"))
 }
 
 /// Every function of `source`, free functions, impl and trait methods,
@@ -1022,7 +1024,12 @@ fn is_verus_macro(path: &verus_syn::Path) -> bool {
 impl<'ast> Visit<'ast> for FnCollector {
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         let owner = self.owner.take();
-        self.push(node.span(), node.sig.ident.to_string(), false, has_cfg(&node.attrs));
+        self.push(
+            node.span(),
+            node.sig.ident.to_string(),
+            false,
+            has_cfg(&node.attrs),
+        );
         self.with_cfg(&node.attrs, |s| visit::visit_item_fn(s, node));
         self.owner = owner;
     }
@@ -1052,12 +1059,22 @@ impl<'ast> Visit<'ast> for FnCollector {
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
-        self.push(node.span(), node.sig.ident.to_string(), true, has_cfg(&node.attrs));
+        self.push(
+            node.span(),
+            node.sig.ident.to_string(),
+            true,
+            has_cfg(&node.attrs),
+        );
         self.with_cfg(&node.attrs, |s| visit::visit_impl_item_fn(s, node));
     }
 
     fn visit_trait_item_fn(&mut self, node: &'ast verus_syn::TraitItemFn) {
-        self.push(node.span(), node.sig.ident.to_string(), true, has_cfg(&node.attrs));
+        self.push(
+            node.span(),
+            node.sig.ident.to_string(),
+            true,
+            has_cfg(&node.attrs),
+        );
         self.with_cfg(&node.attrs, |s| visit::visit_trait_item_fn(s, node));
     }
 
