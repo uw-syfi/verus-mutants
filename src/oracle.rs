@@ -7,7 +7,7 @@ use tempfile::TempDir;
 
 use crate::adapters;
 use crate::config::VerificationConfig;
-use crate::model::{KillLocation, Mutant, OracleKind, Outcome};
+use crate::model::{KillLocation, Mutant, OracleKind, Outcome, RefusedBy};
 
 pub struct Execution {
     pub outcome: Outcome,
@@ -326,7 +326,8 @@ fn classify(
             .expected_pattern
             .as_deref()
             .and_then(crate::site::Site::parse);
-        return classify_planted(root, output, expected.as_ref());
+        let by = mutant.oracle.refused_by.unwrap_or_default();
+        return classify_planted(root, output, expected.as_ref().map(|site| (site, by)));
     }
     match mutant.oracle.kind {
         OracleKind::Verus => {
@@ -387,20 +388,49 @@ fn classify(
 /// an unknown feature, a manifest error or a missing tool, is an
 /// infrastructure failure, never a kill: a typo in a feature name must not
 /// pass as a working control. With an `expected` site, a kill counts only when
-/// a rejecting error lies in that function; otherwise it is `KilledElsewhere`.
+/// it is by the expected check (verification, or the compiler for a control
+/// that forges a capability) and a rejecting error lies in that function;
+/// otherwise it is `KilledElsewhere`. A compile error is never evidence for a
+/// proof-refused control, even inside its function: a sabotage that no longer
+/// type-checks tests nothing.
 fn classify_planted(
     root: &std::path::Path,
     output: &str,
-    expected: Option<&crate::site::Site>,
+    expected: Option<(&crate::site::Site, RefusedBy)>,
 ) -> (Outcome, Option<String>) {
-    let killed = if let Some(kind) = adapters::proof_failure(output) {
-        (Outcome::KilledByProof, Some(kind.into()))
+    let (killed, by) = if let Some(kind) = adapters::proof_failure(output) {
+        (
+            (Outcome::KilledByProof, Some(kind.into())),
+            RefusedBy::Proof,
+        )
     } else if let Some(line) = source_error(output) {
-        (Outcome::KilledByCompiler, Some(line.to_owned()))
+        (
+            (Outcome::KilledByCompiler, Some(line.to_owned())),
+            RefusedBy::Compiler,
+        )
     } else {
         return (Outcome::InfrastructureFailure, first_error(output));
     };
-    match expected.map(|site| (site, crate::site::refusal_matches(root, output, site))) {
+    if let Some((site, want)) = expected {
+        if by != want {
+            let got = match by {
+                RefusedBy::Proof => "verification",
+                RefusedBy::Compiler => "the compiler",
+            };
+            let wanted = match want {
+                RefusedBy::Proof => "verification",
+                RefusedBy::Compiler => "the compiler",
+            };
+            let detail = killed.1.unwrap_or_default();
+            return (
+                Outcome::KilledElsewhere,
+                Some(format!(
+                    "expected a refusal by {wanted} in {site}; refused by {got} ({detail})"
+                )),
+            );
+        }
+    }
+    match expected.map(|(site, _)| (site, crate::site::refusal_matches(root, output, site))) {
         Some((site, (false, seen))) => {
             let at = if seen.is_empty() {
                 "no located error".to_owned()
@@ -517,6 +547,7 @@ mod tests {
                 package: None,
                 command: Vec::new(),
                 expected_pattern: None,
+                refused_by: None,
                 invalid_pattern: None,
                 required_test_count: None,
             },
@@ -649,6 +680,34 @@ mod tests {
             Outcome::KilledElsewhere,
             "an unrelated compile error is not a kill"
         );
+        // Negative control: a sabotage that no longer type-checks, its error
+        // inside the expected function, is not evidence for a proof-refused
+        // control.
+        let ill_typed = "error[E0308]: mismatched types\n --> app/src/lib.rs:2:13\n";
+        let (outcome, why) = run(&m, ill_typed);
+        assert_eq!(
+            outcome,
+            Outcome::KilledElsewhere,
+            "a compile error at the site"
+        );
+        let why = why.unwrap();
+        assert!(
+            why.contains("expected a refusal by verification")
+                && why.contains("refused by the compiler"),
+            "{why}"
+        );
+        // A capability control declared compiler-refused passes on a compile
+        // error at its site, and fails when only a proof refuses it.
+        m.oracle.refused_by = Some(RefusedBy::Compiler);
+        assert_eq!(run(&m, ill_typed).0, Outcome::KilledByCompiler);
+        let (outcome, why) = run(&m, &at(2));
+        assert_eq!(
+            outcome,
+            Outcome::KilledElsewhere,
+            "a proof refusal where the compiler must refuse"
+        );
+        assert!(why.unwrap().contains("expected a refusal by the compiler"));
+        m.oracle.refused_by = None;
         assert_eq!(
             run(&m, "error: Package `app` does not have the feature `x`\n").0,
             Outcome::InfrastructureFailure

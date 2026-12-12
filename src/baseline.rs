@@ -202,6 +202,7 @@ mod tests {
                 package: None,
                 command: Vec::new(),
                 expected_pattern: None,
+                refused_by: None,
                 invalid_pattern: None,
                 required_test_count: None,
             },

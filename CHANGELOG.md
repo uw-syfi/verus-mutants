@@ -2,6 +2,13 @@
 
 ## 0.5.1
 
+- An expected site also says how its control must be refused. A plain
+  `path.rs::function` entry must be refused by verification; a capability
+  control the compiler must refuse is `{ site = "path.rs::function", by =
+  "compiler" }`. A control refused by the other check, even inside its
+  function, is `killed-elsewhere`, a failure: a sabotage that stopped
+  type-checking tests nothing, and a forged capability the type checker
+  accepts means its guard is gone.
 - An expected site may name a function given as `#[cfg]` alternatives:
   same-named items of one identity, each under a `#[cfg]` on itself or an
   enclosing `impl`, `trait` or `mod` (such as the guarded body and the swapped

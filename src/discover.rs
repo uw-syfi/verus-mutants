@@ -238,6 +238,7 @@ impl ExecVisitor<'_> {
                 package: Some(self.package.name.clone()),
                 command: Vec::new(),
                 expected_pattern: None,
+                refused_by: None,
                 invalid_pattern: None,
                 required_test_count: None,
             },

@@ -325,6 +325,8 @@ require_sites = false
 # control id = "workspace-relative/path.rs::function"
 "PF-my-crate.mut-skip-bounds" = "my-crate/src/lib.rs::checked_get"
 "PF-my-crate.mut-forge" = "my-crate/src/cap.rs::Token::mint"
+# refused by the compiler (a forged capability), not by verification:
+"PF-my-crate.mut-forge-type" = { site = "my-crate/src/cap.rs::use_token", by = "compiler" }
 ```
 
 A planted feature edits no file, so these run one at a time in place: in the
@@ -349,7 +351,11 @@ be dead. `[planted_features.expect]` names where each control must be refused:
 of one name. Before any build, every entry must name one function of a file
 that exists and parses, and a control that exists; same-named items of one
 identity that are each under a `#[cfg]` (the guarded body and the swapped one
-a planted feature turns on) count as one function. During the run each
+a planted feature turns on) count as one function. A plain entry must be refused
+by verification (a failed obligation); an entry with `by = "compiler"` must be
+refused by rustc or Verus's mode and visibility checks. A control refused by
+the other check is `killed-elsewhere` even inside its function: a sabotage
+that no longer type-checks tests nothing. During the run each
 rejecting error's primary span is read under the workspace root (paths as the
 tool prints them: workspace-relative or absolute; a crate-relative path never
 matches) and the innermost `fn` around it, inside `verus!` too, is compared
