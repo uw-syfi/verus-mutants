@@ -955,7 +955,10 @@ pub struct FnSpan {
 /// source order; `None` when the file does not parse.
 pub fn functions(source: &str) -> Option<Vec<FnSpan>> {
     let syntax = verus_syn::parse_file(source).ok()?;
-    let mut collector = FnCollector { owner: None, found: Vec::new() };
+    let mut collector = FnCollector {
+        owner: None,
+        found: Vec::new(),
+    };
     collector.visit_file(&syntax);
     Some(collector.found)
 }
@@ -968,8 +971,15 @@ struct FnCollector {
 
 impl FnCollector {
     fn push(&mut self, span: Span, name: String, method: bool) {
-        let qualified = method.then(|| self.owner.as_ref().map(|owner| format!("{owner}::{name}"))).flatten();
-        self.found.push(FnSpan { name, qualified, start: span.start().line, end: span.end().line });
+        let qualified = method
+            .then(|| self.owner.as_ref().map(|owner| format!("{owner}::{name}")))
+            .flatten();
+        self.found.push(FnSpan {
+            name,
+            qualified,
+            start: span.start().line,
+            end: span.end().line,
+        });
     }
 
     fn visit_verus_tokens(&mut self, tokens: &proc_macro2::TokenStream) -> bool {
@@ -984,7 +994,9 @@ impl FnCollector {
 }
 
 fn is_verus_macro(path: &verus_syn::Path) -> bool {
-    path.segments.last().is_some_and(|segment| segment.ident == "verus")
+    path.segments
+        .last()
+        .is_some_and(|segment| segment.ident == "verus")
 }
 
 impl<'ast> Visit<'ast> for FnCollector {
@@ -997,7 +1009,11 @@ impl<'ast> Visit<'ast> for FnCollector {
 
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
         let ty = match &*node.self_ty {
-            Type::Path(path) => path.path.segments.last().map(|segment| segment.ident.to_string()),
+            Type::Path(path) => path
+                .path
+                .segments
+                .last()
+                .map(|segment| segment.ident.to_string()),
             _ => None,
         };
         let owner = std::mem::replace(&mut self.owner, ty);
@@ -1049,7 +1065,10 @@ mod tests {
     fn functions_are_found_with_their_owner_inside_and_outside_verus() {
         let source = "verus! {\nfn free() {}\nimpl A {\n    fn new() {}\n}\nimpl B {\n    fn new() {}\n}\ntrait T {\n    fn dflt() {}\n}\n}\nfn outer() {\n    fn inner() {}\n}\n";
         let fns = functions(source).unwrap();
-        let named: Vec<_> = fns.iter().map(|f| (f.name.as_str(), f.qualified.as_deref(), f.start)).collect();
+        let named: Vec<_> = fns
+            .iter()
+            .map(|f| (f.name.as_str(), f.qualified.as_deref(), f.start))
+            .collect();
         assert_eq!(
             named,
             [
@@ -1061,7 +1080,11 @@ mod tests {
                 ("inner", None, 14),
             ]
         );
-        assert_eq!(functions("fn broken( {"), None, "a file that does not parse");
+        assert_eq!(
+            functions("fn broken( {"),
+            None,
+            "a file that does not parse"
+        );
     }
 
     #[test]

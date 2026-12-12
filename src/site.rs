@@ -41,11 +41,18 @@ impl Site {
     pub fn check(&self, root: &Path) -> Result<(), String> {
         let source = std::fs::read_to_string(root.join(&self.file))
             .map_err(|error| format!("{}: cannot read {}: {error}", self, self.file))?;
-        let fns = functions(&source).ok_or_else(|| format!("{self}: {} does not parse", self.file))?;
+        let fns =
+            functions(&source).ok_or_else(|| format!("{self}: {} does not parse", self.file))?;
         match fns.iter().filter(|f| self.names(f)).count() {
             1 => Ok(()),
-            0 => Err(format!("{self}: no function `{}` in {}", self.function, self.file)),
-            n => Err(format!("{self}: {n} functions are named `{}` in {}; name one as Type::method", self.function, self.file)),
+            0 => Err(format!(
+                "{self}: no function `{}` in {}",
+                self.function, self.file
+            )),
+            n => Err(format!(
+                "{self}: {n} functions are named `{}` in {}; name one as Type::method",
+                self.function, self.file
+            )),
         }
     }
 }
@@ -69,7 +76,8 @@ pub fn error_spans(output: &str) -> Vec<(String, usize)> {
             continue;
         };
         let mut parts = span.trim_end().rsplitn(3, ':');
-        let (Some(_column), Some(row), Some(file)) = (parts.next(), parts.next(), parts.next()) else {
+        let (Some(_column), Some(row), Some(file)) = (parts.next(), parts.next(), parts.next())
+        else {
             continue;
         };
         if let (true, Ok(row)) = (file.ends_with(".rs"), row.parse::<usize>()) {
@@ -95,12 +103,17 @@ pub fn refusal_matches(root: &Path, output: &str, expected: &Site) -> (bool, Vec
     let mut seen = Vec::new();
     let mut hit = false;
     for (file, line) in error_spans(output) {
-        let fns = std::fs::read_to_string(root.join(&file)).ok().and_then(|source| functions(&source));
+        let fns = std::fs::read_to_string(root.join(&file))
+            .ok()
+            .and_then(|source| functions(&source));
         let function = fns.as_deref().and_then(|fns| innermost(fns, line));
         let at_file = file == expected.file || file.ends_with(&format!("/{}", expected.file));
         hit |= at_file && function.is_some_and(|f| expected.names(f));
         let shown = function.map(|f| f.qualified.clone().unwrap_or_else(|| f.name.clone()));
-        seen.push(format!("{file}:{line} in fn {}", shown.as_deref().unwrap_or("?")));
+        seen.push(format!(
+            "{file}:{line} in fn {}",
+            shown.as_deref().unwrap_or("?")
+        ));
     }
     (hit, seen)
 }
@@ -151,11 +164,17 @@ fn plain() {
     fn a_site_is_a_rust_file_and_a_function_or_method() {
         assert_eq!(
             Site::parse("runtime/plan/src/reader/lift.rs::read_weights"),
-            Some(Site { file: "runtime/plan/src/reader/lift.rs".into(), function: "read_weights".into() })
+            Some(Site {
+                file: "runtime/plan/src/reader/lift.rs".into(),
+                function: "read_weights".into()
+            })
         );
         assert_eq!(
             Site::parse("a/b.rs::Type::method"),
-            Some(Site { file: "a/b.rs".into(), function: "Type::method".into() })
+            Some(Site {
+                file: "a/b.rs".into(),
+                function: "Type::method".into()
+            })
         );
         assert_eq!(Site::parse("no-function"), None);
         assert_eq!(Site::parse("file.rs::"), None);
@@ -168,16 +187,30 @@ fn plain() {
         let check = |text: &str| Site::parse(text).unwrap().check(dir.path());
         assert!(check("app/src/lib.rs::outer").is_ok());
         assert!(check("app/src/lib.rs::S::method").is_ok());
-        assert!(check("app/src/lib.rs::method").unwrap_err().contains("2 functions"), "ambiguous bare name");
-        assert!(check("app/src/lib.rs::missing").unwrap_err().contains("no function"));
-        assert!(check("app/src/gone.rs::outer").unwrap_err().contains("cannot read"));
-        assert!(check("app/src/broken.rs::broken").unwrap_err().contains("does not parse"));
+        assert!(
+            check("app/src/lib.rs::method")
+                .unwrap_err()
+                .contains("2 functions"),
+            "ambiguous bare name"
+        );
+        assert!(check("app/src/lib.rs::missing")
+            .unwrap_err()
+            .contains("no function"));
+        assert!(check("app/src/gone.rs::outer")
+            .unwrap_err()
+            .contains("cannot read"));
+        assert!(check("app/src/broken.rs::broken")
+            .unwrap_err()
+            .contains("does not parse"));
     }
 
     #[test]
     fn errors_are_located_by_their_primary_span() {
         let output = "error: postcondition not satisfied\n   --> src/a.rs:6:5\nerror[E0308]: mismatched types\n --> src/b.rs:13:9\nerror: could not compile `x`\nwarning: unused\n --> src/c.rs:1:1\n";
-        assert_eq!(error_spans(output), vec![("src/a.rs".into(), 6), ("src/b.rs".into(), 13)]);
+        assert_eq!(
+            error_spans(output),
+            vec![("src/a.rs".into(), 6), ("src/b.rs".into(), 13)]
+        );
     }
 
     #[test]
@@ -185,16 +218,38 @@ fn plain() {
         let dir = workspace();
         let at = |line: usize| format!("error: assertion failed\n --> app/src/lib.rs:{line}:1\n");
         let site = |text: &str| Site::parse(text).unwrap();
-        assert!(refusal_matches(dir.path(), &at(6), &site("app/src/lib.rs::outer")).0, "the ensures clause");
+        assert!(
+            refusal_matches(dir.path(), &at(6), &site("app/src/lib.rs::outer")).0,
+            "the ensures clause"
+        );
         assert!(refusal_matches(dir.path(), &at(13), &site("app/src/lib.rs::S::method")).0);
         let (hit, seen) = refusal_matches(dir.path(), &at(19), &site("app/src/lib.rs::S::method"));
         assert!(!hit, "a same-named method of another type");
         assert_eq!(seen, vec!["app/src/lib.rs:19 in fn R::method".to_string()]);
-        assert!(refusal_matches(dir.path(), &at(26), &site("app/src/lib.rs::plain")).0, "outside verus!");
-        assert!(!refusal_matches(dir.path(), &at(6), &site("app/src/other.rs::outer")).0, "same name, other file");
-        let absolute = format!("error: assertion failed\n --> {}:6:1\n", dir.path().join("app/src/lib.rs").display());
-        assert!(refusal_matches(dir.path(), &absolute, &site("app/src/lib.rs::outer")).0, "an absolute path");
-        let (hit, seen) = refusal_matches(dir.path(), "error: x\n --> app/src/broken.rs:1:1\n", &site("app/src/broken.rs::broken"));
-        assert!(!hit && seen == vec!["app/src/broken.rs:1 in fn ?".to_string()], "unparsable: fail closed");
+        assert!(
+            refusal_matches(dir.path(), &at(26), &site("app/src/lib.rs::plain")).0,
+            "outside verus!"
+        );
+        assert!(
+            !refusal_matches(dir.path(), &at(6), &site("app/src/other.rs::outer")).0,
+            "same name, other file"
+        );
+        let absolute = format!(
+            "error: assertion failed\n --> {}:6:1\n",
+            dir.path().join("app/src/lib.rs").display()
+        );
+        assert!(
+            refusal_matches(dir.path(), &absolute, &site("app/src/lib.rs::outer")).0,
+            "an absolute path"
+        );
+        let (hit, seen) = refusal_matches(
+            dir.path(),
+            "error: x\n --> app/src/broken.rs:1:1\n",
+            &site("app/src/broken.rs::broken"),
+        );
+        assert!(
+            !hit && seen == vec!["app/src/broken.rs:1 in fn ?".to_string()],
+            "unparsable: fail closed"
+        );
     }
 }

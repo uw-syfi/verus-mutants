@@ -239,7 +239,10 @@ fn require_sites_refuses_a_control_without_a_site_and_a_stale_entry() {
     expect(&missing, true, &[("PF-app.mut-proof", "app/src/lib.rs::f")]);
     let (ok, stdout, results) = run(missing.path(), &["run", "--planted-only"]);
     assert!(!ok && results.is_empty(), "{stdout}");
-    assert!(stdout.contains("PF-app.mut-type has no expect entry"), "{stdout}");
+    assert!(
+        stdout.contains("PF-app.mut-type has no expect entry"),
+        "{stdout}"
+    );
     let stale = project(&["mut-proof"]);
     expect(
         &stale,
@@ -250,13 +253,27 @@ fn require_sites_refuses_a_control_without_a_site_and_a_stale_entry() {
         ],
     );
     let (ok, stdout, _) = run(stale.path(), &["list", "--planted-only"]);
-    assert!(!ok && stdout.contains("PF-app.mut-gone names no planted control"), "{stdout}");
+    assert!(
+        !ok && stdout.contains("PF-app.mut-gone names no planted control"),
+        "{stdout}"
+    );
     let malformed = project(&["mut-proof"]);
-    expect(&malformed, false, &[("PF-app.mut-proof", "no-function-here")]);
+    expect(
+        &malformed,
+        false,
+        &[("PF-app.mut-proof", "no-function-here")],
+    );
     let (ok, stdout, _) = run(malformed.path(), &["list", "--planted-only"]);
-    assert!(!ok && stdout.contains("is not `path.rs::function`"), "{stdout}");
+    assert!(
+        !ok && stdout.contains("is not `path.rs::function`"),
+        "{stdout}"
+    );
     let unknown_fn = project(&["mut-proof"]);
-    expect(&unknown_fn, false, &[("PF-app.mut-proof", "app/src/lib.rs::nowhere")]);
+    expect(
+        &unknown_fn,
+        false,
+        &[("PF-app.mut-proof", "app/src/lib.rs::nowhere")],
+    );
     let (ok, stdout, _) = run(unknown_fn.path(), &["list", "--planted-only"]);
     assert!(
         !ok && stdout.contains("no function `nowhere`"),
