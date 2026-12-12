@@ -94,7 +94,8 @@ pub fn execute(
 ) -> Result<Execution> {
     let command = command_for(mutant, verification, worker)?;
     let raw = run_process(source, target, &command, verification.timeout_seconds)?;
-    let (outcome, diagnostic) = classify(mutant, raw.returncode, raw.timed_out, &raw.output);
+    let (outcome, diagnostic) =
+        classify(source, mutant, raw.returncode, raw.timed_out, &raw.output);
     let kill = (outcome == Outcome::KilledByProof)
         .then(|| adapters::kill_location(&raw.output))
         .flatten();
@@ -160,7 +161,8 @@ pub fn execute_redundancy(
         if first_command.is_empty() {
             first_command = command;
         }
-        let (outcome, diagnostic) = classify(mutant, raw.returncode, raw.timed_out, &raw.output);
+        let (outcome, diagnostic) =
+            classify(source, mutant, raw.returncode, raw.timed_out, &raw.output);
         if outcome != Outcome::Survived {
             let kill = (outcome == Outcome::KilledByProof)
                 .then(|| adapters::kill_location(&raw.output))
@@ -306,6 +308,7 @@ fn run_process(
 }
 
 fn classify(
+    root: &std::path::Path,
     mutant: &Mutant,
     returncode: Option<i32>,
     timed_out: bool,
@@ -318,7 +321,12 @@ fn classify(
         return (Outcome::Survived, None);
     }
     if mutant.is_planted() {
-        return classify_planted(output);
+        let expected = mutant
+            .oracle
+            .expected_pattern
+            .as_deref()
+            .and_then(crate::site::Site::parse);
+        return classify_planted(root, output, expected.as_ref());
     }
     match mutant.oracle.kind {
         OracleKind::Verus => {
@@ -378,14 +386,33 @@ fn classify(
 /// visibility checks, which run before verification). Anything else, such as
 /// an unknown feature, a manifest error or a missing tool, is an
 /// infrastructure failure, never a kill: a typo in a feature name must not
-/// pass as a working control.
-fn classify_planted(output: &str) -> (Outcome, Option<String>) {
-    if let Some(kind) = adapters::proof_failure(output) {
+/// pass as a working control. With an `expected` site, a kill counts only when
+/// a rejecting error lies in that function; otherwise it is `KilledElsewhere`.
+fn classify_planted(
+    root: &std::path::Path,
+    output: &str,
+    expected: Option<&crate::site::Site>,
+) -> (Outcome, Option<String>) {
+    let killed = if let Some(kind) = adapters::proof_failure(output) {
         (Outcome::KilledByProof, Some(kind.into()))
     } else if let Some(line) = source_error(output) {
         (Outcome::KilledByCompiler, Some(line.to_owned()))
     } else {
-        (Outcome::InfrastructureFailure, first_error(output))
+        return (Outcome::InfrastructureFailure, first_error(output));
+    };
+    match expected.map(|site| (site, crate::site::refusal_matches(root, output, site))) {
+        Some((site, (false, seen))) => {
+            let at = if seen.is_empty() {
+                "no located error".to_owned()
+            } else {
+                seen.join(", ")
+            };
+            (
+                Outcome::KilledElsewhere,
+                Some(format!("expected a refusal in {site}; refused at {at}")),
+            )
+        }
+        _ => killed,
     }
 }
 
@@ -499,6 +526,7 @@ mod tests {
     #[test]
     fn proof_failures_are_kills_but_compile_failures_are_invalid() {
         let proof = classify(
+            std::path::Path::new("."),
             &mutant(OracleKind::Verus),
             Some(101),
             false,
@@ -506,6 +534,7 @@ mod tests {
         );
         assert_eq!(proof.0, Outcome::KilledByProof);
         let test = classify(
+            std::path::Path::new("."),
             &mutant(OracleKind::Verus),
             Some(101),
             false,
@@ -513,6 +542,7 @@ mod tests {
         );
         assert_eq!(test.0, Outcome::KilledByTest);
         let compile = classify(
+            std::path::Path::new("."),
             &mutant(OracleKind::Verus),
             Some(101),
             false,
@@ -536,7 +566,9 @@ mod tests {
     #[test]
     fn a_planted_feature_is_killed_only_by_a_real_rejection() {
         let m = planted();
-        let outcome = |code: Option<i32>, output: &str| classify(&m, code, false, output).0;
+        let outcome = |code: Option<i32>, output: &str| {
+            classify(std::path::Path::new("."), &m, code, false, output).0
+        };
         // Verus rejects the sabotaged program.
         assert_eq!(
             outcome(
@@ -585,6 +617,51 @@ mod tests {
     }
 
     #[test]
+    fn a_planted_feature_refused_away_from_its_expected_site_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("app/src")).unwrap();
+        std::fs::write(
+            dir.path().join("app/src/lib.rs"),
+            "fn checked() {\n    let a = 1;\n}\n\nfn unrelated() {\n    let b = 2;\n}\n",
+        )
+        .unwrap();
+        let mut m = planted();
+        m.oracle.expected_pattern = Some("app/src/lib.rs::checked".into());
+        let at = |line: usize| {
+            format!("error: assertion failed\n --> app/src/lib.rs:{line}:5\nverification results:: 1 verified, 1 errors\n")
+        };
+        let run = |m: &Mutant, out: &str| classify(dir.path(), m, Some(1), false, out);
+        assert_eq!(
+            run(&m, &at(2)).0,
+            Outcome::KilledByProof,
+            "refused in the expected function"
+        );
+        let (outcome, why) = run(&m, &at(6));
+        assert_eq!(
+            outcome,
+            Outcome::KilledElsewhere,
+            "refused in another function"
+        );
+        assert!(why.unwrap().contains("app/src/lib.rs:6 in fn unrelated"));
+        let compile = "error[E0308]: mismatched types\n --> app/src/lib.rs:6:13\n";
+        assert_eq!(
+            run(&m, compile).0,
+            Outcome::KilledElsewhere,
+            "an unrelated compile error is not a kill"
+        );
+        assert_eq!(
+            run(&m, "error: Package `app` does not have the feature `x`\n").0,
+            Outcome::InfrastructureFailure
+        );
+        m.oracle.expected_pattern = None;
+        assert_eq!(
+            run(&m, &at(6)).0,
+            Outcome::KilledByProof,
+            "no expected site: any rejection counts, as before"
+        );
+    }
+
+    #[test]
     fn the_feature_placeholder_names_the_planted_feature() {
         let m = planted();
         assert_eq!(
@@ -612,12 +689,19 @@ mod tests {
             "error: possible arithmetic underflow/overflow",
             "error: possible array index out of bounds",
         ] {
-            let result = classify(&mutant(OracleKind::Verus), Some(101), false, text);
+            let result = classify(
+                std::path::Path::new("."),
+                &mutant(OracleKind::Verus),
+                Some(101),
+                false,
+                text,
+            );
             assert_eq!(result.0, Outcome::KilledByProof, "{text}");
         }
         // An unrecognized diagnostic is still a kill once the verification
         // summary reports errors, because type checking already succeeded.
         let result = classify(
+            std::path::Path::new("."),
             &mutant(OracleKind::Verus),
             Some(101),
             false,
@@ -625,6 +709,7 @@ mod tests {
         );
         assert_eq!(result.0, Outcome::KilledByProof);
         let result = classify(
+            std::path::Path::new("."),
             &mutant(OracleKind::Verus),
             Some(101),
             false,
@@ -642,7 +727,13 @@ mod tests {
                       error: some future diagnostic\n\
                       verification results:: 3 verified, 1 errors\n\
                       error: could not compile `app` (lib) due to 1 previous error";
-        let result = classify(&mutant(OracleKind::Verus), Some(101), false, output);
+        let result = classify(
+            std::path::Path::new("."),
+            &mutant(OracleKind::Verus),
+            Some(101),
+            false,
+            output,
+        );
         assert_eq!(result.0, Outcome::KilledByProof);
     }
 

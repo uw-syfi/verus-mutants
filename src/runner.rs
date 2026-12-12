@@ -280,6 +280,13 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     {
         anyhow::bail!("one or more mutants timed out");
     }
+    if summary
+        .results
+        .iter()
+        .any(|result| result.outcome == Outcome::KilledElsewhere)
+    {
+        anyhow::bail!("one or more planted controls were refused away from their expected site");
+    }
     let killed = summary
         .results
         .iter()
@@ -399,7 +406,10 @@ fn report_baseline(verdict: &baseline::Verdict) {
 fn stops_fail_fast(result: &MutantResult) -> bool {
     matches!(
         result.outcome,
-        Outcome::Survived | Outcome::Timeout | Outcome::InfrastructureFailure
+        Outcome::Survived
+            | Outcome::Timeout
+            | Outcome::InfrastructureFailure
+            | Outcome::KilledElsewhere
     )
 }
 
@@ -643,12 +653,14 @@ fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<V
         Vec::new()
     };
     if let (true, Some(prefix)) = (planted, prefix) {
-        mutants.extend(planted::mutants(
+        let found = planted::mutants(
             &loaded.root,
             &packages,
             prefix,
             &loaded.config.planted_features,
-        ));
+        );
+        planted::check_sites(&loaded.root, &found, &loaded.config.planted_features)?;
+        mutants.extend(found);
     }
     if automatic {
         let verified: Vec<_> = packages

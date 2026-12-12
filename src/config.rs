@@ -202,6 +202,14 @@ pub struct PlantedFeaturesConfig {
     /// Builds `{package}` without the feature; it must succeed, once per
     /// package, before its planted features run.
     pub baseline_command: Vec<String>,
+    /// Where each control must be refused, keyed by control id
+    /// (`PF-<package>.<feature>`): `path::function`, a workspace-relative
+    /// source file and the function around the rejecting error. A control
+    /// refused elsewhere is `killed-elsewhere`, a failure.
+    pub expect: std::collections::BTreeMap<String, String>,
+    /// Every planted control must have an `expect` entry; discovery fails on
+    /// a control without one, and on an entry that names no control.
+    pub require_sites: bool,
 }
 
 impl Default for PlantedFeaturesConfig {
@@ -217,6 +225,8 @@ impl Default for PlantedFeaturesConfig {
             prefix: None,
             command: cargo(&["--features", "{feature}"]),
             baseline_command: cargo(&[]),
+            expect: std::collections::BTreeMap::new(),
+            require_sites: false,
         }
     }
 }

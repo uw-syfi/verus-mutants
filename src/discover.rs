@@ -940,9 +940,119 @@ fn byte_offset(source: &str, location: LineColumn) -> Option<usize> {
     source.is_char_boundary(offset).then_some(offset)
 }
 
+/// A function of a source file: its name, `Type::name` for a method of an
+/// `impl Type` (or of a trait), and the lines its item spans (1-based).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FnSpan {
+    pub name: String,
+    pub qualified: Option<String>,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Every function of `source`, free functions, impl and trait methods,
+/// nested functions and those inside `verus!` blocks (item or statement), in
+/// source order; `None` when the file does not parse.
+pub fn functions(source: &str) -> Option<Vec<FnSpan>> {
+    let syntax = verus_syn::parse_file(source).ok()?;
+    let mut collector = FnCollector {
+        owner: None,
+        found: Vec::new(),
+    };
+    collector.visit_file(&syntax);
+    Some(collector.found)
+}
+
+struct FnCollector {
+    /// The type of the `impl` or the name of the trait being visited.
+    owner: Option<String>,
+    found: Vec<FnSpan>,
+}
+
+impl FnCollector {
+    fn push(&mut self, span: Span, name: String, method: bool) {
+        let qualified = method
+            .then(|| self.owner.as_ref().map(|owner| format!("{owner}::{name}")))
+            .flatten();
+        self.found.push(FnSpan {
+            name,
+            qualified,
+            start: span.start().line,
+            end: span.end().line,
+        });
+    }
+
+    fn visit_verus_tokens(&mut self, tokens: &proc_macro2::TokenStream) -> bool {
+        match verus_syn::parse2::<verus_syn::File>(tokens.clone()) {
+            Ok(file) => {
+                self.visit_file(&file);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+fn is_verus_macro(path: &verus_syn::Path) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|segment| segment.ident == "verus")
+}
+
+impl<'ast> Visit<'ast> for FnCollector {
+    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        let owner = self.owner.take();
+        self.push(node.span(), node.sig.ident.to_string(), false);
+        visit::visit_item_fn(self, node);
+        self.owner = owner;
+    }
+
+    fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
+        let ty = match &*node.self_ty {
+            Type::Path(path) => path
+                .path
+                .segments
+                .last()
+                .map(|segment| segment.ident.to_string()),
+            _ => None,
+        };
+        let owner = std::mem::replace(&mut self.owner, ty);
+        visit::visit_item_impl(self, node);
+        self.owner = owner;
+    }
+
+    fn visit_item_trait(&mut self, node: &'ast verus_syn::ItemTrait) {
+        let owner = self.owner.replace(node.ident.to_string());
+        visit::visit_item_trait(self, node);
+        self.owner = owner;
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
+        self.push(node.span(), node.sig.ident.to_string(), true);
+        visit::visit_impl_item_fn(self, node);
+    }
+
+    fn visit_trait_item_fn(&mut self, node: &'ast verus_syn::TraitItemFn) {
+        self.push(node.span(), node.sig.ident.to_string(), true);
+        visit::visit_trait_item_fn(self, node);
+    }
+
+    fn visit_item_macro(&mut self, node: &'ast ItemMacro) {
+        if !(is_verus_macro(&node.mac.path) && self.visit_verus_tokens(&node.mac.tokens)) {
+            visit::visit_item_macro(self, node);
+        }
+    }
+
+    fn visit_stmt_macro(&mut self, node: &'ast verus_syn::StmtMacro) {
+        if !(is_verus_macro(&node.mac.path) && self.visit_verus_tokens(&node.mac.tokens)) {
+            visit::visit_stmt_macro(self, node);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{build_globs, byte_offset, discover_file};
+    use super::{build_globs, byte_offset, discover_file, functions};
     use crate::cargo::WorkspacePackage;
     use crate::config::OperatorsConfig;
     use crate::model::Mutant;
@@ -950,6 +1060,32 @@ mod tests {
     use std::collections::BTreeSet;
     use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn functions_are_found_with_their_owner_inside_and_outside_verus() {
+        let source = "verus! {\nfn free() {}\nimpl A {\n    fn new() {}\n}\nimpl B {\n    fn new() {}\n}\ntrait T {\n    fn dflt() {}\n}\n}\nfn outer() {\n    fn inner() {}\n}\n";
+        let fns = functions(source).unwrap();
+        let named: Vec<_> = fns
+            .iter()
+            .map(|f| (f.name.as_str(), f.qualified.as_deref(), f.start))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("free", None, 2),
+                ("new", Some("A::new"), 4),
+                ("new", Some("B::new"), 7),
+                ("dflt", Some("T::dflt"), 10),
+                ("outer", None, 13),
+                ("inner", None, 14),
+            ]
+        );
+        assert_eq!(
+            functions("fn broken( {"),
+            None,
+            "a file that does not parse"
+        );
+    }
 
     #[test]
     fn line_columns_map_to_bytes() {
