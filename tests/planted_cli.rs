@@ -211,16 +211,16 @@ fn a_control_refused_away_from_its_site_fails_the_run_and_is_named() {
 
 #[test]
 fn require_sites_refuses_a_control_without_a_site_and_a_stale_entry() {
-    let project = project(&["mut-proof", "mut-type"]);
-    expect(&project, true, &[("PF-app.mut-proof", "app/src/lib.rs::f")]);
-    let (ok, stdout, results) = run(project.path(), &["run", "--planted-only"]);
+    let missing = project(&["mut-proof", "mut-type"]);
+    expect(&missing, true, &[("PF-app.mut-proof", "app/src/lib.rs::f")]);
+    let (ok, stdout, results) = run(missing.path(), &["run", "--planted-only"]);
     assert!(!ok && results.is_empty(), "{stdout}");
-    let project = project(&["mut-proof"]);
-    expect(&project, false, &[("PF-app.mut-proof", "app/src/lib.rs::f"), ("PF-app.mut-gone", "app/src/lib.rs::f")]);
-    let (ok, _, results) = run(project.path(), &["list", "--planted-only"]);
+    let stale = project(&["mut-proof"]);
+    expect(&stale, false, &[("PF-app.mut-proof", "app/src/lib.rs::f"), ("PF-app.mut-gone", "app/src/lib.rs::f")]);
+    let (ok, _, results) = run(stale.path(), &["list", "--planted-only"]);
     assert!(!ok && results.is_empty(), "an entry naming no control is refused");
-    let project = project(&["mut-proof"]);
-    expect(&project, false, &[("PF-app.mut-proof", "no-function-here")]);
-    let (ok, _, _) = run(project.path(), &["list", "--planted-only"]);
+    let malformed = project(&["mut-proof"]);
+    expect(&malformed, false, &[("PF-app.mut-proof", "no-function-here")]);
+    let (ok, _, _) = run(malformed.path(), &["list", "--planted-only"]);
     assert!(!ok, "a malformed site is refused");
 }
