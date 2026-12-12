@@ -56,6 +56,13 @@ pub fn is_proof_error(header: &str) -> bool {
     v2026::is_proof_error(header)
 }
 
+/// Whether `output` shows Verus verifying the program and failing an
+/// obligation: every error it reports is then a proof failure, listed
+/// diagnostic or not (rlimit, `by(compute)`).
+pub fn verified_with_errors(output: &str) -> bool {
+    v2026::verified_with_errors(output)
+}
+
 /// Where the first failed proof obligation in `output` is.
 pub fn kill_location(output: &str) -> Option<KillLocation> {
     v2026::kill_location(output)

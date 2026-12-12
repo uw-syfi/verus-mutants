@@ -100,6 +100,13 @@ pub fn kill_location(output: &str) -> Option<KillLocation> {
 /// The largest error count among Verus's `verification results::` summary
 /// lines. A command that verifies several crates prints one line per crate,
 /// and the failing crate need not come first.
+/// Whether Verus verified the program and reported a failed obligation (a
+/// `verification results:: N verified, M errors` line with `M > 0`): the
+/// program type-checked, so none of its errors is a compile error.
+pub fn verified_with_errors(output: &str) -> bool {
+    verification_errors(output).is_some_and(|errors| errors > 0)
+}
+
 fn verification_errors(output: &str) -> Option<usize> {
     output
         .lines()
