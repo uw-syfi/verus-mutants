@@ -698,7 +698,7 @@ mod tests {
         );
         // A capability control declared compiler-refused passes on a compile
         // error at its site, and fails when only a proof refuses it.
-        m.oracle.refused_by = Some(RefusedBy::Compiler);
+        m.oracle.refused_by = Some(crate::model::RefusedBy::Compiler);
         assert_eq!(run(&m, ill_typed).0, Outcome::KilledByCompiler);
         let (outcome, why) = run(&m, &at(2));
         assert_eq!(
