@@ -417,9 +417,13 @@ fn classify_planted(
     // Each error is weighed by its own kind: a proof failure elsewhere never
     // vouches for a compile error at the site, nor the reverse.
     let wants_proof = want == RefusedBy::Proof;
-    let (hit, seen) = crate::site::refusal_matches(root, output, site, |header| {
-        adapters::is_proof_error(header) == wants_proof
-    });
+    // A header is a compile error only when Verus did not verify the program:
+    // once it reports failed obligations, every error is a proof failure, even
+    // one its diagnostic list does not name (rlimit, `by(compute)`).
+    let verified = adapters::verified_with_errors(output);
+    let is_proof = |header: &str| verified || adapters::is_proof_error(header);
+    let (hit, seen) =
+        crate::site::refusal_matches(root, output, site, |header| is_proof(header) == wants_proof);
     let label = |b: RefusedBy| match b {
         RefusedBy::Proof => "verification",
         RefusedBy::Compiler => "the compiler",
@@ -437,9 +441,8 @@ fn classify_planted(
             ),
         };
     }
-    let (other, _) = crate::site::refusal_matches(root, output, site, |header| {
-        adapters::is_proof_error(header) != wants_proof
-    });
+    let (other, _) =
+        crate::site::refusal_matches(root, output, site, |header| is_proof(header) != wants_proof);
     let at = if seen.is_empty() {
         "no located error".to_owned()
     } else {
@@ -738,6 +741,21 @@ mod tests {
             run(&m, quoted).0,
             Outcome::KilledElsewhere,
             "a quoted diagnostic"
+        );
+        // A proof failure whose diagnostic the list does not name, in a
+        // program Verus verified, is never a compile error at the site.
+        let rlimit = "error: Resource limit (rlimit) exceeded\n --> app/src/lib.rs:2:5\nverification results:: 0 verified, 1 errors\n";
+        m.oracle.refused_by = Some(crate::model::RefusedBy::Compiler);
+        assert_eq!(
+            run(&m, rlimit).0,
+            Outcome::KilledElsewhere,
+            "rlimit is no compile error"
+        );
+        m.oracle.refused_by = None;
+        assert_eq!(
+            run(&m, rlimit).0,
+            Outcome::KilledByProof,
+            "rlimit at the site is a proof refusal"
         );
         assert_eq!(
             run(&m, "error: Package `app` does not have the feature `x`\n").0,
