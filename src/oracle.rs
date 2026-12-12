@@ -401,13 +401,17 @@ fn classify_planted(
         return (Outcome::InfrastructureFailure, first_error(output));
     };
     match expected.map(|site| (site, crate::site::refusal_matches(root, output, site))) {
-        Some((site, (false, seen))) => (
-            Outcome::KilledElsewhere,
-            Some(format!(
-                "expected a refusal in {site}; refused at {}",
+        Some((site, (false, seen))) => {
+            let at = if seen.is_empty() {
+                "no located error".to_owned()
+            } else {
                 seen.join(", ")
-            )),
-        ),
+            };
+            (
+                Outcome::KilledElsewhere,
+                Some(format!("expected a refusal in {site}; refused at {at}")),
+            )
+        }
         _ => killed,
     }
 }

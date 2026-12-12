@@ -324,6 +324,7 @@ require_sites = false
 [planted_features.expect]
 # control id = "workspace-relative/path.rs::function"
 "PF-my-crate.mut-skip-bounds" = "my-crate/src/lib.rs::checked_get"
+"PF-my-crate.mut-forge" = "my-crate/src/cap.rs::Token::mint"
 ```
 
 A planted feature edits no file, so these run one at a time in place: in the
@@ -344,12 +345,17 @@ control's name), a manifest error or a missing tool, is an
 A control that is refused for a reason unrelated to the check it targets (a
 compile error elsewhere, another proof) passes that rule while its check may
 be dead. `[planted_features.expect]` names where each control must be refused:
-`path::function`, matched against every rejecting error's primary span (path
-by suffix, so the tool's working directory does not matter) and the innermost
-`fn` around it. A control refused only elsewhere is `killed-elsewhere`, a
-failure whose report lists every site it was refused at. With
-`require_sites = true` every planted control needs an entry; an entry naming no
-control, or not of the form `path::function`, is an error either way.
+`path.rs::function`, or `path.rs::Type::method` where a file has two functions
+of one name. Before any build, every entry must name exactly one function of a
+file that exists and parses, and a control that exists. During the run each
+rejecting error's primary span is read under the workspace root (paths as the
+tool prints them: workspace-relative or absolute; a crate-relative path never
+matches) and the innermost `fn` around it, inside `verus!` too, is compared
+with the entry. For a failed precondition the primary span is the call, so
+name the caller. A control refused only elsewhere is `killed-elsewhere`, a
+failure whose report lists every site it was refused at (`fn ?` where the file
+does not parse or the line is in no function). With `require_sites = true`
+every planted control needs an entry.
 
 With `--in-diff REF` or `--file`, a planted feature is in scope when its
 package, or a workspace package it depends on, owns a changed file. A change

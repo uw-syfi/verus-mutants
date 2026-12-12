@@ -76,16 +76,27 @@ pub fn mutants(
 }
 
 /// Checks the `[planted_features.expect]` table against the discovered
-/// controls `found`: every entry is `path::function` and names a control, and
-/// with `require_sites` every control has an entry. A run never starts with a
-/// control whose refusal site is unchecked.
-pub fn check_sites(found: &[Mutant], config: &PlantedFeaturesConfig) -> anyhow::Result<()> {
+/// controls `found` and the workspace at `root`: every entry is
+/// `path.rs::function` naming exactly one function of a file that parses
+/// (`crate::site::Site::check`) and names a control, and with `require_sites`
+/// every control has an entry. A run never starts with a control whose refusal
+/// site is unchecked.
+pub fn check_sites(
+    root: &Path,
+    found: &[Mutant],
+    config: &PlantedFeaturesConfig,
+) -> anyhow::Result<()> {
     let mut problems = Vec::new();
     for (id, site) in &config.expect {
-        if crate::site::Site::parse(site).is_none() {
-            problems.push(format!(
-                "expect entry {id} = {site:?} is not `path::function`"
-            ));
+        match crate::site::Site::parse(site) {
+            None => problems.push(format!(
+                "expect entry {id} = {site:?} is not `path.rs::function`"
+            )),
+            Some(parsed) => {
+                if let Err(problem) = parsed.check(root) {
+                    problems.push(format!("expect entry {id}: {problem}"));
+                }
+            }
         }
         if !found.iter().any(|mutant| &mutant.id == id) {
             problems.push(format!("expect entry {id} names no planted control"));

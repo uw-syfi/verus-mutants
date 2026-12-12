@@ -659,7 +659,7 @@ fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<V
             prefix,
             &loaded.config.planted_features,
         );
-        planted::check_sites(&found, &loaded.config.planted_features)?;
+        planted::check_sites(&loaded.root, &found, &loaded.config.planted_features)?;
         mutants.extend(found);
     }
     if automatic {

@@ -30,8 +30,14 @@ depends_on = ["model"]
 # only through the dispatch point.
 [[crate.module]]
 path = "oracle"
-depends_on = ["adapters", "config", "model", "process"]
+depends_on = ["adapters", "config", "model", "process", "site"]
 deny = ["adapters::*"]
+
+# Where a planted control was refused and the site it must be refused at. It
+# reads source only through discovery's parser.
+[[crate.module]]
+path = "site"
+depends_on = ["discover"]
 
 # Process groups, timeouts and interrupts: generic, knows nothing of Verus.
 [[crate.module]]
@@ -55,10 +61,11 @@ depends_on = []
 path = "config"
 depends_on = ["cargo", "model"]
 
-# Planted negative controls come from Cargo metadata only; they are not parsed.
+# Planted negative controls come from Cargo metadata; their expected refusal
+# sites are checked against the source through `site`.
 [[crate.module]]
 path = "planted"
-depends_on = ["cargo", "config", "model"]
+depends_on = ["cargo", "config", "model", "site"]
 
 [[crate.module]]
 path = "materialize"
@@ -76,7 +83,7 @@ depends_on = ["model"]
 # The orchestrator. It reaches Verus output only through `oracle`.
 [[crate.module]]
 path = "runner"
-depends_on = ["baseline", "cargo", "config", "discover", "materialize", "model", "oracle", "planted", "report", "rust"]
+depends_on = ["baseline", "cargo", "config", "discover", "materialize", "model", "oracle", "planted", "report", "rust", "site"]
 
 # Source syntax: one `verus_syn` release parses every supported Verus release,
 # and only discovery may use it.

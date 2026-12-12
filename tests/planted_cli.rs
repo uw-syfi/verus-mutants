@@ -49,7 +49,8 @@ fn run(root: &Path, args: &[&str]) -> (bool, String, Vec<(String, String)>) {
         .arg(root)
         .output()
         .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
     let summary = root.join("target/verus-mutants/summary.json");
     let results = if summary.is_file() {
         let json: serde_json::Value =
@@ -238,6 +239,7 @@ fn require_sites_refuses_a_control_without_a_site_and_a_stale_entry() {
     expect(&missing, true, &[("PF-app.mut-proof", "app/src/lib.rs::f")]);
     let (ok, stdout, results) = run(missing.path(), &["run", "--planted-only"]);
     assert!(!ok && results.is_empty(), "{stdout}");
+    assert!(stdout.contains("PF-app.mut-type has no expect entry"), "{stdout}");
     let stale = project(&["mut-proof"]);
     expect(
         &stale,
@@ -247,17 +249,17 @@ fn require_sites_refuses_a_control_without_a_site_and_a_stale_entry() {
             ("PF-app.mut-gone", "app/src/lib.rs::f"),
         ],
     );
-    let (ok, _, results) = run(stale.path(), &["list", "--planted-only"]);
-    assert!(
-        !ok && results.is_empty(),
-        "an entry naming no control is refused"
-    );
+    let (ok, stdout, _) = run(stale.path(), &["list", "--planted-only"]);
+    assert!(!ok && stdout.contains("PF-app.mut-gone names no planted control"), "{stdout}");
     let malformed = project(&["mut-proof"]);
-    expect(
-        &malformed,
-        false,
-        &[("PF-app.mut-proof", "no-function-here")],
+    expect(&malformed, false, &[("PF-app.mut-proof", "no-function-here")]);
+    let (ok, stdout, _) = run(malformed.path(), &["list", "--planted-only"]);
+    assert!(!ok && stdout.contains("is not `path.rs::function`"), "{stdout}");
+    let unknown_fn = project(&["mut-proof"]);
+    expect(&unknown_fn, false, &[("PF-app.mut-proof", "app/src/lib.rs::nowhere")]);
+    let (ok, stdout, _) = run(unknown_fn.path(), &["list", "--planted-only"]);
+    assert!(
+        !ok && stdout.contains("no function `nowhere`"),
+        "a site naming no function is refused before any build: {stdout}"
     );
-    let (ok, _, _) = run(malformed.path(), &["list", "--planted-only"]);
-    assert!(!ok, "a malformed site is refused");
 }
