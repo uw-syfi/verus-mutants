@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.1
+
+- `include = ["dir", ...]` at the top of the config reads one
+  `[planted_features.expect]` entry per `*.toml` file of each directory, so
+  adding a control adds a file and edits none. Each file holds exactly one
+  entry and is named `<control id>.toml`; anything else in it is refused. A
+  control defined twice, across files or in a file and the main config, is an
+  error that names both files.
+
 ## 0.6.0
 
 Breaking: a plain expect entry now requires a refusal by verification. A control
