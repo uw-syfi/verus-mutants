@@ -77,26 +77,45 @@ impl std::fmt::Display for Site {
     }
 }
 
-/// The header line (`error: ...` or `error[E...]: ...`) and primary span
-/// (`file`, `line`) of every `error` diagnostic whose span is in a `.rs` file,
-/// in output order.
+/// The header line (`error: ...` or `error[E...]: ...`) and location (`file`,
+/// `line`) of every `error` diagnostic whose span is in a `.rs` file, in
+/// output order: its primary span, then the span of each `note: inside `f``
+/// frame it carries. Those notes are rustc's backtrace of a failed constant
+/// evaluation: a `const _: () = f();` whose `f` panics is reported at the
+/// `const` item, and only the note names the line inside `f` that failed.
+/// Other notes and secondary spans are not locations of the error (a Verus
+/// note can point at a callee's ensures).
 pub fn error_spans(output: &str) -> Vec<(String, String, usize)> {
-    let mut spans = Vec::new();
-    let mut lines = output.lines().map(str::trim_start).peekable();
-    while let Some(line) = lines.next() {
-        if !(line.starts_with("error:") || line.starts_with("error[")) {
-            continue;
-        }
-        let Some(span) = lines.peek().and_then(|next| next.strip_prefix("--> ")) else {
-            continue;
-        };
+    let lines: Vec<&str> = output.lines().map(str::trim_start).collect();
+    let location = |i: usize| -> Option<(String, usize)> {
+        let span = lines.get(i)?.strip_prefix("--> ")?;
         let mut parts = span.trim_end().rsplitn(3, ':');
         let (Some(_column), Some(row), Some(file)) = (parts.next(), parts.next(), parts.next())
         else {
-            continue;
+            return None;
         };
-        if let (true, Ok(row)) = (file.ends_with(".rs"), row.parse::<usize>()) {
-            spans.push((line.to_owned(), file.to_owned(), row));
+        match (file.ends_with(".rs"), row.parse::<usize>()) {
+            (true, Ok(row)) => Some((file.to_owned(), row)),
+            _ => None,
+        }
+    };
+    let mut spans = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if !(line.starts_with("error:") || line.starts_with("error[")) {
+            continue;
+        }
+        if let Some((file, row)) = location(i + 1) {
+            spans.push((line.to_string(), file, row));
+        }
+        for (j, next) in lines.iter().enumerate().skip(i + 1) {
+            if next.starts_with("error") || next.starts_with("warning") {
+                break;
+            }
+            if next.starts_with("note: inside `") {
+                if let Some((file, row)) = location(j + 1) {
+                    spans.push((line.to_string(), file, row));
+                }
+            }
         }
     }
     spans
@@ -189,6 +208,12 @@ mod a {
 mod b {
     fn twin() {}
 }
+
+const N: usize = 0;
+const fn pins() {
+    assert!(N == 10);
+}
+const _: () = pins();
 ";
 
     fn workspace() -> tempfile::TempDir {
@@ -271,6 +296,43 @@ mod b {
                 )
             ]
         );
+    }
+
+    #[test]
+    fn a_failed_constant_is_located_inside_the_function_it_failed_in() {
+        // rustc 1.96: the primary span is the `const` item; the `inside` note
+        // names the failing line of the const fn.
+        let output = "error: mut-* features are planted\n  --> app/src/lib.rs:1:1\n\nerror[E0080]: evaluation panicked: pins\n --> app/src/lib.rs:51:19\n  |\n51 |     const _: () = pins();\n  |\nnote: inside `pins`\n --> app/src/lib.rs:49:9\n  |\n49 |         assert!(N == 10);\n  |         ^^^ the failure occurred here\n\nerror: aborting due to 2 previous errors\n";
+        assert_eq!(
+            error_spans(output)
+                .into_iter()
+                .map(|(_, f, l)| (f, l))
+                .collect::<Vec<_>>(),
+            vec![
+                ("app/src/lib.rs".to_string(), 1),
+                ("app/src/lib.rs".to_string(), 51),
+                ("app/src/lib.rs".to_string(), 49)
+            ]
+        );
+        let dir = workspace();
+        let site = Site::parse("app/src/lib.rs::pins").unwrap();
+        let (hit, seen) = refusal_matches(dir.path(), output, &site, |_| true);
+        assert!(hit, "{seen:?}");
+        assert_eq!(seen[2], "app/src/lib.rs:49 in fn pins");
+    }
+
+    #[test]
+    fn other_notes_and_later_diagnostics_do_not_locate_an_error() {
+        // negative controls: a note that is not a const-evaluation frame (a
+        // Verus note at a callee's ensures), and an `inside` note of the next
+        // diagnostic (a warning), add no location to the error.
+        let other = "error: postcondition not satisfied\n --> app/src/lib.rs:26:5\nnote: failed this postcondition\n --> app/src/lib.rs:49:9\n";
+        let site = Site::parse("app/src/lib.rs::pins").unwrap();
+        let dir = workspace();
+        assert!(!refusal_matches(dir.path(), other, &site, |_| true).0);
+        let later = "error: x\n --> app/src/lib.rs:26:5\nwarning: y\n --> app/src/lib.rs:1:1\nnote: inside `pins`\n --> app/src/lib.rs:49:9\n";
+        assert_eq!(error_spans(later).len(), 1);
+        assert!(!refusal_matches(dir.path(), later, &site, |_| true).0);
     }
 
     #[test]

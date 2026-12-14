@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.2
+
+- A failed constant evaluation is located inside the function it failed in.
+  rustc reports `const _: () = f();` with a panicking `f` at the `const` item
+  and names the failing line of `f` only in a `note: inside `f`` frame, so a
+  compiler-refused control whose expected site is `f` read as refused at
+  `fn ?`. Each such frame now adds its span to the error's locations. Other
+  notes still add none (a Verus note can point at a callee's ensures).
+
 ## 0.6.1
 
 - `include = ["dir", ...]` at the top of the config reads one
