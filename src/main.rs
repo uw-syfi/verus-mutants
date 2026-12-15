@@ -111,6 +111,10 @@ struct RunArgs {
     /// Number of isolated mutation workers.
     #[arg(long, default_value_t = 1)]
     jobs: usize,
+    /// Run the planted controls with the commands of
+    /// `[planted_features.profiles.NAME]`.
+    #[arg(long, value_name = "NAME")]
+    planted_profile: Option<String>,
 }
 
 fn main() -> Result<()> {
@@ -149,6 +153,7 @@ fn main() -> Result<()> {
             files: Vec::new(),
             baseline: None,
             jobs: 1,
+            planted_profile: None,
         }))
     }) {
         Command::List(args) => runner::list(
@@ -190,6 +195,7 @@ fn main() -> Result<()> {
             selected_files: &args.files,
             baseline: args.baseline.as_deref(),
             jobs: args.jobs,
+            planted_profile: args.planted_profile.as_deref(),
         }),
     }
 }

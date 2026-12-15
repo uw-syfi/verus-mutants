@@ -115,6 +115,9 @@ pub struct RunOptions<'a> {
     pub selected_files: &'a [PathBuf],
     pub baseline: Option<&'a Path>,
     pub jobs: usize,
+    /// `--planted-profile`: the planted controls' commands from
+    /// `[planted_features.profiles.NAME]`.
+    pub planted_profile: Option<&'a str>,
 }
 
 pub fn run(options: RunOptions<'_>) -> Result<()> {
@@ -137,6 +140,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         selected_files,
         baseline,
         jobs,
+        planted_profile,
     } = options;
     anyhow::ensure!(jobs > 0, "--jobs must be greater than zero");
     anyhow::ensure!(
@@ -152,6 +156,9 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     let mut loaded = config::load(manifest)?;
     enable_redundancy(&mut loaded, redundancy, selected_operators);
     set_feature_prefix(&mut loaded, feature_prefix, selection)?;
+    if let Some(name) = planted_profile {
+        loaded.config.planted_features.select_profile(name)?;
+    }
     let root = &loaded.root;
     let accepted = baseline.map(baseline::load).transpose()?;
     let mut mutants = discover_all(&loaded, selection)?;
@@ -490,7 +497,13 @@ fn execute_planted(
             mutant.package,
             mutant.feature()
         );
-        let execution = oracle::execute(root, &target, &mutant, verification, 0)?;
+        let execution = execute_planted_one(
+            root,
+            &target,
+            &mutant,
+            &config.planted_features.scoped_command,
+            verification,
+        )?;
         let log = PathBuf::from(format!("target/verus-mutants/logs/{}.log", mutant.id));
         fs::write(root.join(&log), &execution.output)?;
         eprintln!(
@@ -513,6 +526,52 @@ fn execute_planted(
         }
     }
     Ok(results)
+}
+
+/// One planted control. With a `scoped_command` and a site in a module of
+/// the control's package, that module is verified first: a refusal at the
+/// expected site there is the same refusal a whole-package run reports (one
+/// module's obligations do not depend on which other modules are verified),
+/// so it passes. Any other result (the refusal belongs to another module, as
+/// for a site in a trait whose impl lives elsewhere; a clean build; an unknown
+/// module; a timeout) runs `command` on the whole package, and that verdict
+/// stands. A scoped run therefore never decides a failure, and only a refusal
+/// at the site decides a pass.
+fn execute_planted_one(
+    root: &Path,
+    target: &Path,
+    mutant: &Mutant,
+    scoped_command: &[String],
+    verification: &config::VerificationConfig,
+) -> Result<oracle::Execution> {
+    let module = oracle::site_module(mutant);
+    let (false, Some(module)) = (scoped_command.is_empty(), module) else {
+        return oracle::execute(root, target, mutant, verification, 0);
+    };
+    let command = oracle::expand(scoped_command, mutant, 0);
+    let scoped =
+        oracle::execute_command(root, target, mutant, command, verification.timeout_seconds)?;
+    if matches!(
+        scoped.outcome,
+        Outcome::KilledByProof | Outcome::KilledByCompiler
+    ) {
+        eprintln!("planted   refused at its site within module {module}");
+        return Ok(scoped);
+    }
+    eprintln!(
+        "planted   module {module} alone: {:?} ({:.2}s); verifying the whole package",
+        scoped.outcome, scoped.elapsed_seconds
+    );
+    let mut whole = oracle::execute(root, target, mutant, verification, 0)?;
+    whole.elapsed_seconds += scoped.elapsed_seconds;
+    whole.output = format!(
+        "==== {} ====\n{}\n==== {} ====\n{}",
+        scoped.command.join(" "),
+        scoped.output,
+        whole.command.join(" "),
+        whole.output
+    );
+    Ok(whole)
 }
 
 fn execute_worker(

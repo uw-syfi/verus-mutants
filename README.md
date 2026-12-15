@@ -385,6 +385,41 @@ two files (or in a file and the main config; the error names both), on an
 included file with any other key or table, with zero or several entries, or
 named after another id, and on a missing directory.
 
+#### Verifying only the site's module
+
+A control with an expected site can first verify only the Verus module that
+holds the site, which skips the solver work for every other module of the
+package:
+
+```toml
+[planted_features]
+scoped_command = ["cargo", "verus", "build", "-p", "{package}", "--features", "{feature}",
+                  "--fwd-verus-args-to", "roots", "--", "--verify-module", "{site_module}"]
+```
+
+`{site_module}` is the module path of the site's file below its package's
+`src/` (`src/a/b.rs` and `src/a/b/mod.rs` give `a::b`). A site in the crate
+root (`lib.rs`, `main.rs`), a binary, another package or a path that is not a
+module name has no module, and its control runs `command` only.
+
+The scoped run decides a pass only, and only by a refusal at the expected
+site by the expected check: that refusal comes from verifying the site's own
+function, which the whole-package run verifies the same way, so it would
+report it too. Any other result runs `command` on the whole package and that
+verdict stands: a refusal that Verus reports at the site while verifying
+another module (a trait's `ensures`, whose obligation is checked at an impl
+in another module), a clean build, a refusal elsewhere, an unknown module or a
+timeout. A dead control is therefore never passed by the scoped run. The
+fallback costs one extra scoped run, and the log holds both outputs.
+
+#### Profiles
+
+`[planted_features.profiles.NAME]` sets any of `command`, `baseline_command`
+and `scoped_command`; `run --planted-profile NAME` uses them instead of the
+top-level ones. A project can keep one configuration for a pre-merge run that
+verifies only each control's package and a post-merge run that verifies its
+dependencies too. An unknown profile name or key is an error.
+
 With `--in-diff REF` or `--file`, a planted feature is in scope when its
 package, or a workspace package it depends on, owns a changed file. A change
 to a build input outside every package (`Cargo.toml`, `Cargo.lock`,

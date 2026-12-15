@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0
+
+- `[planted_features] scoped_command` with `{site_module}`: a control whose
+  expected site is in a module of its package first verifies only that
+  module. A refusal at the site by the expected check passes; anything else
+  verifies the whole package with `command`, whose verdict stands, so a
+  scoped run never passes a dead control and never decides a failure.
+- `[planted_features.profiles.NAME]` and `run --planted-profile NAME`: named
+  replacements for the planted commands (for example a pre-merge profile that
+  does not verify dependencies). An unknown profile or key is an error.
+
 ## 0.6.2
 
 - A failed constant evaluation is located inside the function it failed in.

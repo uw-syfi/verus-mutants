@@ -40,8 +40,48 @@ pub fn expand(template: &[String], mutant: &Mutant, worker: usize) -> Vec<String
                 .replace("{function}", function)
                 .replace("{feature}", mutant.feature())
                 .replace("{worker}", &worker)
+                .replace("{site_module}", site_module(mutant).as_deref().unwrap_or(""))
         })
         .collect()
+}
+
+/// The Verus module path of a planted control's expected site, for
+/// `{site_module}`: the site's file must lie below `src/` of the control's
+/// package (`src/a/b.rs` and `src/a/b/mod.rs` give `a::b`), each part an
+/// identifier. `None` for anything else: no parseable site, a site in another
+/// package, the crate root (`lib.rs`, `main.rs`) or a binary (`src/bin/`).
+/// A file mapped elsewhere by `#[path]` gives a module that does not hold
+/// the site; the scoped run then misses the refusal and the whole package
+/// runs, so a wrong module costs time, never a verdict.
+pub fn site_module(mutant: &Mutant) -> Option<String> {
+    let site = crate::site::Site::parse(mutant.oracle.expected_pattern.as_deref()?)?;
+    let package_dir = mutant.file.parent()?;
+    let below = std::path::Path::new(&site.file)
+        .strip_prefix(package_dir.join("src"))
+        .ok()?;
+    let mut parts: Vec<String> = below
+        .components()
+        .map(|part| match part {
+            std::path::Component::Normal(name) => name.to_str().map(str::to_owned),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let last = parts.pop()?;
+    let stem = last.strip_suffix(".rs")?;
+    if stem != "mod" {
+        parts.push(stem.to_owned());
+    }
+    let identifier = |part: &String| {
+        let mut chars = part.chars();
+        chars
+            .next()
+            .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+            && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+    };
+    let root = parts.is_empty()
+        || parts.first().is_some_and(|first| first == "bin")
+        || (parts.len() == 1 && matches!(parts[0].as_str(), "lib" | "main"));
+    (!root && parts.iter().all(identifier)).then(|| parts.join("::"))
 }
 
 fn module_path(mutant: &Mutant) -> String {
@@ -93,7 +133,18 @@ pub fn execute(
     worker: usize,
 ) -> Result<Execution> {
     let command = command_for(mutant, verification, worker)?;
-    let raw = run_process(source, target, &command, verification.timeout_seconds)?;
+    execute_command(source, target, mutant, command, verification.timeout_seconds)
+}
+
+/// Runs `command` (already expanded) as `mutant`'s oracle and classifies it.
+pub fn execute_command(
+    source: &std::path::Path,
+    target: &std::path::Path,
+    mutant: &Mutant,
+    command: Vec<String>,
+    timeout_seconds: u64,
+) -> Result<Execution> {
+    let raw = run_process(source, target, &command, timeout_seconds)?;
     let (outcome, diagnostic) =
         classify(source, mutant, raw.returncode, raw.timed_out, &raw.output);
     let kill = (outcome == Outcome::KilledByProof)
@@ -542,7 +593,9 @@ fn tail(text: &str, bytes: usize) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{baseline, bind_paths, classify, error_excerpt, expand, passed_test_count};
+    use super::{
+        baseline, bind_paths, classify, error_excerpt, expand, passed_test_count, site_module,
+    };
     use crate::config::PlantedFeaturesConfig;
     use crate::model::{Campaign, Mutant, OracleKind, OracleSpec, Outcome};
     use std::path::PathBuf;
@@ -611,6 +664,32 @@ mod tests {
         m.replacement = "mut-skip".into();
         m.oracle.command = PlantedFeaturesConfig::default().command;
         m
+    }
+
+    #[test]
+    fn site_module_is_the_sites_module_in_its_own_package_only() {
+        let at = |site: &str| {
+            let mut m = planted();
+            m.oracle.expected_pattern = Some(site.to_owned());
+            site_module(&m)
+        };
+        assert_eq!(at("app/src/rank.rs::f").as_deref(), Some("rank"));
+        assert_eq!(at("app/src/rank/retire.rs::T::m").as_deref(), Some("rank::retire"));
+        assert_eq!(at("app/src/rank/mod.rs::f").as_deref(), Some("rank"));
+        // No module to scope to: the crate root, a binary, another package,
+        // a path that is not a module name, no site.
+        assert_eq!(at("app/src/lib.rs::f"), None);
+        assert_eq!(at("app/src/main.rs::f"), None);
+        assert_eq!(at("app/src/bin/tool.rs::f"), None);
+        assert_eq!(at("other/src/rank.rs::f"), None);
+        assert_eq!(at("app/tests/rank.rs::f"), None);
+        assert_eq!(at("app/src/my-mod.rs::f"), None);
+        assert_eq!(at("app/src/../x/rank.rs::f"), None);
+        assert_eq!(at("not a site"), None);
+        let mut m = planted();
+        m.oracle.expected_pattern = Some("app/src/rank.rs::f".into());
+        let command = expand(&["--verify-module".into(), "{site_module}".into()], &m, 0);
+        assert_eq!(command, ["--verify-module", "rank"]);
     }
 
     #[test]
