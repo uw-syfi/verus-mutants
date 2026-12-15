@@ -118,6 +118,8 @@ pub struct RunOptions<'a> {
     /// `--planted-profile`: the planted controls' commands from
     /// `[planted_features.profiles.NAME]`.
     pub planted_profile: Option<&'a str>,
+    /// `--worker-root`: where each worker keeps its source copy and target directory across runs.
+    pub worker_root: Option<&'a Path>,
 }
 
 pub fn run(options: RunOptions<'_>) -> Result<()> {
@@ -141,6 +143,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         baseline,
         jobs,
         planted_profile,
+        worker_root,
     } = options;
     anyhow::ensure!(jobs > 0, "--jobs must be greater than zero");
     anyhow::ensure!(
@@ -229,6 +232,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     let stopped = fail_fast && results.iter().any(stops_fail_fast);
     let mutants = if stopped { Vec::new() } else { mutants };
     let dependents = dependents_of(&mutants, root)?;
+    let place = WorkerPlace::of(worker_root, &mutants, root)?;
     let worker_count = jobs.min(mutants.len());
     let mut assignments = vec![Vec::new(); worker_count];
     for (index, mutant) in mutants.into_iter().enumerate() {
@@ -243,6 +247,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
             assignments.pop().expect("one worker assignment"),
             &loaded.config.verification,
             &dependents,
+            &place,
             fail_fast,
         )?
     } else {
@@ -251,8 +256,17 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
             for (worker, assignment) in assignments.into_iter().enumerate() {
                 let verification = &loaded.config.verification;
                 let dependents = &dependents;
+                let place = &place;
                 handles.push(scope.spawn(move || {
-                    execute_worker(worker, root, assignment, verification, dependents, false)
+                    execute_worker(
+                        worker,
+                        root,
+                        assignment,
+                        verification,
+                        dependents,
+                        place,
+                        false,
+                    )
                 }));
             }
             let mut combined = Vec::new();
@@ -613,6 +627,22 @@ fn touch_crate_root(root: &Path, mutant: &Mutant) -> Result<()> {
     touch(&crate_root, "the baseline")
 }
 
+/// A new modification time on the crate root (`src/lib.rs`, else `src/main.rs`) of the package in `dir`, so a warm
+/// target verifies that package again; a package with neither is an error, never a baseline that might not run.
+fn touch_package_root(dir: &Path) -> Result<()> {
+    let crate_root = ["src/lib.rs", "src/main.rs"]
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+        .with_context(|| {
+            format!(
+                "--worker-root: {} has no src/lib.rs or src/main.rs",
+                dir.display()
+            )
+        })?;
+    touch(&crate_root, "the baseline")
+}
+
 /// A new modification time on `path`, its content unchanged, so Cargo
 /// rebuilds the package that holds it.
 fn touch(path: &Path, before: &str) -> Result<()> {
@@ -623,21 +653,80 @@ fn touch(path: &Path, before: &str) -> Result<()> {
         .with_context(|| format!("touching {} before {before}", path.display()))
 }
 
+/// **Where workers build.** By default each worker copies the project into a fresh temporary sandbox and builds it
+/// cold. With `--worker-root DIR`, worker N keeps `DIR/worker-N/source` and `DIR/worker-N/target` across runs: the
+/// source is synced (only changed files rewritten, unchanged files keep their modification times, files gone from the
+/// project removed), so Cargo reuses every unchanged build; each Verus baseline first gives its package's crate root
+/// a new modification time, so that package is verified again and prints its summary over warm dependencies.
+#[derive(Default)]
+struct WorkerPlace {
+    root: Option<PathBuf>,
+    /// Each package with mutants: its directory, relative to the workspace root.
+    package_dirs: BTreeMap<String, PathBuf>,
+}
+
+impl WorkerPlace {
+    fn of(worker_root: Option<&Path>, mutants: &[Mutant], root: &Path) -> Result<WorkerPlace> {
+        let Some(dir) = worker_root else {
+            return Ok(WorkerPlace::default());
+        };
+        let mut package_dirs = BTreeMap::new();
+        if !mutants.is_empty() {
+            let canonical = root.canonicalize()?;
+            for package in cargo::workspace_packages(root)? {
+                if mutants.iter().any(|m| m.package == package.name) {
+                    let relative = package
+                        .root
+                        .strip_prefix(&canonical)
+                        .or_else(|_| package.root.strip_prefix(root))
+                        .with_context(|| {
+                            format!("package {} lies outside the workspace", package.name)
+                        })?
+                        .to_path_buf();
+                    package_dirs.insert(package.name, relative);
+                }
+            }
+        }
+        Ok(WorkerPlace {
+            root: Some(dir.to_path_buf()),
+            package_dirs,
+        })
+    }
+}
+
 fn execute_worker(
     worker: usize,
     root: &Path,
     mutants: Vec<Mutant>,
     verification: &config::VerificationConfig,
     dependents: &Dependents,
+    place: &WorkerPlace,
     fail_fast: bool,
 ) -> Result<Vec<MutantResult>> {
     let sandbox = TempDir::new().context("creating campaign worker sandbox")?;
-    let source = sandbox.path().join("source");
-    let target = sandbox.path().join("target");
-    materialize::copy_project(root, &source)?;
+    let (source, target) = match &place.root {
+        Some(dir) => {
+            let base = dir.join(format!("worker-{worker}"));
+            materialize::sync_project(root, &base.join("source"))?;
+            (base.join("source"), base.join("target"))
+        }
+        None => {
+            materialize::copy_project(root, &sandbox.path().join("source"))?;
+            (sandbox.path().join("source"), sandbox.path().join("target"))
+        }
+    };
     let log_root = root.join("target/verus-mutants/logs");
     let commands = baseline_commands(&mutants, verification, worker, dependents)?;
     for (key, baseline) in dependencies_first(&commands, dependents) {
+        if place.root.is_some() && baseline.kind == crate::model::OracleKind::Verus {
+            let dir = place.package_dirs.get(&baseline.package).with_context(|| {
+                format!(
+                    "--worker-root: no directory for package {}",
+                    baseline.package
+                )
+            })?;
+            touch_package_root(&source.join(dir))?;
+        }
         let command = &baseline.command;
         eprintln!("worker {worker} baseline: {}", command.join(" "));
         oracle::baseline(
@@ -1087,6 +1176,7 @@ mod tests {
                 mutants.clone(),
                 &verification,
                 dependents,
+                &Default::default(),
                 false,
             )
         };
@@ -1101,6 +1191,62 @@ mod tests {
             err.to_string()
                 .contains("without a positive verification summary"),
             "{err}"
+        );
+    }
+
+    /// `--worker-root`: a second run over the same, unchanged project keeps the worker's target warm, and the
+    /// baseline still verifies its package. The stand-in build prints a summary only when the crate root is newer
+    /// than its last build (as Cargo replays an unchanged package as fresh); the tool's touch of the crate root makes
+    /// the second run print it, so the positive-summary check passes on a warm target.
+    #[test]
+    fn a_warm_worker_root_still_verifies_the_baseline_package() {
+        let project = project();
+        fs::create_dir_all(project.path().join("target/verus-mutants/logs")).unwrap();
+        let loaded = config::load(project.path()).unwrap();
+        let mut mutants = discover_all(&loaded, super::Selection::All).unwrap();
+        mutants.truncate(1);
+        let script = "t={target}; mkdir -p \"$t\"; \
+                      if [ -e \"$t/stamp\" ] && [ ! src/lib.rs -nt \"$t/stamp\" ]; then exit 0; fi; \
+                      sleep 1; touch \"$t/stamp\"; echo 'verification results:: 1 verified, 0 errors'";
+        let verification = config::VerificationConfig {
+            baseline_command: vec!["sh".into(), "-c".into(), script.into()],
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                "echo 'error: assertion failed'; exit 1".into(),
+            ],
+            ..config::VerificationConfig::default()
+        };
+        let workers = tempfile::tempdir().unwrap();
+        let place = super::WorkerPlace::of(Some(workers.path()), &mutants, project.path()).unwrap();
+        for run in 0..2 {
+            if run == 1 {
+                // The crate root as an unchanged file after a night: older than the last build. (Restoring the
+                // first run's mutant gave it a new mtime, which would rebuild it anyway.)
+                let lib = workers.path().join("worker-0/source/src/lib.rs");
+                let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+                fs::File::options()
+                    .append(true)
+                    .open(lib)
+                    .unwrap()
+                    .set_modified(old)
+                    .unwrap();
+            }
+            let results = super::execute_worker(
+                0,
+                project.path(),
+                mutants.clone(),
+                &verification,
+                &Default::default(),
+                &place,
+                false,
+            )
+            .unwrap();
+            assert_eq!(results.len(), 1);
+        }
+        assert!(
+            workers.path().join("worker-0/target/stamp").exists(),
+            "the target is the worker root's"
         );
     }
 
@@ -1142,6 +1288,7 @@ mod tests {
             mutants.clone(),
             &verification,
             &Default::default(),
+            &Default::default(),
             false,
         )
         .unwrap();
@@ -1153,6 +1300,7 @@ mod tests {
             project.path(),
             mutants,
             &verification,
+            &Default::default(),
             &Default::default(),
             false,
         )

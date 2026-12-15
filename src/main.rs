@@ -115,6 +115,10 @@ struct RunArgs {
     /// `[planted_features.profiles.NAME]`.
     #[arg(long, value_name = "NAME")]
     planted_profile: Option<String>,
+    /// Keep each worker's source copy and Cargo target directory in DIR/worker-N across runs, so unchanged
+    /// dependencies stay built; every Verus baseline still verifies its own package. One campaign at a time per DIR.
+    #[arg(long, value_name = "DIR")]
+    worker_root: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -154,6 +158,7 @@ fn main() -> Result<()> {
             baseline: None,
             jobs: 1,
             planted_profile: None,
+            worker_root: None,
         }))
     }) {
         Command::List(args) => runner::list(
@@ -196,6 +201,7 @@ fn main() -> Result<()> {
             baseline: args.baseline.as_deref(),
             jobs: args.jobs,
             planted_profile: args.planted_profile.as_deref(),
+            worker_root: args.worker_root.as_deref(),
         }),
     }
 }
