@@ -30,6 +30,78 @@ pub fn copy_project(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+/// **Make `destination` a copy of the project at `source`, touching only what differs**: a file whose bytes already
+/// match keeps its modification time (so a Cargo build of it stays fresh), a changed or new file is written, a
+/// symlink is recreated when its target differs, and every file, link or directory the project no longer has is
+/// removed (a stale file could add a workspace member or a module). The excluded directories (`.git`, `target`,
+/// `.verus-mutants`) are neither copied nor removed.
+pub fn sync_project(source: &Path, destination: &Path) -> Result<()> {
+    fs::create_dir_all(destination)?;
+    let mut keep = std::collections::BTreeSet::new();
+    for entry in WalkDir::new(source)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|entry| !excluded(source, entry.path()))
+    {
+        let entry = entry?;
+        let relative = entry.path().strip_prefix(source)?.to_path_buf();
+        let target = destination.join(&relative);
+        keep.insert(relative);
+        let existing = fs::symlink_metadata(&target).ok();
+        if entry.file_type().is_dir() {
+            if existing.as_ref().is_some_and(|m| !m.is_dir()) {
+                fs::remove_file(&target)?;
+            }
+            fs::create_dir_all(&target)?;
+        } else if entry.file_type().is_symlink() {
+            let link = fs::read_link(entry.path())?;
+            if fs::read_link(&target).ok().as_ref() != Some(&link) {
+                remove_any(&target)?;
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(link, &target)?;
+                #[cfg(not(unix))]
+                anyhow::bail!("symlinked project inputs are not supported on this platform");
+            }
+        } else {
+            let same = existing.as_ref().is_some_and(|m| m.is_file())
+                && fs::read(&target).ok().as_deref() == Some(fs::read(entry.path())?.as_slice());
+            if !same {
+                remove_any(&target)?;
+                fs::copy(entry.path(), &target)?;
+            }
+        }
+    }
+    // Remove what the project no longer has (a stale directory goes with everything under it).
+    let mut stale = Vec::new();
+    for entry in WalkDir::new(destination)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|entry| !excluded(destination, entry.path()))
+    {
+        let entry = entry?;
+        let relative = entry.path().strip_prefix(destination)?.to_path_buf();
+        if !relative.as_os_str().is_empty() && !keep.contains(&relative) {
+            stale.push(entry.path().to_path_buf());
+        }
+    }
+    for path in stale {
+        // A stale entry under a stale directory is already gone with it.
+        remove_any(&path)?;
+    }
+    Ok(())
+}
+
+/// Remove whatever is at `path` (file, link or directory tree); nothing there is fine.
+fn remove_any(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => {
+            fs::remove_dir_all(path).with_context(|| format!("removing {}", path.display()))
+        }
+        Ok(_) => fs::remove_file(path).with_context(|| format!("removing {}", path.display())),
+        Err(_) => Ok(()),
+    }
+}
+
 fn excluded(root: &Path, path: &Path) -> bool {
     path.strip_prefix(root).is_ok_and(|relative| {
         relative.components().any(|part| {
@@ -68,4 +140,52 @@ pub fn apply(root: &Path, mutant: &Mutant) -> Result<()> {
     );
     source.replace_range(mutant.start..mutant.end, &mutant.replacement);
     fs::write(&path, source).with_context(|| format!("writing mutant target {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::{Duration, SystemTime};
+
+    /// An unchanged file keeps its modification time; a changed file is rewritten; a file the project dropped is
+    /// removed; `target` is left alone.
+    #[test]
+    fn sync_rewrites_only_what_changed_and_removes_what_is_gone() {
+        let project = tempfile::tempdir().unwrap();
+        let copy = tempfile::tempdir().unwrap();
+        let p = |rel: &str| project.path().join(rel);
+        let c = |rel: &str| copy.path().join(rel);
+        fs::create_dir_all(p("a/src")).unwrap();
+        fs::write(p("a/src/lib.rs"), "fn a() {}").unwrap();
+        fs::write(p("a/src/gone.rs"), "fn gone() {}").unwrap();
+        fs::write(p("b.rs"), "fn b() {}").unwrap();
+        super::sync_project(project.path(), copy.path()).unwrap();
+        fs::create_dir_all(c("target")).unwrap();
+        fs::write(c("target/keep"), "build output").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        for f in ["a/src/lib.rs", "b.rs"] {
+            fs::File::options()
+                .append(true)
+                .open(c(f))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        fs::write(p("b.rs"), "fn b() { changed }").unwrap();
+        fs::remove_file(p("a/src/gone.rs")).unwrap();
+        super::sync_project(project.path(), copy.path()).unwrap();
+        let mtime = |f: &str| fs::metadata(c(f)).unwrap().modified().unwrap();
+        assert_eq!(
+            mtime("a/src/lib.rs"),
+            old,
+            "an unchanged file keeps its mtime"
+        );
+        assert!(mtime("b.rs") > old, "a changed file is rewritten");
+        assert_eq!(fs::read_to_string(c("b.rs")).unwrap(), "fn b() { changed }");
+        assert!(
+            !c("a/src/gone.rs").exists(),
+            "a file the project dropped is removed"
+        );
+        assert!(c("target/keep").exists(), "target is not touched");
+    }
 }
