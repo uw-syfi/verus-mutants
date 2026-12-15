@@ -562,6 +562,13 @@ fn execute_planted_one(
         "planted   module {module} alone: {:?} ({:.2}s); verifying the whole package",
         scoped.outcome, scoped.elapsed_seconds
     );
+    if scoped.returncode == Some(0) {
+        // Cargo stored that build as fresh, and the extra Verus arguments of
+        // the scoped run may not be in its fingerprint: the whole-package run
+        // would replay it without verifying. A new mtime on the site's file
+        // (its content unchanged) makes Cargo rebuild the package.
+        touch_site(root, mutant)?;
+    }
     let mut whole = oracle::execute(root, target, mutant, verification, 0)?;
     whole.elapsed_seconds += scoped.elapsed_seconds;
     whole.output = format!(
@@ -572,6 +579,22 @@ fn execute_planted_one(
         whole.output
     );
     Ok(whole)
+}
+
+/// Sets the modification time of `mutant`'s expected site file to now.
+fn touch_site(root: &Path, mutant: &Mutant) -> Result<()> {
+    let site = mutant
+        .oracle
+        .expected_pattern
+        .as_deref()
+        .and_then(crate::site::Site::parse)
+        .context("a scoped control has a site")?;
+    let path = root.join(&site.file);
+    fs::File::options()
+        .append(true)
+        .open(&path)
+        .and_then(|file| file.set_modified(std::time::SystemTime::now()))
+        .with_context(|| format!("touching {} before the whole-package run", path.display()))
 }
 
 fn execute_worker(

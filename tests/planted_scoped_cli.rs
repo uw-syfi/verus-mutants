@@ -144,10 +144,22 @@ fn a_refusal_checked_in_another_module_falls_back_to_the_whole_package() {
 #[test]
 fn a_control_refused_nowhere_still_fails() {
     let p = project(&[("mut-gone", "app/src/a.rs::fa")], SCOPED);
+    // The scoped build succeeded, so Cargo may replay it as fresh: the site's
+    // file gets a new mtime before the whole-package run.
+    let site = p.path().join("app/src/a.rs");
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    fs::File::options()
+        .append(true)
+        .open(&site)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
     let (ok, text, results, ran) = run(p.path(), &["run", "--planted-only"]);
     assert!(!ok, "{text}");
     assert_eq!(pairs(&results), [("mut-gone", "survived")]);
     assert_eq!(ran, "a mut-gone\nwhole mut-gone\n");
+    assert!(fs::metadata(&site).unwrap().modified().unwrap() > old);
+    assert_eq!(fs::read_to_string(&site).unwrap(), "pub fn fa() {}\n");
 }
 
 /// Negative control: a refusal outside the site under the scoped run does not

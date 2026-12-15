@@ -410,7 +410,10 @@ verdict stands: a refusal that Verus reports at the site while verifying
 another module (a trait's `ensures`, whose obligation is checked at an impl
 in another module), a clean build, a refusal elsewhere, an unknown module or a
 timeout. A dead control is therefore never passed by the scoped run. The
-fallback costs one extra scoped run, and the log holds both outputs.
+fallback costs one extra scoped run, and the log holds both outputs. When the
+scoped build succeeded, the site's file gets a new modification time (content
+unchanged) first, so Cargo cannot replay that build as the whole-package run
+(Cargo's fingerprint may not include the extra Verus arguments).
 
 #### Profiles
 
