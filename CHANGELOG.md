@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.1
+
+- `[planted_features] rebuild_baseline` (also in profiles): a new mtime on
+  the package's crate root before its baseline, so a build that left the
+  package fresh without verifying it (a `cargo verus focus` of a dependent)
+  cannot stand for the baseline. A package without `src/lib.rs` or
+  `src/main.rs` is an error.
+
 ## 0.7.0
 
 - `[planted_features] scoped_command` with `{site_module}`: a control whose

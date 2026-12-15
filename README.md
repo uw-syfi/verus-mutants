@@ -415,10 +415,19 @@ scoped build succeeded, the site's file gets a new modification time (content
 unchanged) first, so Cargo cannot replay that build as the whole-package run
 (Cargo's fingerprint may not include the extra Verus arguments).
 
+#### Rebuilding before the baseline
+
+`rebuild_baseline = true` gives the package's crate root (`src/lib.rs`, else
+`src/main.rs`) a new modification time, content unchanged, before its
+baseline runs. Use it when the baseline command can find the package fresh
+from a build that did not verify it: `cargo verus focus` builds dependencies
+without verifying them, and Cargo then counts that build as fresh for a later
+`focus` on the package itself. A package with neither file is an error.
+
 #### Profiles
 
-`[planted_features.profiles.NAME]` sets any of `command`, `baseline_command`
-and `scoped_command`; `run --planted-profile NAME` uses them instead of the
+`[planted_features.profiles.NAME]` sets any of `command`, `baseline_command`,
+`scoped_command` and `rebuild_baseline`; `run --planted-profile NAME` uses them instead of the
 top-level ones. A project can keep one configuration for a pre-merge run that
 verifies only each control's package and a post-merge run that verifies its
 dependencies too. An unknown profile name or key is an error.

@@ -480,6 +480,9 @@ fn execute_planted(
     let mut clean = BTreeSet::new();
     for mutant in mutants {
         if clean.insert(mutant.package.clone()) {
+            if config.planted_features.rebuild_baseline {
+                touch_crate_root(root, &mutant)?;
+            }
             let command = oracle::expand(&config.planted_features.baseline_command, &mutant, 0);
             eprintln!("planted baseline: {}", command.join(" "));
             oracle::baseline(
@@ -589,12 +592,35 @@ fn touch_site(root: &Path, mutant: &Mutant) -> Result<()> {
         .as_deref()
         .and_then(crate::site::Site::parse)
         .context("a scoped control has a site")?;
-    let path = root.join(&site.file);
+    touch(&root.join(&site.file), "the whole-package run")
+}
+
+/// Sets the modification time of the crate root of `mutant`'s package
+/// (`src/lib.rs`, else `src/main.rs`) to now; a package with neither is an
+/// error, never a baseline that might not have run.
+fn touch_crate_root(root: &Path, mutant: &Mutant) -> Result<()> {
+    let package = root.join(mutant.file.parent().unwrap_or(Path::new("")));
+    let crate_root = ["src/lib.rs", "src/main.rs"]
+        .iter()
+        .map(|name| package.join(name))
+        .find(|path| path.is_file())
+        .with_context(|| {
+            format!(
+                "rebuild_baseline: {} has no src/lib.rs or src/main.rs",
+                package.display()
+            )
+        })?;
+    touch(&crate_root, "the baseline")
+}
+
+/// A new modification time on `path`, its content unchanged, so Cargo
+/// rebuilds the package that holds it.
+fn touch(path: &Path, before: &str) -> Result<()> {
     fs::File::options()
         .append(true)
-        .open(&path)
+        .open(path)
         .and_then(|file| file.set_modified(std::time::SystemTime::now()))
-        .with_context(|| format!("touching {} before the whole-package run", path.display()))
+        .with_context(|| format!("touching {} before {before}", path.display()))
 }
 
 fn execute_worker(

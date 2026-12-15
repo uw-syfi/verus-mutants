@@ -284,6 +284,13 @@ pub struct PlantedFeaturesConfig {
     /// this first; only a refusal at the site counts, and any other result
     /// runs `command` on the whole package, whose verdict stands. Empty: off.
     pub scoped_command: Vec<String>,
+    /// Give the package's crate root (`src/lib.rs`, else `src/main.rs`) a
+    /// new modification time, content unchanged, before its baseline, so
+    /// Cargo rebuilds it. Needed when `baseline_command` can find the package
+    /// fresh from a build that did not verify it (`cargo verus focus` builds
+    /// dependencies unverified, and that build is then fresh for a later
+    /// focus on the package itself).
+    pub rebuild_baseline: bool,
     /// Named sets of the commands above, chosen with `--planted-profile NAME`;
     /// each field a profile sets replaces the top-level one.
     pub profiles: BTreeMap<String, PlantedProfile>,
@@ -297,6 +304,7 @@ pub struct PlantedProfile {
     pub command: Option<Vec<String>>,
     pub baseline_command: Option<Vec<String>>,
     pub scoped_command: Option<Vec<String>>,
+    pub rebuild_baseline: Option<bool>,
 }
 
 impl PlantedFeaturesConfig {
@@ -318,6 +326,9 @@ impl PlantedFeaturesConfig {
         if let Some(command) = profile.scoped_command {
             self.scoped_command = command;
         }
+        if let Some(rebuild) = profile.rebuild_baseline {
+            self.rebuild_baseline = rebuild;
+        }
         Ok(())
     }
 }
@@ -338,6 +349,7 @@ impl Default for PlantedFeaturesConfig {
             expect: std::collections::BTreeMap::new(),
             require_sites: false,
             scoped_command: Vec::new(),
+            rebuild_baseline: false,
             profiles: BTreeMap::new(),
         }
     }
