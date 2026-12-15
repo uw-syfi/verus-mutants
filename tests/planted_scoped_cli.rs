@@ -20,13 +20,13 @@ use std::process::Command;
 ///   scoped refusal alone decides a pass).
 const VERUS: &str = r#"m=$1 f=$2
 echo "$m $f" >> ran.log
-refuse() { echo "error: postcondition not satisfied"; echo "  --> $1:1:1"; exit 1; }
+refuse() { echo "error: postcondition not satisfied"; echo "  --> $1:${2:-1}:1"; exit 1; }
 clean() { echo "verification results:: 3 verified, 0 errors"; exit 0; }
 case "$f" in
   mut-in-a) { [ "$m" = whole ] || [ "$m" = a ]; } && refuse app/src/a.rs; clean ;;
   mut-trait) { [ "$m" = whole ] || [ "$m" = a ]; } && refuse app/src/b.rs; clean ;;
   mut-gone) clean ;;
-  mut-root) refuse app/src/lib.rs ;;
+  mut-root) refuse app/src/lib.rs 3 ;;
   mut-scoped-only) [ "$m" = whole ] && clean; refuse app/src/a.rs ;;
 esac
 echo "error: unknown feature $f"; exit 101
