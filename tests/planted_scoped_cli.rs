@@ -147,13 +147,7 @@ fn a_control_refused_nowhere_still_fails() {
     // The scoped build succeeded, so Cargo may replay it as fresh: the site's
     // file gets a new mtime before the whole-package run.
     let site = p.path().join("app/src/a.rs");
-    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-    fs::File::options()
-        .append(true)
-        .open(&site)
-        .unwrap()
-        .set_modified(old)
-        .unwrap();
+    let old = set_old_mtime(&site);
     let (ok, text, results, ran) = run(p.path(), &["run", "--planted-only"]);
     assert!(!ok, "{text}");
     assert_eq!(pairs(&results), [("mut-gone", "survived")]);
@@ -241,5 +235,67 @@ fn a_misspelled_profile_key_is_refused() {
     );
     assert!(!ok, "{text}");
     assert!(text.contains("scope_command"), "{text}");
+    assert!(ran.is_empty(), "{text}");
+}
+
+fn set_old_mtime(path: &Path) -> std::time::SystemTime {
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    fs::File::options()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    old
+}
+
+/// `rebuild_baseline`: the crate root gets a new mtime (content unchanged)
+/// before the package's baseline, so a build that left the package fresh
+/// without verifying it cannot stand for the baseline.
+#[test]
+fn rebuild_baseline_touches_the_crate_root_only_when_set() {
+    for (rebuild, moved) in [(true, true), (false, false)] {
+        let p = project(
+            &[("mut-root", "app/src/lib.rs::f")],
+            &format!("{SCOPED}\nrebuild_baseline = {rebuild}"),
+        );
+        let lib = p.path().join("app/src/lib.rs");
+        let old = set_old_mtime(&lib);
+        let (ok, text, _, _) = run(p.path(), &["run", "--planted-only"]);
+        assert!(ok, "{text}");
+        assert_eq!(
+            fs::metadata(&lib).unwrap().modified().unwrap() > old,
+            moved,
+            "{text}"
+        );
+        assert_eq!(
+            fs::read_to_string(&lib).unwrap(),
+            "pub mod a;\npub mod b;\npub fn f() {}\n"
+        );
+    }
+}
+
+/// Negative control: with no crate root to touch, the run fails before any
+/// build instead of trusting a baseline that might not have run.
+#[test]
+fn rebuild_baseline_without_a_crate_root_fails() {
+    let p = project(
+        &[("mut-in-a", "app/src/a.rs::fa")],
+        &format!("{SCOPED}\nrebuild_baseline = true"),
+    );
+    fs::rename(
+        p.path().join("app/src/lib.rs"),
+        p.path().join("app/src/root.rs"),
+    )
+    .unwrap();
+    fs::write(
+        p.path().join("app/Cargo.toml"),
+        fs::read_to_string(p.path().join("app/Cargo.toml")).unwrap()
+            + "\n[lib]\npath = \"src/root.rs\"\n",
+    )
+    .unwrap();
+    let (ok, text, _, ran) = run(p.path(), &["run", "--planted-only"]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("has no src/lib.rs or src/main.rs"), "{text}");
     assert!(ran.is_empty(), "{text}");
 }
