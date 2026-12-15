@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.2
+
+- A worker's baselines run dependencies first. All baselines of a worker share its target directory, and
+  `cargo verus build -p X` also verifies X's verified dependencies, so a package baselined after a dependent of it
+  was already built and verified: Cargo replayed it as fresh, printed no verification summary, and the Verus
+  baseline was refused ("completed without a positive verification summary"), failing the campaign whenever the
+  key order put a dependent first. Baselines are now ordered by the workspace's Verus dependency edges (key order
+  between unrelated packages); the positive-summary requirement is unchanged.
+
 ## 0.7.1
 
 - `[planted_features] rebuild_baseline` (also in profiles): a new mtime on

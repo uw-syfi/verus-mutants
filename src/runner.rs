@@ -637,7 +637,7 @@ fn execute_worker(
     materialize::copy_project(root, &source)?;
     let log_root = root.join("target/verus-mutants/logs");
     let commands = baseline_commands(&mutants, verification, worker, dependents)?;
-    for (key, baseline) in &commands {
+    for (key, baseline) in dependencies_first(&commands, dependents) {
         let command = &baseline.command;
         eprintln!("worker {worker} baseline: {}", command.join(" "));
         oracle::baseline(
@@ -807,6 +807,8 @@ struct Baseline {
     command: Vec<String>,
     kind: crate::model::OracleKind,
     required_test_count: Option<usize>,
+    /// The workspace package whose mutants this baseline covers, for ordering only.
+    package: String,
 }
 
 fn unique_commands(
@@ -827,6 +829,7 @@ fn unique_commands(
             command,
             kind: mutant.oracle.kind.clone(),
             required_test_count: mutant.oracle.required_test_count,
+            package: mutant.package.clone(),
         });
     }
     Ok(commands)
@@ -837,16 +840,45 @@ type Dependents = BTreeMap<String, Vec<String>>;
 
 fn dependents_of(mutants: &[Mutant], root: &Path) -> Result<Dependents> {
     let mut dependents = Dependents::new();
-    if !mutants.iter().any(Mutant::is_redundancy) {
+    if mutants.is_empty() {
         return Ok(dependents);
     }
+    // Every package with mutants: redundancy mutants re-verify these dependents, and a worker orders its
+    // baselines by them (`dependencies_first`).
     let packages = cargo::workspace_packages(root)?;
-    for mutant in mutants.iter().filter(|mutant| mutant.is_redundancy()) {
+    for mutant in mutants {
         dependents
             .entry(mutant.package.clone())
             .or_insert_with(|| cargo::verus_dependents(&packages, &mutant.package));
     }
     Ok(dependents)
+}
+
+/// **A worker's baselines, dependencies first.** All baselines of a worker share its target directory, and
+/// `cargo verus build -p X` also verifies X's verified dependencies, so a package baselined after a dependent of it
+/// would already be built and verified: Cargo replays it as fresh and prints no verification summary, which the
+/// positive-summary check of a Verus baseline rightly refuses. A baseline runs after every baseline of a package it
+/// depends on (`dependents`: each package's Verus dependents, transitive), else in key order.
+fn dependencies_first<'a>(
+    commands: &'a BTreeMap<String, Baseline>,
+    dependents: &Dependents,
+) -> Vec<(&'a String, &'a Baseline)> {
+    // A package's rank: how many of this worker's baseline packages it depends on.
+    let packages: BTreeSet<&str> = commands.values().map(|b| b.package.as_str()).collect();
+    let rank = |package: &str| {
+        packages
+            .iter()
+            .filter(|p| {
+                **p != package
+                    && dependents
+                        .get(**p)
+                        .is_some_and(|d| d.iter().any(|x| x == package))
+            })
+            .count()
+    };
+    let mut ordered: Vec<_> = commands.iter().collect();
+    ordered.sort_by_key(|(key, baseline)| (rank(&baseline.package), key.as_str()));
+    ordered
 }
 
 /// The defining package, then every Verus package that depends on it.
@@ -877,6 +909,7 @@ fn baseline_commands(
                 command,
                 kind: crate::model::OracleKind::Command,
                 required_test_count: None,
+                package,
             });
         }
     }
@@ -915,6 +948,7 @@ fn baseline_commands_ordinary(
             command,
             kind: crate::model::OracleKind::Verus,
             required_test_count: None,
+            package: mutant.package.clone(),
         });
     }
     Ok(commands)
@@ -952,6 +986,46 @@ fn digest_excluded(root: &Path, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::discover_all;
+
+    /// A dependent whose key sorts first is baselined after its dependency, so each prints its own summary.
+    #[test]
+    fn a_workers_baselines_run_dependencies_first() {
+        use super::{dependencies_first, Baseline, Dependents};
+        let baseline = |package: &str| Baseline {
+            command: vec![
+                "cargo".into(),
+                "verus".into(),
+                "build".into(),
+                "-p".into(),
+                package.into(),
+            ],
+            kind: crate::model::OracleKind::Verus,
+            required_test_count: None,
+            package: package.into(),
+        };
+        // Keys: the dependent `app` sorts before its dependency `base`, and `lone` depends on neither.
+        let commands = [
+            ("0a", baseline("app")),
+            ("1b", baseline("base")),
+            ("2c", baseline("lone")),
+        ]
+        .into_iter()
+        .map(|(k, b)| (k.to_string(), b))
+        .collect();
+        let mut dependents = Dependents::new();
+        dependents.insert("base".into(), vec!["app".into()]);
+        let order: Vec<&str> = dependencies_first(&commands, &dependents)
+            .iter()
+            .map(|(_, b)| b.package.as_str())
+            .collect();
+        assert_eq!(order, ["base", "lone", "app"]);
+        // With no dependency edges the order is the key order.
+        let order: Vec<&str> = dependencies_first(&commands, &Dependents::new())
+            .iter()
+            .map(|(_, b)| b.package.as_str())
+            .collect();
+        assert_eq!(order, ["app", "base", "lone"]);
+    }
     use crate::config;
     use crate::model::{Campaign, OracleKind};
     use std::fs;
@@ -970,6 +1044,64 @@ mod tests {
         )
         .unwrap();
         project
+    }
+
+    /// Two packages' baselines in one worker's target directory, the build of `app` also verifying its dependency
+    /// `base` (as `cargo verus build -p app` does) and a package already built printing no summary (as Cargo's fresh
+    /// replay does). Dependencies first, both baselines print their summaries; the reverse order (the dependent
+    /// first) leaves `base` fresh, and its baseline is refused for printing no positive summary.
+    #[test]
+    fn a_dependent_scheduled_before_its_dependency_still_gets_both_summaries() {
+        use super::Dependents;
+        let project = project();
+        fs::create_dir_all(project.path().join("target/verus-mutants/logs")).unwrap();
+        let loaded = config::load(project.path()).unwrap();
+        let one = discover_all(&loaded, super::Selection::All)
+            .unwrap()
+            .remove(0);
+        let as_package = |package: &str| {
+            let mut m = one.clone();
+            m.package = package.into();
+            m.oracle.package = Some(package.into());
+            m.id = format!("{}-{package}", m.id);
+            m
+        };
+        let mutants = vec![as_package("app"), as_package("base")];
+        let script = "t={target}; p={package}; mkdir -p \"$t\"; \
+                      if [ -e \"$t/$p.built\" ]; then exit 0; fi; touch \"$t/$p.built\"; \
+                      if [ \"$p\" = app ]; then touch \"$t/base.built\"; fi; \
+                      echo 'verification results:: 1 verified, 0 errors'";
+        let verification = config::VerificationConfig {
+            baseline_command: vec!["sh".into(), "-c".into(), script.into()],
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                "echo 'error: assertion failed'; exit 1".into(),
+            ],
+            ..config::VerificationConfig::default()
+        };
+        let run = |dependents: &Dependents| {
+            super::execute_worker(
+                0,
+                project.path(),
+                mutants.clone(),
+                &verification,
+                dependents,
+                false,
+            )
+        };
+        let mut dependents = Dependents::new();
+        dependents.insert("base".into(), vec!["app".into()]);
+        assert_eq!(run(&dependents).unwrap().len(), 2);
+        // The same graph read backwards puts `app` first: `base` is then fresh and prints nothing.
+        let mut reversed = Dependents::new();
+        reversed.insert("app".into(), vec!["base".into()]);
+        let err = run(&reversed).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("without a positive verification summary"),
+            "{err}"
+        );
     }
 
     #[test]
