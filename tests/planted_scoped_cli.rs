@@ -41,15 +41,20 @@ fn project(entries: &[(&str, &str)], planted: &str) -> tempfile::TempDir {
         "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
     )
     .unwrap();
-    let mut manifest =
-        String::from("[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\n");
+    let mut manifest = String::from(
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\n",
+    );
     let mut expect = String::from("[planted_features.expect]\n");
     for (feature, site) in entries {
         manifest.push_str(&format!("{feature} = []\n"));
         expect.push_str(&format!("\"PF-app.{feature}\" = \"{site}\"\n"));
     }
     fs::write(root.join("app/Cargo.toml"), manifest).unwrap();
-    fs::write(root.join("app/src/lib.rs"), "pub mod a;\npub mod b;\npub fn f() {}\n").unwrap();
+    fs::write(
+        root.join("app/src/lib.rs"),
+        "pub mod a;\npub mod b;\npub fn f() {}\n",
+    )
+    .unwrap();
     fs::write(root.join("app/src/a.rs"), "pub fn fa() {}\n").unwrap();
     fs::write(root.join("app/src/b.rs"), "pub fn fb() {}\n").unwrap();
     fs::write(root.join("verus.sh"), VERUS).unwrap();
@@ -113,7 +118,10 @@ fn a_refusal_at_the_site_within_its_module_passes_without_the_whole_package() {
     assert!(ok, "{text}");
     assert_eq!(pairs(&results), [("mut-in-a", "killed-by-proof")]);
     assert_eq!(ran, "a mut-in-a\n");
-    assert!(text.contains("refused at its site within module a"), "{text}");
+    assert!(
+        text.contains("refused at its site within module a"),
+        "{text}"
+    );
 }
 
 /// The refusal belongs to another module (a trait's ensures checked at an
@@ -186,7 +194,10 @@ fn a_profile_replaces_the_commands_only_when_named() {
     assert!(ok, "{text}");
     assert_eq!(ran, "whole mut-in-a\n");
     let fast = project(&[("mut-in-a", "app/src/a.rs::fa")], PROFILE);
-    let (ok, text, _, ran) = run(fast.path(), &["run", "--planted-only", "--planted-profile", "fast"]);
+    let (ok, text, _, ran) = run(
+        fast.path(),
+        &["run", "--planted-only", "--planted-profile", "fast"],
+    );
     assert!(ok, "{text}");
     assert_eq!(ran, "a mut-in-a\n");
 }
@@ -195,7 +206,10 @@ fn a_profile_replaces_the_commands_only_when_named() {
 #[test]
 fn an_unknown_profile_fails_before_any_build() {
     let p = project(&[("mut-in-a", "app/src/a.rs::fa")], PROFILE);
-    let (ok, text, results, ran) = run(p.path(), &["run", "--planted-only", "--planted-profile", "fsat"]);
+    let (ok, text, results, ran) = run(
+        p.path(),
+        &["run", "--planted-only", "--planted-profile", "fsat"],
+    );
     assert!(!ok, "{text}");
     assert!(text.contains("--planted-profile fsat"), "{text}");
     assert!(results.is_empty() && ran.is_empty(), "{text}");
@@ -209,7 +223,10 @@ fn a_misspelled_profile_key_is_refused() {
         &[("mut-in-a", "app/src/a.rs::fa")],
         "command = [\"true\"]\n[planted_features.profiles.fast]\nscope_command = [\"true\"]",
     );
-    let (ok, text, _, ran) = run(p.path(), &["run", "--planted-only", "--planted-profile", "fast"]);
+    let (ok, text, _, ran) = run(
+        p.path(),
+        &["run", "--planted-only", "--planted-profile", "fast"],
+    );
     assert!(!ok, "{text}");
     assert!(text.contains("scope_command"), "{text}");
     assert!(ran.is_empty(), "{text}");

@@ -40,7 +40,10 @@ pub fn expand(template: &[String], mutant: &Mutant, worker: usize) -> Vec<String
                 .replace("{function}", function)
                 .replace("{feature}", mutant.feature())
                 .replace("{worker}", &worker)
-                .replace("{site_module}", site_module(mutant).as_deref().unwrap_or(""))
+                .replace(
+                    "{site_module}",
+                    site_module(mutant).as_deref().unwrap_or(""),
+                )
         })
         .collect()
 }
@@ -133,7 +136,13 @@ pub fn execute(
     worker: usize,
 ) -> Result<Execution> {
     let command = command_for(mutant, verification, worker)?;
-    execute_command(source, target, mutant, command, verification.timeout_seconds)
+    execute_command(
+        source,
+        target,
+        mutant,
+        command,
+        verification.timeout_seconds,
+    )
 }
 
 /// Runs `command` (already expanded) as `mutant`'s oracle and classifies it.
@@ -674,7 +683,10 @@ mod tests {
             site_module(&m)
         };
         assert_eq!(at("app/src/rank.rs::f").as_deref(), Some("rank"));
-        assert_eq!(at("app/src/rank/retire.rs::T::m").as_deref(), Some("rank::retire"));
+        assert_eq!(
+            at("app/src/rank/retire.rs::T::m").as_deref(),
+            Some("rank::retire")
+        );
         assert_eq!(at("app/src/rank/mod.rs::f").as_deref(), Some("rank"));
         // No module to scope to: the crate root, a binary, another package,
         // a path that is not a module name, no site.
