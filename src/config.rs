@@ -278,6 +278,48 @@ pub struct PlantedFeaturesConfig {
     /// Every planted control must have an `expect` entry; discovery fails on
     /// a control without one, and on an entry that names no control.
     pub require_sites: bool,
+    /// Optional: `command` limited to the Verus module of the control's
+    /// expected site (`{site_module}`, for example `-- --verify-module
+    /// {site_module}`). A control with a site in a module of its package runs
+    /// this first; only a refusal at the site counts, and any other result
+    /// runs `command` on the whole package, whose verdict stands. Empty: off.
+    pub scoped_command: Vec<String>,
+    /// Named sets of the commands above, chosen with `--planted-profile NAME`;
+    /// each field a profile sets replaces the top-level one.
+    pub profiles: BTreeMap<String, PlantedProfile>,
+}
+
+/// `[planted_features.profiles.NAME]`: the commands a run with
+/// `--planted-profile NAME` uses instead of the top-level ones.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlantedProfile {
+    pub command: Option<Vec<String>>,
+    pub baseline_command: Option<Vec<String>>,
+    pub scoped_command: Option<Vec<String>>,
+}
+
+impl PlantedFeaturesConfig {
+    /// Replaces the commands with those profile `name` sets; an unknown name
+    /// is an error, never a silent fallback to the default commands.
+    pub fn select_profile(&mut self, name: &str) -> Result<()> {
+        let Some(profile) = self.profiles.get(name).cloned() else {
+            anyhow::bail!(
+                "--planted-profile {name}: no [planted_features.profiles.{name}] (profiles: {:?})",
+                self.profiles.keys().collect::<Vec<_>>()
+            );
+        };
+        if let Some(command) = profile.command {
+            self.command = command;
+        }
+        if let Some(command) = profile.baseline_command {
+            self.baseline_command = command;
+        }
+        if let Some(command) = profile.scoped_command {
+            self.scoped_command = command;
+        }
+        Ok(())
+    }
 }
 
 impl Default for PlantedFeaturesConfig {
@@ -295,6 +337,8 @@ impl Default for PlantedFeaturesConfig {
             baseline_command: cargo(&[]),
             expect: std::collections::BTreeMap::new(),
             require_sites: false,
+            scoped_command: Vec::new(),
+            profiles: BTreeMap::new(),
         }
     }
 }
