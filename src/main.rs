@@ -119,6 +119,19 @@ struct RunArgs {
     /// dependencies stay built; every Verus baseline still verifies its own package. One campaign at a time per DIR.
     #[arg(long, value_name = "DIR")]
     worker_root: Option<PathBuf>,
+    /// Run only shard K of N (0-based): whole packages, split by build-closure size so each shard's cold build is
+    /// similar; `--limit` then applies within the shard. N jobs with K = 0..N cover every package once.
+    #[arg(long, value_name = "K/N", value_parser = shard_arg)]
+    shard: Option<(usize, usize)>,
+}
+
+/// `--shard K/N` with `0 <= K < N`.
+fn shard_arg(v: &str) -> Result<(usize, usize), String> {
+    let parsed = v
+        .split_once('/')
+        .and_then(|(k, n)| Some((k.parse::<usize>().ok()?, n.parse::<usize>().ok()?)))
+        .filter(|(k, n)| k < n);
+    parsed.ok_or_else(|| format!("`--shard {v}`: expected K/N with 0 <= K < N"))
 }
 
 fn main() -> Result<()> {
@@ -159,6 +172,7 @@ fn main() -> Result<()> {
             jobs: 1,
             planted_profile: None,
             worker_root: None,
+            shard: None,
         }))
     }) {
         Command::List(args) => runner::list(
@@ -202,6 +216,7 @@ fn main() -> Result<()> {
             jobs: args.jobs,
             planted_profile: args.planted_profile.as_deref(),
             worker_root: args.worker_root.as_deref(),
+            shard: args.shard,
         }),
     }
 }

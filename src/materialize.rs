@@ -188,4 +188,29 @@ mod tests {
         );
         assert!(c("target/keep").exists(), "target is not touched");
     }
+
+    /// A persisted worker copy holding a stale mutated file (a crashed mutant left it) gets the project's bytes back
+    /// at the next sync, before any baseline runs.
+    #[test]
+    fn sync_restores_a_stale_mutated_file() {
+        let project = tempfile::tempdir().unwrap();
+        let copy = tempfile::tempdir().unwrap();
+        fs::create_dir_all(project.path().join("src")).unwrap();
+        fs::write(
+            project.path().join("src/lib.rs"),
+            "fn checked() -> bool { true }",
+        )
+        .unwrap();
+        super::sync_project(project.path(), copy.path()).unwrap();
+        fs::write(
+            copy.path().join("src/lib.rs"),
+            "fn checked() -> bool { false }",
+        )
+        .unwrap();
+        super::sync_project(project.path(), copy.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(copy.path().join("src/lib.rs")).unwrap(),
+            "fn checked() -> bool { true }"
+        );
+    }
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.3
+
+- `run --shard K/N`: run only shard K of N, whole packages split by build-closure size (a package and its workspace
+  dependencies, transitively), costliest first into the lightest shard, so each shard's cold build is similar and the
+  split is the same on every host; `--limit` applies within the shard. N jobs with K = 0..N cover every package once.
+- Test: a persisted `--worker-root` copy holding a stale mutated file is restored by the next sync.
+
 ## 0.7.2
 
 - A worker's baselines run dependencies first. All baselines of a worker share its target directory, and
