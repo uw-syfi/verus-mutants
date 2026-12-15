@@ -120,6 +120,8 @@ pub struct RunOptions<'a> {
     pub planted_profile: Option<&'a str>,
     /// `--worker-root`: where each worker keeps its source copy and target directory across runs.
     pub worker_root: Option<&'a Path>,
+    /// `--shard K/N`: run only the packages of shard `K` of `N` (`shard_packages`).
+    pub shard: Option<(usize, usize)>,
 }
 
 pub fn run(options: RunOptions<'_>) -> Result<()> {
@@ -144,6 +146,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         jobs,
         planted_profile,
         worker_root,
+        shard,
     } = options;
     anyhow::ensure!(jobs > 0, "--jobs must be greater than zero");
     anyhow::ensure!(
@@ -213,6 +216,25 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
                 true
             }
         });
+    }
+    if let Some((k, n)) = shard {
+        anyhow::ensure!(
+            n > 0 && k < n,
+            "--shard {k}/{n}: expected K/N with 0 <= K < N"
+        );
+        let with: BTreeSet<String> = mutants.iter().map(|m| m.package.clone()).collect();
+        let of = shard_packages(&cargo::workspace_packages(root)?, &with, n);
+        mutants.retain(|m| of.get(&m.package) == Some(&k));
+        let mine: Vec<_> = of
+            .iter()
+            .filter(|(_, s)| **s == k)
+            .map(|(p, _)| p.as_str())
+            .collect();
+        eprintln!(
+            "shard {k}/{n}: {} package(s): {}",
+            mine.len(),
+            mine.join(" ")
+        );
     }
     if let Some(limit) = limit {
         mutants.truncate(limit);
@@ -943,6 +965,46 @@ fn dependents_of(mutants: &[Mutant], root: &Path) -> Result<Dependents> {
     Ok(dependents)
 }
 
+/// **Split the packages `with` mutants into `n` shards by build cost.** A package's cost is the size of its build
+/// closure (itself and every workspace package it depends on, transitively), which is what a cold worker builds for
+/// its baseline. Packages are placed costliest first, each into the shard with the least total cost so far (ties:
+/// the lower shard), so every shard gets a similar cold build and the split is the same on every host. Whole
+/// packages go to one shard, so a package's baseline is built once.
+fn shard_packages(
+    packages: &[cargo::WorkspacePackage],
+    with: &BTreeSet<String>,
+    n: usize,
+) -> BTreeMap<String, usize> {
+    let deps: BTreeMap<&str, &[String]> = packages
+        .iter()
+        .map(|p| (p.name.as_str(), p.dependencies.as_slice()))
+        .collect();
+    let closure = |name: &str| {
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![name.to_owned()];
+        while let Some(p) = stack.pop() {
+            if seen.insert(p.clone()) {
+                stack.extend(
+                    deps.get(p.as_str())
+                        .into_iter()
+                        .flat_map(|d| d.iter().cloned()),
+                );
+            }
+        }
+        seen.len()
+    };
+    let mut costed: Vec<(usize, &String)> = with.iter().map(|p| (closure(p), p)).collect();
+    costed.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+    let mut load = vec![0usize; n.max(1)];
+    let mut out = BTreeMap::new();
+    for (cost, package) in costed {
+        let shard = (0..load.len()).min_by_key(|i| (load[*i], *i)).unwrap_or(0);
+        load[shard] += cost;
+        out.insert(package.clone(), shard);
+    }
+    out
+}
+
 /// **A worker's baselines, dependencies first.** All baselines of a worker share its target directory, and
 /// `cargo verus build -p X` also verifies X's verified dependencies, so a package baselined after a dependent of it
 /// would already be built and verified: Cargo replays it as fresh and prints no verification summary, which the
@@ -1075,6 +1137,41 @@ fn digest_excluded(root: &Path, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::discover_all;
+
+    /// Packages split by closure size, costliest first into the lightest shard; every package in exactly one shard.
+    #[test]
+    fn shards_balance_package_closures() {
+        let package = |name: &str, deps: &[&str]| crate::cargo::WorkspacePackage {
+            name: name.into(),
+            root: Default::default(),
+            source_roots: Vec::new(),
+            is_verus: true,
+            dependencies: deps.iter().map(|d| d.to_string()).collect(),
+            features: Vec::new(),
+        };
+        // Closures: base 1, mid 2, top 3, leaf 1, other 1.
+        let packages = [
+            package("base", &[]),
+            package("mid", &["base"]),
+            package("top", &["mid"]),
+            package("leaf", &[]),
+            package("other", &[]),
+        ];
+        let with: std::collections::BTreeSet<String> = ["top", "mid", "leaf", "other"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let of = super::shard_packages(&packages, &with, 2);
+        // top(3) -> 0; mid(2) -> 1; leaf(1) -> 1 (load 2 < 3); other(1) -> 0 or 1 by load: 1 has 3, 0 has 3 -> 0.
+        assert_eq!(of["top"], 0);
+        assert_eq!(of["mid"], 1);
+        assert_eq!(of["leaf"], 1);
+        assert_eq!(of["other"], 0);
+        assert_eq!(of.len(), 4, "base has no mutants and gets no shard");
+        assert!(super::shard_packages(&packages, &with, 1)
+            .values()
+            .all(|s| *s == 0));
+    }
 
     /// A dependent whose key sorts first is baselined after its dependency, so each prints its own summary.
     #[test]
