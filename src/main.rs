@@ -61,15 +61,17 @@ struct CommonArgs {
     /// Only the planted features (needs a prefix).
     #[arg(long)]
     planted_only: bool,
+    /// Only the manually configured mutants. `list --manual-only` reads each
+    /// manual mutant's file and checks its replace text occurs the expected
+    /// number of times, with no build: a fast anchor check.
+    #[arg(long, conflicts_with = "planted_only")]
+    manual_only: bool,
 }
 
 #[derive(Debug, clap::Args)]
 struct RunArgs {
     #[command(flatten)]
     common: CommonArgs,
-    /// Run only manually configured mutants.
-    #[arg(long, conflicts_with_all = ["automatic_only", "planted_only"])]
-    manual_only: bool,
     /// Run only automatically discovered exec mutants.
     #[arg(long, conflicts_with_all = ["manual_only", "planted_only"])]
     automatic_only: bool,
@@ -142,8 +144,8 @@ fn main() -> Result<()> {
                 feature_prefix: None,
                 packages: Vec::new(),
                 planted_only: false,
+                manual_only: false,
             },
-            manual_only: false,
             automatic_only: false,
             fail_fast: false,
             limit: None,
@@ -169,6 +171,8 @@ fn main() -> Result<()> {
             &args.packages,
             if args.planted_only {
                 runner::Selection::PlantedOnly
+            } else if args.manual_only {
+                runner::Selection::ManualOnly
             } else {
                 runner::Selection::All
             },
@@ -179,7 +183,7 @@ fn main() -> Result<()> {
             redundancy: args.common.redundancy,
             selection: if args.common.planted_only {
                 runner::Selection::PlantedOnly
-            } else if args.manual_only {
+            } else if args.common.manual_only {
                 runner::Selection::ManualOnly
             } else if args.automatic_only {
                 runner::Selection::AutomaticOnly
