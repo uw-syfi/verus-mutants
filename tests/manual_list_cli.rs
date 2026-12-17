@@ -46,7 +46,8 @@ fn list(root: &Path, args: &[&str]) -> (bool, String) {
     (output.status.success(), out)
 }
 
-const ONCE: &str = "pub fn f(halted: bool) -> u8 {\n    if halted {\n        return 1;\n    }\n    0\n}\n";
+const ONCE: &str =
+    "pub fn f(halted: bool) -> u8 {\n    if halted {\n        return 1;\n    }\n    0\n}\n";
 
 #[test]
 fn list_manual_only_names_only_the_manual_mutants() {
@@ -73,7 +74,9 @@ fn a_replace_text_that_no_longer_occurs_is_refused() {
 #[test]
 fn a_replace_text_that_occurs_twice_is_refused() {
     // Negative control: the anchor is no longer unique.
-    let project = project(&format!("{ONCE}pub fn g(halted: bool) {{\n    if halted {{\n    }}\n}}\n"));
+    let project = project(&format!(
+        "{ONCE}pub fn g(halted: bool) {{\n    if halted {{\n    }}\n}}\n"
+    ));
     let (ok, out) = list(project.path(), &["--manual-only"]);
     assert!(!ok, "{out}");
     assert!(
