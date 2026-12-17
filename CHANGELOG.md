@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.3
+
+- `list --manual-only`: lists only the manual mutants. Discovering them reads each one's file and refuses a
+  replace text that does not occur the expected number of times, so this is a build-free anchor check that
+  takes well under a second (a full `list` also discovers every automatic mutant). `--manual-only` moved from
+  `run`'s own flags to the flags `list` and `run` share; `run --manual-only` is unchanged.
+
 ## 0.7.2
 
 - A worker's baselines run dependencies first. All baselines of a worker share its target directory, and
