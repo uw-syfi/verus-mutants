@@ -237,8 +237,8 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     let place = WorkerPlace::of(worker_root, &mutants, root)?;
     let worker_count = jobs.min(mutants.len());
     let mut assignments = vec![Vec::new(); worker_count];
-    for (index, mutant) in mutants.into_iter().enumerate() {
-        assignments[index % worker_count].push(mutant);
+    for (index, unit) in work_units(mutants).into_iter().enumerate() {
+        assignments[index % worker_count].extend(unit);
     }
     results.extend(if worker_count == 0 {
         Vec::new()
@@ -433,6 +433,86 @@ fn report_baseline(verdict: &baseline::Verdict) {
             entry.replacement
         );
     }
+}
+
+/// The mutants in the units a worker takes whole: every vacuity probe of one
+/// file is one unit (one batched run), and every other mutant its own.
+fn work_units(mutants: Vec<Mutant>) -> Vec<Vec<Mutant>> {
+    let mut units: Vec<Vec<Mutant>> = Vec::new();
+    let mut batch_of: BTreeMap<(String, PathBuf), usize> = BTreeMap::new();
+    for mutant in mutants {
+        if mutant.is_vacuity() {
+            let key = (mutant.package.clone(), mutant.file.clone());
+            if let Some(&index) = batch_of.get(&key) {
+                units[index].push(mutant);
+                continue;
+            }
+            batch_of.insert(key, units.len());
+        }
+        units.push(vec![mutant]);
+    }
+    units
+}
+
+/// Applies every probe of `batch` (one file) at once, runs one verification
+/// and restores the file. One result per probe.
+fn execute_vacuity_batch(
+    worker: usize,
+    root: &Path,
+    source: &Path,
+    target: &Path,
+    mut batch: Vec<Mutant>,
+    verification: &config::VerificationConfig,
+) -> Result<Vec<MutantResult>> {
+    let path = source.join(&batch[0].file);
+    let text = fs::read_to_string(&path)
+        .with_context(|| format!("reading {} before the vacuity probes", path.display()))?;
+    batch.sort_by_key(|m| std::cmp::Reverse(m.start));
+    let mut probed = text.clone();
+    for probe in &batch {
+        anyhow::ensure!(
+            probed.get(probe.start..probe.end) == Some(probe.original.as_str()),
+            "vacuity probe {} no longer matches {}",
+            probe.id,
+            batch[0].file.display()
+        );
+        probed.replace_range(probe.start..probe.end, &probe.replacement);
+    }
+    batch.reverse();
+    eprintln!(
+        "worker {worker} vacuity batch: {} probe(s) in {}",
+        batch.len(),
+        batch[0].file.display()
+    );
+    fs::write(&path, &probed)?;
+    let executions =
+        oracle::execute_vacuity_batch(source, target, &batch, &text, verification, worker);
+    fs::write(&path, &text)
+        .with_context(|| format!("restoring {} after the vacuity probes", path.display()))?;
+    let executions = executions?;
+    let mut results = Vec::new();
+    for (mutant, execution) in batch.into_iter().zip(executions) {
+        let log = PathBuf::from(format!("target/verus-mutants/logs/{}.log", mutant.id));
+        fs::write(root.join(&log), &execution.output)?;
+        eprintln!(
+            "worker {worker}   {} {}: {:?}",
+            mutant.id,
+            mutant.function.as_deref().unwrap_or("?"),
+            execution.outcome
+        );
+        results.push(MutantResult {
+            mutant,
+            outcome: execution.outcome,
+            command: execution.command,
+            returncode: execution.returncode,
+            elapsed_seconds: execution.elapsed_seconds,
+            diagnostic: execution.diagnostic,
+            kill: execution.kill,
+            verified_packages: Vec::new(),
+            log,
+        });
+    }
+    Ok(results)
 }
 
 fn stops_fail_fast(result: &MutantResult) -> bool {
@@ -753,16 +833,36 @@ fn execute_worker(
     }
 
     let mut results = Vec::new();
-    for mutant in mutants {
+    let mut mutants = mutants.into_iter().peekable();
+    while let Some(mutant) = mutants.next() {
+        if mutant.is_vacuity() {
+            // One batch: this probe and the next ones of its file (work_units keeps them together).
+            let mut batch = vec![mutant];
+            while let Some(next) = mutants.next_if(|m| {
+                m.is_vacuity() && m.package == batch[0].package && m.file == batch[0].file
+            }) {
+                batch.push(next);
+            }
+            results.extend(execute_vacuity_batch(
+                worker,
+                root,
+                &source,
+                &target,
+                batch,
+                verification,
+            )?);
+            if fail_fast && results.iter().any(stops_fail_fast) {
+                break;
+            }
+            continue;
+        }
         eprintln!("worker {worker} mutant {}: {}", mutant.id, mutant.operator);
         let mutated_path = source.join(&mutant.file);
         let original_source = fs::read(&mutated_path)
             .with_context(|| format!("reading {} before mutation", mutated_path.display()))?;
         materialize::apply(&source, &mutant)?;
         let mut verified_packages = Vec::new();
-        let execution = if mutant.is_vacuity() {
-            oracle::execute_vacuity(&source, &target, &mutant, verification, worker)
-        } else if mutant.is_redundancy() {
+        let execution = if mutant.is_redundancy() {
             oracle::execute_redundancy(
                 &source,
                 &target,

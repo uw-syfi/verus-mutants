@@ -197,6 +197,7 @@ mod tests {
             replacement: replacement.into(),
             expected_occurrences: 1,
             detail: None,
+            scope: None,
             oracle: OracleSpec {
                 kind: OracleKind::Verus,
                 package: None,

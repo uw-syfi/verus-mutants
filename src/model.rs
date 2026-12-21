@@ -58,6 +58,11 @@ pub struct Mutant {
     /// the refusal branch the mutation targets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Byte range of the whole function a vacuity probe opens (attributes,
+    /// signature and body): a batched run attributes each error to the probe
+    /// whose function holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<(usize, usize)>,
     pub oracle: OracleSpec,
 }
 

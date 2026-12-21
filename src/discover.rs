@@ -257,6 +257,7 @@ impl ExecVisitor<'_> {
             replacement,
             expected_occurrences: 1,
             detail,
+            scope: None,
             oracle,
         });
     }
@@ -274,6 +275,7 @@ impl ExecVisitor<'_> {
         attrs: &[verus_syn::Attribute],
         sig: &verus_syn::Signature,
         block: &Block,
+        item: Span,
     ) {
         if !self.operators.vacuous_requires || Self::in_spec(&sig.mode) || has_external_body(attrs)
         {
@@ -294,6 +296,7 @@ impl ExecVisitor<'_> {
             "{ assert(false);"
         };
         let clauses = requires.exprs.exprs.len();
+        let before = self.mutants.len();
         self.add_range(
             start,
             end,
@@ -304,6 +307,13 @@ impl ExecVisitor<'_> {
                 if clauses == 1 { "" } else { "s" }
             )),
         );
+        if self.mutants.len() > before {
+            if let (Some(probe), Some(scope)) =
+                (self.mutants.last_mut(), byte_range(self.source, item))
+            {
+                probe.scope = Some(scope);
+            }
+        }
     }
 
     /// `drop-requires` and `drop-ensures`: delete one clause of the function's
@@ -530,7 +540,7 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
         if !self.excluded_functions.is_match(node.sig.ident.to_string()) {
             let previous = self.function.replace(node.sig.ident.to_string());
             self.discover_contract(&node.sig);
-            self.discover_vacuity(&node.attrs, &node.sig, &node.block);
+            self.discover_vacuity(&node.attrs, &node.sig, &node.block, node.span());
             self.function = previous;
         }
         if !(Self::in_exec(&node.sig.mode)
@@ -565,7 +575,7 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
         if !self.excluded_functions.is_match(node.sig.ident.to_string()) {
             let previous = self.function.replace(node.sig.ident.to_string());
             self.discover_contract(&node.sig);
-            self.discover_vacuity(&node.attrs, &node.sig, &node.block);
+            self.discover_vacuity(&node.attrs, &node.sig, &node.block, node.span());
             self.function = previous;
         }
         if !(Self::in_exec(&node.sig.mode)
