@@ -255,6 +255,166 @@ pub fn execute_redundancy(
     ))
 }
 
+/// The command template for a batch of vacuity probes.
+pub fn vacuity_template(verification: &VerificationConfig) -> &[String] {
+    if verification.vacuity_command.is_empty() {
+        redundancy_template(verification)
+    } else {
+        &verification.vacuity_command
+    }
+}
+
+/// Runs one batch of vacuity probes (`vacuous-requires`): every probe of one
+/// file, already applied, in ONE run of `vacuity_template` scoped to that
+/// file's package and module. Verus checks each function on its own, so each
+/// probe is judged by the errors located in its own function (its `scope`,
+/// from `text`, the file before the probes were applied): see
+/// `classify_vacuity`. One `Execution` per probe, in `probes` order; each
+/// carries the batch's elapsed time divided evenly and the whole output.
+pub fn execute_vacuity_batch(
+    source: &std::path::Path,
+    target: &std::path::Path,
+    probes: &[Mutant],
+    text: &str,
+    verification: &VerificationConfig,
+    worker: usize,
+) -> Result<Vec<Execution>> {
+    let Some(first) = probes.first() else {
+        return Ok(Vec::new());
+    };
+    let mut scoped = first.clone();
+    scoped.oracle.package = Some(first.package.clone());
+    let command = expand(vacuity_template(verification), &scoped, worker);
+    let raw = run_process(source, target, &command, verification.timeout_seconds)?;
+    let line_of = |offset: usize| {
+        text.get(..offset)
+            .map_or(0, |before| before.matches('\n').count() + 1)
+    };
+    let share = raw.elapsed_seconds / probes.len() as f64;
+    Ok(probes
+        .iter()
+        .map(|probe| {
+            // The probe's assertion follows the replaced text (the opening brace or the last header).
+            let at = line_of(probe.end);
+            let lines = probe
+                .scope
+                .map_or((at, at), |(start, end)| (line_of(start), line_of(end)));
+            let (outcome, diagnostic) =
+                classify_vacuity(probe, at, lines, raw.returncode, raw.timed_out, &raw.output);
+            Execution {
+                outcome,
+                kill: None,
+                command: command.clone(),
+                returncode: raw.returncode,
+                elapsed_seconds: share,
+                output: raw.output.clone(),
+                diagnostic,
+            }
+        })
+        .collect())
+}
+
+/// Verdict of one vacuity probe whose `assert(false);` sits at line `at` of
+/// the mutant's file, in a function spanning `lines` (first, last), from one
+/// run that may hold other probes. Errors are attributed by location: an error
+/// located in this function's lines is this probe's; one located elsewhere
+/// belongs to another function and never changes this verdict.
+/// - an `assertion failed` at line `at`: `KilledByProof` (the requires are
+///   satisfiable as far as the solver can tell);
+/// - an rlimit located in this function, or the whole run timing out:
+///   `Timeout` (unknown; never a pass, never retried, the limit not raised);
+/// - any other error in this function: `KilledElsewhere` (the probe's own
+///   question is unanswered);
+/// - the run verified (Verus reported its results) and nothing located in this
+///   function: `Vacuous` (the requires prove false), a finding;
+/// - Verus never reported results (a compile error, a missing tool):
+///   `InfrastructureFailure`.
+fn classify_vacuity(
+    mutant: &Mutant,
+    at: usize,
+    lines: (usize, usize),
+    returncode: Option<i32>,
+    timed_out: bool,
+    output: &str,
+) -> (Outcome, Option<String>) {
+    if timed_out {
+        return (Outcome::Timeout, Some("oracle timed out: unknown".into()));
+    }
+    let file = mutant.file.to_string_lossy();
+    let mine = |path: &str| {
+        let path = path.trim_start_matches("./");
+        file.ends_with(path) || path.ends_with(file.as_ref())
+    };
+    let errors: Vec<_> = error_sites(output)
+        .into_iter()
+        .filter(|(_, path, line)| mine(path) && (lines.0..=lines.1).contains(line))
+        .collect();
+    if errors
+        .iter()
+        .any(|(header, _, line)| header.starts_with("assertion failed") && *line == at)
+    {
+        return (Outcome::KilledByProof, Some("assertion".into()));
+    }
+    if let Some((header, _, line)) = errors
+        .iter()
+        .find(|(header, _, _)| header.contains("rlimit"))
+    {
+        return (
+            Outcome::Timeout,
+            Some(format!("{header} at line {line}: unknown")),
+        );
+    }
+    if let Some((header, _, line)) = errors.first() {
+        return (
+            Outcome::KilledElsewhere,
+            Some(format!(
+                "expected the probe's assertion at {}:{at} to be refused; refused by `{header}` at line {line}",
+                mutant.file.display()
+            )),
+        );
+    }
+    let reported = output
+        .lines()
+        .any(|line| line.starts_with("verification results:: "));
+    if reported || returncode == Some(0) {
+        return (
+            Outcome::Vacuous,
+            Some(format!(
+                "assert(false) at {}:{at} verified: the requires of `{}` prove false",
+                mutant.file.display(),
+                mutant.function.as_deref().unwrap_or("?")
+            )),
+        );
+    }
+    (Outcome::InfrastructureFailure, first_error(output))
+}
+
+/// `(header, file, line)` of every located `error: ...` in Verus output.
+fn error_sites(output: &str) -> Vec<(String, String, usize)> {
+    let mut sites = Vec::new();
+    let mut lines = output.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some(header) = line.strip_prefix("error: ") else {
+            continue;
+        };
+        let Some(arrow) = lines
+            .peek()
+            .and_then(|next| next.trim_start().strip_prefix("--> "))
+        else {
+            continue;
+        };
+        let mut parts = arrow.rsplitn(3, ':');
+        let (Some(_column), Some(at), Some(path)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if let Ok(at) = at.trim().parse() {
+            sites.push((header.to_owned(), path.to_owned(), at));
+        }
+    }
+    sites
+}
+
 /// Runs a clean baseline and writes its whole output to `log`, whether it
 /// passes or not, so a failing baseline can be diagnosed from the file. A
 /// failure's error names the log and quotes the output from its first
@@ -623,6 +783,7 @@ mod tests {
             replacement: "b".into(),
             expected_occurrences: 1,
             detail: None,
+            scope: None,
             oracle: OracleSpec {
                 kind,
                 package: None,
@@ -1000,6 +1161,94 @@ mod tests {
         let output = "test result: ok. 1 passed; 0 failed\n\
                       test result: ok. 0 passed; 0 failed\n";
         assert_eq!(passed_test_count(output), 1);
+    }
+
+    fn vacuity_mutant() -> Mutant {
+        let mut m = mutant(OracleKind::Verus);
+        m.operator = crate::model::VACUITY_OPERATOR.into();
+        m.file = "app/src/lib.rs".into();
+        m.function = Some("lemma_x".into());
+        m
+    }
+
+    /// A batch over one file: `lemma_a` (lines 3-6, probe at 5), `lemma_b`
+    /// (lines 8-11, probe at 10) and `lemma_c` (lines 13-16, probe at 15).
+    fn probe(function: &str, at_line: usize) -> (Mutant, usize, (usize, usize)) {
+        let mut m = vacuity_mutant();
+        m.function = Some(function.into());
+        (m, at_line, (at_line - 2, at_line + 1))
+    }
+
+    fn verdict(p: &(Mutant, usize, (usize, usize)), returncode: Option<i32>, out: &str) -> Outcome {
+        super::classify_vacuity(&p.0, p.1, p.2, returncode, false, out).0
+    }
+
+    #[test]
+    fn each_probe_of_a_batch_is_judged_by_the_errors_in_its_own_function() {
+        let (a, b, c) = (
+            probe("lemma_a", 5),
+            probe("lemma_b", 10),
+            probe("lemma_c", 15),
+        );
+        // a and c refused at their own assertion, b not: b's requires prove false.
+        let out = "error: assertion failed\n --> app/src/lib.rs:5:15\n\
+                   error: assertion failed\n --> src/lib.rs:15:15\n\
+                   verification results:: 9 verified, 2 errors\n";
+        assert_eq!(verdict(&a, Some(1), out), Outcome::KilledByProof);
+        assert_eq!(verdict(&b, Some(1), out), Outcome::Vacuous);
+        assert_eq!(verdict(&c, Some(1), out), Outcome::KilledByProof);
+        // the same verdicts as single runs
+        let single_b = "verification results:: 5 verified, 0 errors\n";
+        assert_eq!(verdict(&b, Some(0), single_b), Outcome::Vacuous);
+    }
+
+    #[test]
+    fn an_rlimit_makes_only_its_own_function_unknown() {
+        let (a, b, c) = (
+            probe("lemma_a", 5),
+            probe("lemma_b", 10),
+            probe("lemma_c", 15),
+        );
+        let out = "error: assertion failed\n --> app/src/lib.rs:5:15\n\
+                   error: Resource limit (rlimit) exceeded\n --> app/src/lib.rs:8:1\n\
+                   verification results:: 9 verified, 2 errors\n";
+        assert_eq!(verdict(&a, Some(1), out), Outcome::KilledByProof);
+        assert_eq!(
+            verdict(&b, Some(1), out),
+            Outcome::Timeout,
+            "unknown, never a pass"
+        );
+        assert_eq!(
+            verdict(&c, Some(1), out),
+            Outcome::Vacuous,
+            "c's verdict is its own"
+        );
+        // the whole run timing out leaves every probe unknown
+        assert_eq!(
+            super::classify_vacuity(&a.0, a.1, a.2, None, true, "").0,
+            Outcome::Timeout
+        );
+    }
+
+    #[test]
+    fn another_error_in_the_function_or_no_results_is_never_a_verdict() {
+        let a = probe("lemma_a", 5);
+        let elsewhere = "error: postcondition not satisfied\n --> app/src/lib.rs:4:5\n\
+                         verification results:: 3 verified, 1 errors\n";
+        assert_eq!(verdict(&a, Some(1), elsewhere), Outcome::KilledElsewhere);
+        let other_file = "error: assertion failed\n --> app/src/other.rs:5:15\n\
+                          verification results:: 3 verified, 1 errors\n";
+        assert_eq!(
+            verdict(&a, Some(1), other_file),
+            Outcome::Vacuous,
+            "an error in another file is not a's"
+        );
+        let compile =
+            "error[E0425]: cannot find value `x` in this scope\n --> app/src/lib.rs:7:3\n";
+        assert_eq!(
+            verdict(&a, Some(101), compile),
+            Outcome::InfrastructureFailure
+        );
     }
 
     fn redundancy_fixture() -> (Mutant, crate::config::VerificationConfig) {

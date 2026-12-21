@@ -74,6 +74,10 @@ pub fn publish(root: &Path, summary: &RunSummary, json_stdout: bool) -> Result<(
             "  {} redundant (findings, not failures)",
             count(Outcome::Redundant)
         );
+        println!(
+            "  {} vacuous (requires prove false)",
+            count(Outcome::Vacuous)
+        );
         println!("  {} invalid", count(Outcome::Invalid));
         println!("  {} timed out", count(Outcome::Timeout));
         println!(
@@ -98,6 +102,7 @@ pub fn publish(root: &Path, summary: &RunSummary, json_stdout: bool) -> Result<(
             Outcome::KilledElsewhere,
         );
         print_section("Redundant", summary, Outcome::Redundant);
+        print_section("Vacuous requires", summary, Outcome::Vacuous);
         print_section("Timed out", summary, Outcome::Timeout);
         print_section(
             "Infrastructure failures",

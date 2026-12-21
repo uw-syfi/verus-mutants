@@ -58,15 +58,30 @@ pub struct Mutant {
     /// the refusal branch the mutation targets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Byte range of the whole function a vacuity probe opens (attributes,
+    /// signature and body): a batched run attributes each error to the probe
+    /// whose function holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<(usize, usize)>,
     pub oracle: OracleSpec,
 }
 
 /// Operators whose survival means redundancy, not a weak check.
 pub const REDUNDANCY_OPERATORS: &[&str] = &["drop-requires", "drop-ensures", "dead-refusal"];
 
+/// The vacuity probe: its survival means the function's requires prove false.
+pub const VACUITY_OPERATOR: &str = "vacuous-requires";
+
 impl Mutant {
     pub fn is_redundancy(&self) -> bool {
         REDUNDANCY_OPERATORS.contains(&self.operator.as_str())
+    }
+
+    /// A vacuity probe: verified in its own package only (callers do not
+    /// matter: the question is whether the function's own requires prove
+    /// false).
+    pub fn is_vacuity(&self) -> bool {
+        self.operator == VACUITY_OPERATOR
     }
 
     /// A planted Cargo feature: it runs in place, with no source edit.
@@ -114,6 +129,10 @@ pub enum Outcome {
     Survived,
     /// A redundancy mutant that still verified: a finding, not a failure.
     Redundant,
+    /// A vacuity probe (`assert(false);` opening a function whose `requires`
+    /// is non-empty) that verified: the requires prove false, so the function
+    /// states nothing. A finding that fails the run.
+    Vacuous,
     Invalid,
     Timeout,
     InfrastructureFailure,

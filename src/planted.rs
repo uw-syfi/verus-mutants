@@ -60,6 +60,7 @@ pub fn mutants(
                 replacement: feature.clone(),
                 expected_occurrences: 1,
                 detail: None,
+                scope: None,
                 oracle: OracleSpec {
                     kind: OracleKind::Verus,
                     package: None,

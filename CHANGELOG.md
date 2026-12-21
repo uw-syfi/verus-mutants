@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.4
+
+- `vacuous-requires` operator (opt-in, `--operator vacuous-requires`): opens each function that has a `requires`
+  with `assert(false);` and verifies its own package. Refused at the probe's assertion: the requires can hold.
+  Verified: new outcome `vacuous` (the requires prove false), its own report section, fails the run. A timeout or
+  an rlimit is a timeout (unknown), never a pass.
+
 ## 0.7.3
 
 - `list --manual-only`: lists only the manual mutants. Discovering them reads each one's file and refuses a

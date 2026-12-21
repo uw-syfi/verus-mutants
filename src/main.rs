@@ -48,6 +48,7 @@ struct CommonArgs {
     json: bool,
     /// Also discover the redundancy operators (drop-requires, drop-ensures,
     /// dead-refusal). Naming one with --operator enables just that one.
+    /// The vacuity probe (`--operator vacuous-requires`) is never implied.
     #[arg(long)]
     redundancy: bool,
     /// Also discover planted negative controls: every Cargo feature whose name

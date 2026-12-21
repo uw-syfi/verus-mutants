@@ -52,6 +52,12 @@ pub struct VerificationConfig {
     /// must verify the whole package (no `{module}` scoping), because callers
     /// live in other modules. Defaults to `baseline_command`, then `command`.
     pub redundancy_command: Vec<String>,
+    /// Command for one batch of vacuity probes (every probe of one file),
+    /// run once per batch. It may scope to the file's module (`{module}`):
+    /// whether a function's requires prove false does not depend on other
+    /// modules. Defaults to `redundancy_command`, `baseline_command`, then
+    /// `command`.
+    pub vacuity_command: Vec<String>,
     pub timeout_seconds: u64,
     /// Wall-clock limit for a worker's clean baseline, which builds the
     /// worker's dependencies cold and so can take much longer than one
@@ -79,6 +85,7 @@ impl Default for VerificationConfig {
             ],
             baseline_command: Vec::new(),
             redundancy_command: Vec::new(),
+            vacuity_command: Vec::new(),
             timeout_seconds: 240,
             baseline_timeout_seconds: None,
         }
@@ -107,6 +114,11 @@ pub struct OperatorsConfig {
     pub drop_requires: bool,
     pub drop_ensures: bool,
     pub dead_refusal: bool,
+    /// Vacuity probe: open the body of each function that has a `requires`
+    /// with `assert(false);`. A probe that verifies means the requires prove
+    /// false; reported as `vacuous` and fails the run. Enabled here or with
+    /// `--operator vacuous-requires` (not by `--redundancy`).
+    pub vacuous_requires: bool,
     /// A `return` expression whose text, ignoring whitespace, contains one of
     /// these marks its branch as a refusal for `dead-refusal`.
     pub refusal_patterns: Vec<String>,
@@ -132,6 +144,7 @@ impl Default for OperatorsConfig {
             drop_requires: false,
             drop_ensures: false,
             dead_refusal: false,
+            vacuous_requires: false,
             refusal_patterns: vec!["return Err(".into(), "return None".into()],
         }
     }
@@ -529,6 +542,7 @@ impl ManualMutantConfig {
             replacement: self.replacement,
             expected_occurrences: self.expected_occurrences,
             detail: None,
+            scope: None,
             oracle: OracleSpec {
                 kind: oracle.kind,
                 package: oracle.package,

@@ -479,6 +479,33 @@ A finding is a prompt to look, not an instruction to delete: an unused
 caller. Cost per mutant is one whole-package verification per re-verified
 package, so it is higher than a module-scoped exec mutant.
 
+### Vacuity probe
+
+`vacuous-requires` asks whether a function's `requires` can hold at all. For
+each function with a non-empty `requires` and a verified body (not a spec
+function, not `external_body`) it inserts `assert(false);` as the body's first
+statement (inside `proof { }` for an exec function), so Verus checks exactly
+"requires implies false" with the function's own parameters and generics.
+It runs only when named (`--operator vacuous-requires` or `[operators]
+vacuous_requires = true`); `--redundancy` does not imply it.
+
+The probes of one file run as one batch: all are inserted at once and one
+verification runs (`verification.vacuity_command`, else `redundancy_command`,
+`baseline_command`, `command`; it may scope to the file's module with
+`{module}`, since callers do not bear on the question). Verus checks each
+function on its own, so each probe is judged only by the errors located in
+its own function (the function's span is recorded at discovery): an error in
+another function, an rlimit included, never changes its verdict.
+
+| Verdict | Means |
+| --- | --- |
+| killed by Verus (at the probe's own assertion) | the requires are satisfiable as far as the solver can tell |
+| `vacuous` | the probe verified: the requires prove false, so the function states nothing; reported in its own "Vacuous requires" section and fails the run |
+| timed out (the run timed out, or an rlimit located in this function) | unknown: never a pass; the limit is not raised and nothing is retried |
+| refused away from the expected site | another error located in this function, so the probe's question is unanswered; fails the run |
+
+Use `--file` or `--in-diff` to probe only the functions of changed files.
+
 ### Accepted-survivor baseline
 
 `--baseline FILE` (TOML, or JSON when the name ends in `.json`) lists survivors
