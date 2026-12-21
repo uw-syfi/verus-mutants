@@ -193,6 +193,12 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     if let Some(reference) = in_diff {
         let changed = changed_files_since(root, reference)?;
         retain_in_scope(&mut mutants, root, &changed, exhaustive_operators)?;
+        // A vacuity probe asks about one function's requires, so a diff selects the probes of the
+        // functions it adds or changes, not every function of a changed file.
+        if mutants.iter().any(Mutant::is_vacuity) {
+            let lines = changed_lines_since(root, reference)?;
+            retain_changed_functions(&mut mutants, root, &lines)?;
+        }
     }
     if !selected_files.is_empty() {
         let selected: BTreeSet<PathBuf> = selected_files.iter().cloned().collect();
@@ -905,6 +911,129 @@ fn execute_worker(
     Ok(results)
 }
 
+/// The new-side line ranges (first, last; 1-based) each changed file's diff since
+/// `merge-base REF HEAD` adds or rewrites; `None` for a whole file (untracked).
+type ChangedLines = BTreeMap<PathBuf, Option<Vec<(usize, usize)>>>;
+
+fn changed_lines_since(root: &Path, reference: &str) -> Result<ChangedLines> {
+    let git = |arguments: &[&str]| -> Result<String> {
+        let result = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(arguments)
+            .output()
+            .context("running git for diff-scoped vacuity probes")?;
+        anyhow::ensure!(
+            result.status.success(),
+            "git {} failed: {}",
+            arguments.join(" "),
+            String::from_utf8_lossy(&result.stderr).trim()
+        );
+        Ok(String::from_utf8(result.stdout)?)
+    };
+    let top = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?.trim());
+    let root = root.canonicalize()?;
+    let base = git(&["merge-base", reference, "HEAD"])
+        .or_else(|_| git(&["rev-parse", "--verify", &format!("{reference}^{{commit}}")]))?;
+    let mut lines = ChangedLines::new();
+    let mut current: Option<PathBuf> = None;
+    for line in git(&[
+        "diff",
+        "-U0",
+        "--no-color",
+        "--diff-filter=ACMR",
+        base.trim(),
+        "--",
+    ])?
+    .lines()
+    {
+        if let Some(path) = line.strip_prefix("+++ b/") {
+            current = top
+                .join(path)
+                .strip_prefix(&root)
+                .ok()
+                .map(Path::to_path_buf);
+            if let Some(file) = &current {
+                lines
+                    .entry(file.clone())
+                    .or_insert_with(|| Some(Vec::new()));
+            }
+        } else if let (Some(file), Some(hunk)) = (&current, line.strip_prefix("@@ ")) {
+            // `@@ -a,b +c,d @@`: new lines c..c+d-1 (d = 0: a pure deletion, which touches line c).
+            let Some(new) = hunk
+                .split_whitespace()
+                .find_map(|part| part.strip_prefix('+'))
+            else {
+                continue;
+            };
+            let mut parts = new.split(',');
+            let start: usize = parts.next().unwrap_or("0").parse().unwrap_or(0);
+            let count: usize = parts.next().map_or(1, |c| c.parse().unwrap_or(1));
+            if let Some(Some(ranges)) = lines.get_mut(file) {
+                ranges.push((start.max(1), (start + count.max(1) - 1).max(1)));
+            }
+        }
+    }
+    for relative in git(&[
+        "ls-files",
+        "--full-name",
+        "--others",
+        "--exclude-standard",
+        "--",
+    ])?
+    .lines()
+    {
+        if let Ok(file) = top.join(relative).strip_prefix(&root) {
+            lines.insert(file.to_path_buf(), None);
+        }
+    }
+    Ok(lines)
+}
+
+/// Keeps a vacuity probe only when its function (its `scope`) holds a changed
+/// line; other mutants are kept as they are.
+fn retain_changed_functions(
+    mutants: &mut Vec<Mutant>,
+    root: &Path,
+    lines: &ChangedLines,
+) -> Result<()> {
+    let mut texts: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut keep = Vec::with_capacity(mutants.len());
+    for mutant in mutants.drain(..) {
+        if !mutant.is_vacuity() {
+            keep.push(mutant);
+            continue;
+        }
+        let Some(changed) = lines.get(&mutant.file) else {
+            continue;
+        };
+        let Some(ranges) = changed else {
+            keep.push(mutant);
+            continue;
+        };
+        if !texts.contains_key(&mutant.file) {
+            let text = fs::read_to_string(root.join(&mutant.file))
+                .with_context(|| format!("reading {}", mutant.file.display()))?;
+            texts.insert(mutant.file.clone(), text);
+        }
+        let text = &texts[&mutant.file];
+        let line_of = |offset: usize| {
+            text.get(..offset)
+                .map_or(0, |b| b.matches('\n').count() + 1)
+        };
+        let (first, last) = mutant
+            .scope
+            .map_or((line_of(mutant.start), line_of(mutant.end)), |(s, e)| {
+                (line_of(s), line_of(e))
+            });
+        if ranges.iter().any(|&(a, b)| a <= last && first <= b) {
+            keep.push(mutant);
+        }
+    }
+    *mutants = keep;
+    Ok(())
+}
+
 fn changed_files_since(root: &Path, reference: &str) -> Result<BTreeSet<PathBuf>> {
     let output = |arguments: &[&str]| -> Result<String> {
         let result = Command::new("git")
@@ -1189,6 +1318,79 @@ fn digest_excluded(root: &Path, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::discover_all;
+
+    fn probe(id: &str, operator: &str, scope: (usize, usize)) -> crate::model::Mutant {
+        crate::model::Mutant {
+            id: id.into(),
+            campaign: crate::model::Campaign::Exec,
+            operator: operator.into(),
+            package: "p".into(),
+            file: "src/lib.rs".into(),
+            function: Some(id.into()),
+            start: scope.0,
+            end: scope.0 + 1,
+            original: "{".into(),
+            replacement: "{ assert(false);".into(),
+            expected_occurrences: 1,
+            detail: None,
+            scope: Some(scope),
+            oracle: crate::model::OracleSpec {
+                kind: crate::model::OracleKind::Verus,
+                package: None,
+                command: Vec::new(),
+                expected_pattern: None,
+                refused_by: None,
+                invalid_pattern: None,
+                required_test_count: None,
+            },
+        }
+    }
+
+    /// `--in-diff` keeps the vacuity probes of the functions holding a changed line only.
+    #[test]
+    fn a_diff_selects_the_probes_of_the_functions_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        // lines 1-3: fn a; lines 5-7: fn b.
+        let text = "fn a()\n{\n}\n\nfn b()\n{\n}\n";
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), text).unwrap();
+        let b_start = text.find("fn b").unwrap();
+        let all = || {
+            vec![
+                probe("a", crate::model::VACUITY_OPERATOR, (0, b_start - 2)),
+                probe(
+                    "b",
+                    crate::model::VACUITY_OPERATOR,
+                    (b_start, text.len() - 1),
+                ),
+                probe("x", "condition-to-true", (0, 1)),
+            ]
+        };
+        let ids = |mutants: &[crate::model::Mutant]| {
+            mutants.iter().map(|m| m.id.clone()).collect::<Vec<_>>()
+        };
+        let mut lines = super::ChangedLines::new();
+        lines.insert("src/lib.rs".into(), Some(vec![(6, 6)]));
+        let mut mutants = all();
+        super::retain_changed_functions(&mut mutants, dir.path(), &lines).unwrap();
+        assert_eq!(
+            ids(&mutants),
+            ["b", "x"],
+            "only b holds line 6; other operators untouched"
+        );
+        lines.insert("src/lib.rs".into(), None);
+        let mut mutants = all();
+        super::retain_changed_functions(&mut mutants, dir.path(), &lines).unwrap();
+        assert_eq!(
+            ids(&mutants),
+            ["a", "b", "x"],
+            "an untracked file counts whole"
+        );
+        let mut mutants = all();
+        super::retain_changed_functions(&mut mutants, dir.path(), &super::ChangedLines::new())
+            .unwrap();
+        assert_eq!(ids(&mutants), ["x"], "an unchanged file has no probe");
+    }
 
     /// A dependent whose key sorts first is baselined after its dependency, so each prints its own summary.
     #[test]
