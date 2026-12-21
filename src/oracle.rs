@@ -268,7 +268,9 @@ pub fn execute_vacuity(
     let command = redundancy_command_for(mutant, verification, worker, &mutant.package);
     let raw = run_process(source, target, &command, verification.timeout_seconds)?;
     let text = std::fs::read_to_string(source.join(&mutant.file)).unwrap_or_default();
-    let line = text.get(..mutant.start).map_or(0, |before| before.matches('\n').count() + 1);
+    let line = text
+        .get(..mutant.start)
+        .map_or(0, |before| before.matches('\n').count() + 1);
     let (outcome, diagnostic) =
         classify_vacuity(mutant, line, raw.returncode, raw.timed_out, &raw.output);
     let kill = (outcome == Outcome::KilledByProof)
@@ -327,8 +329,10 @@ fn classify_vacuity(
         return (Outcome::KilledByProof, Some("assertion".into()));
     }
     if adapters::proof_failure(output).is_some() {
-        let first = adapters::kill_location(output)
-            .map_or_else(|| "an unlocated error".to_owned(), |k| format!("{}:{}", k.file, k.line));
+        let first = adapters::kill_location(output).map_or_else(
+            || "an unlocated error".to_owned(),
+            |k| format!("{}:{}", k.file, k.line),
+        );
         return (
             Outcome::KilledElsewhere,
             Some(format!(
@@ -348,11 +352,15 @@ fn assertion_sites(output: &str) -> Vec<(String, usize)> {
         if !header.starts_with("error: assertion failed") {
             continue;
         }
-        let Some(arrow) = lines.next().and_then(|next| next.trim_start().strip_prefix("--> ")) else {
+        let Some(arrow) = lines
+            .next()
+            .and_then(|next| next.trim_start().strip_prefix("--> "))
+        else {
             continue;
         };
         let mut parts = arrow.rsplitn(3, ':');
-        let (Some(_column), Some(at), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+        let (Some(_column), Some(at), Some(path)) = (parts.next(), parts.next(), parts.next())
+        else {
             continue;
         };
         if let Ok(at) = at.trim().parse() {
@@ -1120,10 +1128,16 @@ mod tests {
     #[test]
     fn a_vacuity_probe_refused_at_its_assertion_passes() {
         let out = "error: assertion failed\n --> app/src/lib.rs:7:15\nverification results:: 3 verified, 1 errors\n";
-        assert_eq!(super::classify_vacuity(&vacuity_mutant(), 7, Some(1), false, out).0, Outcome::KilledByProof);
+        assert_eq!(
+            super::classify_vacuity(&vacuity_mutant(), 7, Some(1), false, out).0,
+            Outcome::KilledByProof
+        );
         // the same refusal printed relative to the package
         let out = "error: assertion failed\n --> src/lib.rs:7:15\nverification results:: 3 verified, 1 errors\n";
-        assert_eq!(super::classify_vacuity(&vacuity_mutant(), 7, Some(1), false, out).0, Outcome::KilledByProof);
+        assert_eq!(
+            super::classify_vacuity(&vacuity_mutant(), 7, Some(1), false, out).0,
+            Outcome::KilledByProof
+        );
     }
 
     #[test]
@@ -1137,11 +1151,21 @@ mod tests {
     #[test]
     fn an_undecided_vacuity_probe_is_never_a_pass() {
         let rlimit = "error: Resource limit (rlimit) exceeded\n --> app/src/lib.rs:5:1\nverification results:: 3 verified, 1 errors\n";
-        assert_eq!(super::classify_vacuity(&vacuity_mutant(), 7, Some(1), false, rlimit).0, Outcome::Timeout);
-        assert_eq!(super::classify_vacuity(&vacuity_mutant(), 7, None, true, "").0, Outcome::Timeout);
+        assert_eq!(
+            super::classify_vacuity(&vacuity_mutant(), 7, Some(1), false, rlimit).0,
+            Outcome::Timeout
+        );
+        assert_eq!(
+            super::classify_vacuity(&vacuity_mutant(), 7, None, true, "").0,
+            Outcome::Timeout
+        );
         let elsewhere = "error: assertion failed\n --> app/src/lib.rs:30:5\nverification results:: 3 verified, 1 errors\n";
-        assert_eq!(super::classify_vacuity(&vacuity_mutant(), 7, Some(1), false, elsewhere).0, Outcome::KilledElsewhere);
-        let compile = "error[E0425]: cannot find value `x` in this scope\n --> app/src/lib.rs:7:3\n";
+        assert_eq!(
+            super::classify_vacuity(&vacuity_mutant(), 7, Some(1), false, elsewhere).0,
+            Outcome::KilledElsewhere
+        );
+        let compile =
+            "error[E0425]: cannot find value `x` in this scope\n --> app/src/lib.rs:7:3\n";
         assert_eq!(
             super::classify_vacuity(&vacuity_mutant(), 7, Some(101), false, compile).0,
             Outcome::InfrastructureFailure
