@@ -261,6 +261,42 @@ impl ExecVisitor<'_> {
         });
     }
 
+    /// `vacuous-requires`: open the body of a function with a non-empty
+    /// `requires` with `assert(false);` (inside `proof { }` for an exec
+    /// function). Verus then checks exactly "requires implies false" for the
+    /// function's own parameters, generics and requires. A probe that verifies
+    /// means the requires prove false; one refused at its own assertion means
+    /// they are satisfiable as far as the solver can tell. Spec functions have
+    /// no proof obligations and `external_body` functions are not verified, so
+    /// neither is probed.
+    fn discover_vacuity(&mut self, attrs: &[verus_syn::Attribute], sig: &verus_syn::Signature, block: &Block) {
+        if !self.operators.vacuous_requires || Self::in_spec(&sig.mode) || has_external_body(attrs) {
+            return;
+        }
+        let Some(requires) = &sig.spec.requires else {
+            return;
+        };
+        if requires.exprs.exprs.is_empty() {
+            return;
+        }
+        let Some((start, end)) = byte_range(self.source, block.brace_token.span.open()) else {
+            return;
+        };
+        let probe = if Self::in_exec(&sig.mode) {
+            "{ proof { assert(false); }"
+        } else {
+            "{ assert(false);"
+        };
+        let clauses = requires.exprs.exprs.len();
+        self.add_range(
+            start,
+            end,
+            crate::model::VACUITY_OPERATOR,
+            probe.into(),
+            Some(format!("requires ({clauses} clause{})", if clauses == 1 { "" } else { "s" })),
+        );
+    }
+
     /// `drop-requires` and `drop-ensures`: delete one clause of the function's
     /// contract. Survival means no verified caller needs it (`requires`) or
     /// uses it (`ensures`).
@@ -485,6 +521,7 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
         if !self.excluded_functions.is_match(node.sig.ident.to_string()) {
             let previous = self.function.replace(node.sig.ident.to_string());
             self.discover_contract(&node.sig);
+            self.discover_vacuity(&node.attrs, &node.sig, &node.block);
             self.function = previous;
         }
         if !(Self::in_exec(&node.sig.mode)
@@ -519,6 +556,7 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
         if !self.excluded_functions.is_match(node.sig.ident.to_string()) {
             let previous = self.function.replace(node.sig.ident.to_string());
             self.discover_contract(&node.sig);
+            self.discover_vacuity(&node.attrs, &node.sig, &node.block);
             self.function = previous;
         }
         if !(Self::in_exec(&node.sig.mode)
@@ -1511,6 +1549,32 @@ fn f(o: Option<u32>, r: Result<u32, u32>) -> u32 {
         for (_, source) in &drops {
             verus_syn::parse_file(source).expect("mutant parses");
         }
+    }
+
+    #[test]
+    fn vacuous_requires_opens_each_body_with_requires_and_no_other() {
+        let source = "verus! {\npub proof fn lemma_a(x: nat)\n    requires x < 0 && x > 0,\n    ensures x == 7,\n{\n}\n\
+                      pub fn f(x: u32) -> (r: u32)\n    requires x < 5,\n    ensures r == x,\n{\n    x\n}\n\
+                      pub proof fn lemma_free(x: nat)\n    ensures x + 0 == x,\n{\n}\n\
+                      pub open spec fn s(x: nat) -> bool\n    recommends x > 0,\n{\n    true\n}\n\
+                      #[verifier::external_body]\npub fn g(x: u32)\n    requires x < 5,\n{\n}\n}\n";
+        let operators = OperatorsConfig { vacuous_requires: true, ..OperatorsConfig::default() };
+        let probes: Vec<_> = discover_source(source, &operators)
+            .into_iter()
+            .filter(|m| m.operator == crate::model::VACUITY_OPERATOR)
+            .collect();
+        let names: Vec<_> = probes.iter().map(|m| m.function.clone().unwrap_or_default()).collect();
+        assert_eq!(names, ["lemma_a", "f"], "only functions with a requires and a verified body");
+        let proof_probe = apply_to(source, &probes[0]);
+        assert!(proof_probe.contains("ensures x == 7,\n{ assert(false);\n}"), "{proof_probe}");
+        let exec_probe = apply_to(source, &probes[1]);
+        assert!(exec_probe.contains("{ proof { assert(false); }\n    x\n}"), "{exec_probe}");
+        for m in &probes {
+            assert!(m.is_vacuity() && !m.is_redundancy());
+            verus_syn::parse_file(&apply_to(source, m)).expect("probe parses");
+        }
+        // off by default, and not part of the redundancy campaign
+        assert!(discover_source(source, &redundancy_operators()).iter().all(|m| !m.is_vacuity()));
     }
 
     #[test]

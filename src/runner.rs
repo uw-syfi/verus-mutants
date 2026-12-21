@@ -26,6 +26,8 @@ fn enable_redundancy(loaded: &mut config::LoadedConfig, all: bool, selected: &[S
     operators.drop_requires |= wanted("drop-requires");
     operators.drop_ensures |= wanted("drop-ensures");
     operators.dead_refusal |= wanted("dead-refusal");
+    // Not part of `--redundancy`: a vacuous probe fails the run.
+    operators.vacuous_requires |= selected.iter().any(|s| s == crate::model::VACUITY_OPERATOR);
 }
 
 /// Which campaigns discovery includes.
@@ -306,7 +308,16 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         .iter()
         .any(|result| result.outcome == Outcome::KilledElsewhere)
     {
-        anyhow::bail!("one or more planted controls were refused away from their expected site");
+        anyhow::bail!(
+            "one or more planted controls or vacuity probes were refused away from their expected site"
+        );
+    }
+    if summary
+        .results
+        .iter()
+        .any(|result| result.outcome == Outcome::Vacuous)
+    {
+        anyhow::bail!("one or more functions have requires that prove false (vacuous)");
     }
     let killed = summary
         .results
@@ -428,6 +439,7 @@ fn stops_fail_fast(result: &MutantResult) -> bool {
     matches!(
         result.outcome,
         Outcome::Survived
+            | Outcome::Vacuous
             | Outcome::Timeout
             | Outcome::InfrastructureFailure
             | Outcome::KilledElsewhere
@@ -748,7 +760,9 @@ fn execute_worker(
             .with_context(|| format!("reading {} before mutation", mutated_path.display()))?;
         materialize::apply(&source, &mutant)?;
         let mut verified_packages = Vec::new();
-        let execution = if mutant.is_redundancy() {
+        let execution = if mutant.is_vacuity() {
+            oracle::execute_vacuity(&source, &target, &mutant, verification, worker)
+        } else if mutant.is_redundancy() {
             oracle::execute_redundancy(
                 &source,
                 &target,

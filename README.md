@@ -479,6 +479,27 @@ A finding is a prompt to look, not an instruction to delete: an unused
 caller. Cost per mutant is one whole-package verification per re-verified
 package, so it is higher than a module-scoped exec mutant.
 
+### Vacuity probe
+
+`vacuous-requires` asks whether a function's `requires` can hold at all. For
+each function with a non-empty `requires` and a verified body (not a spec
+function, not `external_body`) it inserts `assert(false);` as the body's first
+statement (inside `proof { }` for an exec function), so Verus checks exactly
+"requires implies false" with the function's own parameters and generics.
+It runs only when named (`--operator vacuous-requires` or `[operators]
+vacuous_requires = true`); `--redundancy` does not imply it. Each probe
+verifies its own package only (`verification.redundancy_command`, else
+`baseline_command`, else `command`): callers do not bear on the question.
+
+| Verdict | Means |
+| --- | --- |
+| killed by Verus (at the probe's own assertion) | the requires are satisfiable as far as the solver can tell |
+| `vacuous` | the probe verified: the requires prove false, so the function states nothing; reported in its own "Vacuous requires" section and fails the run |
+| timed out (a timeout or `Resource limit (rlimit) exceeded`) | unknown: never a pass; the limit is not raised and nothing is retried |
+| refused away from the expected site | Verus refused something else, so the probe's question is unanswered; fails the run |
+
+Use `--file` or `--in-diff` to probe only the functions of changed files.
+
 ### Accepted-survivor baseline
 
 `--baseline FILE` (TOML, or JSON when the name ends in `.json`) lists survivors

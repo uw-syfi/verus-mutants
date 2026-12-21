@@ -107,6 +107,11 @@ pub struct OperatorsConfig {
     pub drop_requires: bool,
     pub drop_ensures: bool,
     pub dead_refusal: bool,
+    /// Vacuity probe: open the body of each function that has a `requires`
+    /// with `assert(false);`. A probe that verifies means the requires prove
+    /// false; reported as `vacuous` and fails the run. Enabled here or with
+    /// `--operator vacuous-requires` (not by `--redundancy`).
+    pub vacuous_requires: bool,
     /// A `return` expression whose text, ignoring whitespace, contains one of
     /// these marks its branch as a refusal for `dead-refusal`.
     pub refusal_patterns: Vec<String>,
@@ -132,6 +137,7 @@ impl Default for OperatorsConfig {
             drop_requires: false,
             drop_ensures: false,
             dead_refusal: false,
+            vacuous_requires: false,
             refusal_patterns: vec!["return Err(".into(), "return None".into()],
         }
     }

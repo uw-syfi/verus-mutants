@@ -255,6 +255,113 @@ pub fn execute_redundancy(
     ))
 }
 
+/// Runs a vacuity probe (`vacuous-requires`) in its own package only: whether
+/// the function's requires prove false does not depend on its callers. The
+/// probe's line is where its `assert(false);` was inserted.
+pub fn execute_vacuity(
+    source: &std::path::Path,
+    target: &std::path::Path,
+    mutant: &Mutant,
+    verification: &VerificationConfig,
+    worker: usize,
+) -> Result<Execution> {
+    let command = redundancy_command_for(mutant, verification, worker, &mutant.package);
+    let raw = run_process(source, target, &command, verification.timeout_seconds)?;
+    let text = std::fs::read_to_string(source.join(&mutant.file)).unwrap_or_default();
+    let line = text.get(..mutant.start).map_or(0, |before| before.matches('\n').count() + 1);
+    let (outcome, diagnostic) =
+        classify_vacuity(mutant, line, raw.returncode, raw.timed_out, &raw.output);
+    let kill = (outcome == Outcome::KilledByProof)
+        .then(|| adapters::kill_location(&raw.output))
+        .flatten();
+    Ok(Execution {
+        outcome,
+        kill,
+        command,
+        returncode: raw.returncode,
+        elapsed_seconds: raw.elapsed_seconds,
+        output: raw.output,
+        diagnostic,
+    })
+}
+
+/// Verdict of one vacuity probe whose `assert(false);` sits at `line` of the
+/// mutant's file:
+/// - refused at its own assertion: `KilledByProof` (the requires are
+///   satisfiable as far as the solver can tell);
+/// - verified: `Vacuous` (the requires prove false), a finding;
+/// - a timeout or an rlimit: `Timeout`, never a pass (unknown: the solver did
+///   not decide, and the limit is not raised or retried);
+/// - refused elsewhere: `KilledElsewhere` (the probe's own question is
+///   unanswered); any other output: `InfrastructureFailure` (a compile error,
+///   a missing tool).
+fn classify_vacuity(
+    mutant: &Mutant,
+    line: usize,
+    returncode: Option<i32>,
+    timed_out: bool,
+    output: &str,
+) -> (Outcome, Option<String>) {
+    if timed_out {
+        return (Outcome::Timeout, Some("oracle timed out: unknown".into()));
+    }
+    if output.contains("Resource limit (rlimit) exceeded") {
+        return (Outcome::Timeout, Some("rlimit exceeded: unknown".into()));
+    }
+    if returncode == Some(0) && !adapters::verified_with_errors(output) {
+        return (
+            Outcome::Vacuous,
+            Some(format!(
+                "assert(false) at {}:{line} verified: the requires of `{}` prove false",
+                mutant.file.display(),
+                mutant.function.as_deref().unwrap_or("?")
+            )),
+        );
+    }
+    let file = mutant.file.to_string_lossy();
+    let at_probe = assertion_sites(output).iter().any(|(path, at)| {
+        let path = path.trim_start_matches("./");
+        *at == line && (file.ends_with(path) || path.ends_with(file.as_ref()))
+    });
+    if at_probe {
+        return (Outcome::KilledByProof, Some("assertion".into()));
+    }
+    if adapters::proof_failure(output).is_some() {
+        let first = adapters::kill_location(output)
+            .map_or_else(|| "an unlocated error".to_owned(), |k| format!("{}:{}", k.file, k.line));
+        return (
+            Outcome::KilledElsewhere,
+            Some(format!(
+                "expected the probe's assertion at {}:{line} to be refused; refused at {first}",
+                mutant.file.display()
+            )),
+        );
+    }
+    (Outcome::InfrastructureFailure, first_error(output))
+}
+
+/// `(file, line)` of every `error: assertion failed` in Verus output.
+fn assertion_sites(output: &str) -> Vec<(String, usize)> {
+    let mut sites = Vec::new();
+    let mut lines = output.lines();
+    while let Some(header) = lines.next() {
+        if !header.starts_with("error: assertion failed") {
+            continue;
+        }
+        let Some(arrow) = lines.next().and_then(|next| next.trim_start().strip_prefix("--> ")) else {
+            continue;
+        };
+        let mut parts = arrow.rsplitn(3, ':');
+        let (Some(_column), Some(at), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        if let Ok(at) = at.trim().parse() {
+            sites.push((path.to_owned(), at));
+        }
+    }
+    sites
+}
+
 /// Runs a clean baseline and writes its whole output to `log`, whether it
 /// passes or not, so a failing baseline can be diagnosed from the file. A
 /// failure's error names the log and quotes the output from its first
@@ -1000,6 +1107,45 @@ mod tests {
         let output = "test result: ok. 1 passed; 0 failed\n\
                       test result: ok. 0 passed; 0 failed\n";
         assert_eq!(passed_test_count(output), 1);
+    }
+
+    fn vacuity_mutant() -> Mutant {
+        let mut m = mutant(OracleKind::Verus);
+        m.operator = crate::model::VACUITY_OPERATOR.into();
+        m.file = "app/src/lib.rs".into();
+        m.function = Some("lemma_x".into());
+        m
+    }
+
+    #[test]
+    fn a_vacuity_probe_refused_at_its_assertion_passes() {
+        let out = "error: assertion failed\n --> app/src/lib.rs:7:15\nverification results:: 3 verified, 1 errors\n";
+        assert_eq!(super::classify_vacuity(&vacuity_mutant(), 7, Some(1), false, out).0, Outcome::KilledByProof);
+        // the same refusal printed relative to the package
+        let out = "error: assertion failed\n --> src/lib.rs:7:15\nverification results:: 3 verified, 1 errors\n";
+        assert_eq!(super::classify_vacuity(&vacuity_mutant(), 7, Some(1), false, out).0, Outcome::KilledByProof);
+    }
+
+    #[test]
+    fn a_vacuity_probe_that_verifies_is_vacuous() {
+        let out = "verification results:: 4 verified, 0 errors\n";
+        let (outcome, why) = super::classify_vacuity(&vacuity_mutant(), 7, Some(0), false, out);
+        assert_eq!(outcome, Outcome::Vacuous);
+        assert!(why.unwrap().contains("requires of `lemma_x` prove false"));
+    }
+
+    #[test]
+    fn an_undecided_vacuity_probe_is_never_a_pass() {
+        let rlimit = "error: Resource limit (rlimit) exceeded\n --> app/src/lib.rs:5:1\nverification results:: 3 verified, 1 errors\n";
+        assert_eq!(super::classify_vacuity(&vacuity_mutant(), 7, Some(1), false, rlimit).0, Outcome::Timeout);
+        assert_eq!(super::classify_vacuity(&vacuity_mutant(), 7, None, true, "").0, Outcome::Timeout);
+        let elsewhere = "error: assertion failed\n --> app/src/lib.rs:30:5\nverification results:: 3 verified, 1 errors\n";
+        assert_eq!(super::classify_vacuity(&vacuity_mutant(), 7, Some(1), false, elsewhere).0, Outcome::KilledElsewhere);
+        let compile = "error[E0425]: cannot find value `x` in this scope\n --> app/src/lib.rs:7:3\n";
+        assert_eq!(
+            super::classify_vacuity(&vacuity_mutant(), 7, Some(101), false, compile).0,
+            Outcome::InfrastructureFailure
+        );
     }
 
     fn redundancy_fixture() -> (Mutant, crate::config::VerificationConfig) {
