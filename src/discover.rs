@@ -287,21 +287,36 @@ impl ExecVisitor<'_> {
         if requires.exprs.exprs.is_empty() {
             return;
         }
-        let Some((start, end)) = byte_range(self.source, block.brace_token.span.open()) else {
-            return;
-        };
         let probe = if Self::in_exec(&sig.mode) {
-            "{ proof { assert(false); }"
+            "proof { assert(false); }"
         } else {
-            "{ assert(false);"
+            "assert(false);"
         };
+        // Verus requires `hide(..)` (and a function-level `broadcast use`) to open the body, so the
+        // probe goes right after the leading run of such statements, else right after the brace.
+        let (start, end, replacement) =
+            match block.stmts.iter().take_while(|s| is_body_header(s)).last() {
+                None => {
+                    let Some((start, end)) = byte_range(self.source, block.brace_token.span.open())
+                    else {
+                        return;
+                    };
+                    (start, end, format!("{{ {probe}"))
+                }
+                Some(header) => {
+                    let Some((start, end)) = byte_range(self.source, header.span()) else {
+                        return;
+                    };
+                    (start, end, format!("{} {probe}", &self.source[start..end]))
+                }
+            };
         let clauses = requires.exprs.exprs.len();
         let before = self.mutants.len();
         self.add_range(
             start,
             end,
             crate::model::VACUITY_OPERATOR,
-            probe.into(),
+            replacement,
             Some(format!(
                 "requires ({clauses} clause{})",
                 if clauses == 1 { "" } else { "s" }
@@ -947,6 +962,16 @@ fn meta_requires_test_or_feature(meta: &Meta) -> bool {
             }
         }
     }
+}
+
+/// A statement Verus requires at the start of a function body: `hide(..)`,
+/// `reveal(..)` (allowed anywhere, so a leading one may stay before the probe)
+/// and a function-level `broadcast use`.
+fn is_body_header(statement: &Stmt) -> bool {
+    matches!(
+        statement,
+        Stmt::Expr(Expr::RevealHide(_), _) | Stmt::Item(verus_syn::Item::BroadcastUse(_))
+    )
 }
 
 fn has_external_body(attributes: &[verus_syn::Attribute]) -> bool {
@@ -1608,6 +1633,18 @@ fn f(o: Option<u32>, r: Result<u32, u32>) -> u32 {
             assert!(m.is_vacuity() && !m.is_redundancy());
             verus_syn::parse_file(&apply_to(source, m)).expect("probe parses");
         }
+        // a body that opens with `hide(..)` keeps it first
+        let hidden = "verus! {\npub proof fn lemma_h(x: nat)\n    requires x > 1,\n{\n    hide(f);\n    broadcast use g;\n    assert(x > 0);\n}\n}\n";
+        let probe = discover_source(hidden, &operators)
+            .into_iter()
+            .find(|m| m.operator == crate::model::VACUITY_OPERATOR)
+            .expect("probe");
+        let applied = apply_to(hidden, &probe);
+        assert!(
+            applied.contains("hide(f);\n    broadcast use g; assert(false);\n    assert(x > 0);"),
+            "{applied}"
+        );
+        verus_syn::parse_file(&applied).expect("probe parses");
         // off by default, and not part of the redundancy campaign
         assert!(discover_source(source, &redundancy_operators())
             .iter()

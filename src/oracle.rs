@@ -294,7 +294,8 @@ pub fn execute_vacuity_batch(
     Ok(probes
         .iter()
         .map(|probe| {
-            let at = line_of(probe.start);
+            // The probe's assertion follows the replaced text (the opening brace or the last header).
+            let at = line_of(probe.end);
             let lines = probe
                 .scope
                 .map_or((at, at), |(start, end)| (line_of(start), line_of(end)));
