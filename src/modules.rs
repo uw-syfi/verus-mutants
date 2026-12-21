@@ -64,7 +64,12 @@ struct Scope<'a> {
     inline: bool,
 }
 
-fn items(items: &[Item], scope: &Scope, path: &mut Vec<String>, map: &mut BTreeMap<PathBuf, String>) {
+fn items(
+    items: &[Item],
+    scope: &Scope,
+    path: &mut Vec<String>,
+    map: &mut BTreeMap<PathBuf, String>,
+) {
     for item in items {
         match item {
             Item::Mod(module) => item_mod(module, scope, path, map),
@@ -85,7 +90,12 @@ fn items(items: &[Item], scope: &Scope, path: &mut Vec<String>, map: &mut BTreeM
     }
 }
 
-fn item_mod(module: &ItemMod, scope: &Scope, path: &mut Vec<String>, map: &mut BTreeMap<PathBuf, String>) {
+fn item_mod(
+    module: &ItemMod,
+    scope: &Scope,
+    path: &mut Vec<String>,
+    map: &mut BTreeMap<PathBuf, String>,
+) {
     let name = module.ident.to_string();
     let name = name.strip_prefix("r#").unwrap_or(&name).to_owned();
     let attribute = path_attribute(module);
@@ -122,11 +132,12 @@ fn item_mod(module: &ItemMod, scope: &Scope, path: &mut Vec<String>, map: &mut B
                 // A file loaded through `#[path]`, and a `mod.rs`, hold their
                 // children beside them; any other file, in the directory of
                 // its own name.
-                let children = if attribute.is_some() || file.file_name().is_some_and(|f| f == "mod.rs") {
-                    directory
-                } else {
-                    directory.join(&name)
-                };
+                let children =
+                    if attribute.is_some() || file.file_name().is_some_and(|f| f == "mod.rs") {
+                        directory
+                    } else {
+                        directory.join(&name)
+                    };
                 load(&file, &children, path, map);
             }
         }
@@ -135,15 +146,19 @@ fn item_mod(module: &ItemMod, scope: &Scope, path: &mut Vec<String>, map: &mut B
 }
 
 fn path_attribute(module: &ItemMod) -> Option<String> {
-    module.attrs.iter().find_map(|attribute| match &attribute.meta {
-        Meta::NameValue(pair) if pair.path.is_ident("path") => match &pair.value {
-            Expr::Lit(ExprLit {
-                lit: Lit::Str(text), ..
-            }) => Some(text.value()),
+    module
+        .attrs
+        .iter()
+        .find_map(|attribute| match &attribute.meta {
+            Meta::NameValue(pair) if pair.path.is_ident("path") => match &pair.value {
+                Expr::Lit(ExprLit {
+                    lit: Lit::Str(text),
+                    ..
+                }) => Some(text.value()),
+                _ => None,
+            },
             _ => None,
-        },
-        _ => None,
-    })
+        })
 }
 
 #[cfg(test)]
@@ -167,9 +182,17 @@ mod tests {
         write(&src, "theorem.rs", "mod premises;\nmod enums;\n");
         write(&src, "theorem/enums.rs", "");
         // A top-level `#[path]` resolves beside the declaring file.
-        write(&src, "theorem/premises.rs", "#[path = \"compose.rs\"]\nmod compose;\n");
+        write(
+            &src,
+            "theorem/premises.rs",
+            "#[path = \"compose.rs\"]\nmod compose;\n",
+        );
         // A file loaded through `#[path]` holds its children beside it.
-        write(&src, "theorem/compose.rs", "#[path = \"compose_serve.rs\"] mod serve;\nmod facts;\n");
+        write(
+            &src,
+            "theorem/compose.rs",
+            "#[path = \"compose_serve.rs\"] mod serve;\nmod facts;\n",
+        );
         write(&src, "theorem/compose_serve.rs", "");
         write(&src, "theorem/facts.rs", "");
         write(&src, "spec/mod.rs", "mod leaf;\n");
@@ -184,14 +207,26 @@ mod tests {
         let module = |file: &str| map.get(&src.join(file).canonicalize().unwrap()).cloned();
         assert_eq!(module("lib.rs").as_deref(), Some(""));
         assert_eq!(module("theorem.rs").as_deref(), Some("theorem"));
-        assert_eq!(module("theorem/enums.rs").as_deref(), Some("theorem::enums"));
-        assert_eq!(module("theorem/premises.rs").as_deref(), Some("theorem::premises"));
-        assert_eq!(module("theorem/compose.rs").as_deref(), Some("theorem::premises::compose"));
+        assert_eq!(
+            module("theorem/enums.rs").as_deref(),
+            Some("theorem::enums")
+        );
+        assert_eq!(
+            module("theorem/premises.rs").as_deref(),
+            Some("theorem::premises")
+        );
+        assert_eq!(
+            module("theorem/compose.rs").as_deref(),
+            Some("theorem::premises::compose")
+        );
         assert_eq!(
             module("theorem/compose_serve.rs").as_deref(),
             Some("theorem::premises::compose::serve")
         );
-        assert_eq!(module("theorem/facts.rs").as_deref(), Some("theorem::premises::compose::facts"));
+        assert_eq!(
+            module("theorem/facts.rs").as_deref(),
+            Some("theorem::premises::compose::facts")
+        );
         assert_eq!(module("spec/mod.rs").as_deref(), Some("spec"));
         assert_eq!(module("spec/leaf.rs").as_deref(), Some("spec::leaf"));
         assert_eq!(module("outer/inner.rs").as_deref(), Some("outer::inner"));

@@ -1142,7 +1142,10 @@ fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<V
 fn name_modules(root: &Path, packages: &[cargo::WorkspacePackage], mutants: &mut [Mutant]) {
     let mut maps: BTreeMap<&str, BTreeMap<PathBuf, String>> = BTreeMap::new();
     for mutant in mutants.iter_mut() {
-        let Some(package) = packages.iter().find(|package| package.name == mutant.package) else {
+        let Some(package) = packages
+            .iter()
+            .find(|package| package.name == mutant.package)
+        else {
             continue;
         };
         let map = maps.entry(package.name.as_str()).or_insert_with(|| {
