@@ -61,6 +61,7 @@ pub fn mutants(
                 expected_occurrences: 1,
                 detail: None,
                 scope: None,
+                module: None,
                 oracle: OracleSpec {
                     kind: OracleKind::Verus,
                     package: None,
@@ -180,6 +181,7 @@ mod tests {
 
     fn package(name: &str, dependencies: &[&str], features: &[&str]) -> WorkspacePackage {
         WorkspacePackage {
+            crate_root: None,
             name: name.into(),
             root: Path::new("/w").join(name),
             source_roots: Vec::new(),

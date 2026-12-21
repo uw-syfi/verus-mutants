@@ -114,6 +114,7 @@ fn into_mutant(
         expected_occurrences: 1,
         detail: None,
         scope: None,
+        module: None,
         oracle: oracle.to_spec(&candidate.package),
     })
 }

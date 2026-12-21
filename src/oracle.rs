@@ -22,9 +22,11 @@ pub struct Execution {
 /// Expands `{package}`, `{module}`, `{function}`, `{feature}` and `{worker}`
 /// in a command template for one mutant on one worker.
 ///
-/// `{module}` is the Verus module path of the mutated file, derived from its
-/// path below `src/` (`src/a/b.rs` and `src/a/b/mod.rs` give `a::b`). For
-/// `lib.rs` and `main.rs` it is the package's crate name. `{function}` is the
+/// `{module}` is the Verus module path of the mutated file: its place in the
+/// package's module tree, which honors `#[path]` (`Mutant::module`). A file
+/// outside that tree falls back to its path below `src/` (`src/a/b.rs` and
+/// `src/a/b/mod.rs` give `a::b`). For the crate root it is the package's
+/// crate name. `{function}` is the
 /// mutated function, empty for manual mutants. `{feature}` is a planted
 /// mutant's Cargo feature, empty for the others.
 pub fn expand(template: &[String], mutant: &Mutant, worker: usize) -> Vec<String> {
@@ -88,6 +90,9 @@ pub fn site_module(mutant: &Mutant) -> Option<String> {
 }
 
 fn module_path(mutant: &Mutant) -> String {
+    if let Some(module) = &mutant.module {
+        return module.clone();
+    }
     let components: Vec<_> = mutant
         .file
         .components()
@@ -784,6 +789,7 @@ mod tests {
             expected_occurrences: 1,
             detail: None,
             scope: None,
+            module: None,
             oracle: OracleSpec {
                 kind,
                 package: None,
@@ -1154,6 +1160,11 @@ mod tests {
                 "{file}"
             );
         }
+        // A file `#[path]` moved: the module tree's name wins over the path.
+        m.file = PathBuf::from("crates/x/src/theorem/compose.rs");
+        m.module = Some("theorem::premises::compose".into());
+        let command = expand(&template, &m, 3);
+        assert_eq!(command[6], "theorem::premises::compose");
     }
 
     #[test]

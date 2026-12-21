@@ -10,6 +10,9 @@ pub struct WorkspacePackage {
     pub name: String,
     pub root: PathBuf,
     pub source_roots: Vec<PathBuf>,
+    /// The file rustc starts the crate from: the library target's, else the
+    /// first binary's. `{module}` names modules from here.
+    pub crate_root: Option<PathBuf>,
     pub is_verus: bool,
     /// Workspace members this package depends on (normal and build edges).
     pub dependencies: Vec<String>,
@@ -46,6 +49,18 @@ pub fn workspace_packages(root: &Path) -> Result<Vec<WorkspacePackage>> {
             }
         }
         let roots: Vec<_> = roots.into_iter().collect();
+        let is_library = |target: &&cargo_metadata::Target| {
+            target
+                .kind
+                .iter()
+                .any(|kind| matches!(kind.to_string().as_str(), "lib" | "rlib" | "proc-macro"))
+        };
+        let crate_root = package
+            .targets
+            .iter()
+            .find(is_library)
+            .or_else(|| package.targets.iter().find(|target| target.is_bin()))
+            .map(|target| target.src_path.as_std_path().to_path_buf());
         let is_verus = is_verified(package) || roots.iter().any(|root| source_uses_verus(root));
         let package_root = package
             .manifest_path
@@ -57,6 +72,7 @@ pub fn workspace_packages(root: &Path) -> Result<Vec<WorkspacePackage>> {
             name: package.name.to_string(),
             root: package_root,
             source_roots: roots,
+            crate_root,
             is_verus,
             dependencies: package
                 .dependencies
@@ -171,6 +187,7 @@ mod tests {
     #[test]
     fn dependents_are_transitive_nearest_first_and_skip_non_verus() {
         let package = |name: &str, dependencies: &[&str], is_verus: bool| super::WorkspacePackage {
+            crate_root: None,
             name: name.into(),
             root: Default::default(),
             source_roots: Vec::new(),

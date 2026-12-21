@@ -63,6 +63,11 @@ pub struct Mutant {
     /// whose function holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<(usize, usize)>,
+    /// The Verus module of `file` in its package's module tree (`a::b`; the
+    /// crate name for the crate root), when discovery found the file there.
+    /// It honors `#[path]`, which a path below `src/` does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
     pub oracle: OracleSpec,
 }
 

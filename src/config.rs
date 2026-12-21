@@ -543,6 +543,7 @@ impl ManualMutantConfig {
             expected_occurrences: self.expected_occurrences,
             detail: None,
             scope: None,
+            module: None,
             oracle: OracleSpec {
                 kind: oracle.kind,
                 package: oracle.package,

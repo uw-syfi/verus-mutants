@@ -165,8 +165,9 @@ timeout_seconds = 240
 baseline_timeout_seconds = 900
 
 # Command placeholders (verification.command, baseline_command and command
-# oracles): {package}; {module}, the Verus module path of the mutated file
-# below src/ (a/b.rs gives a::b, lib.rs gives the crate name); {function}, the
+# oracles): {package}; {module}, the Verus module path of the mutated file,
+# read from the crate's module tree so #[path] counts (a/b.rs gives a::b unless
+# #[path] loads it elsewhere; lib.rs gives the crate name); {function}, the
 # mutated function; {worker}, the zero-based --jobs worker index; {source} and
 # {target}, the worker's isolated source tree (the command's working
 # directory) and Cargo target directory (also in CARGO_TARGET_DIR). For example

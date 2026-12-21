@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.6
+
+- `{module}` names the module rustc loads the file as: discovery walks each package's module tree from its crate
+  root (`mod name;` at the top level, in inline modules and in `verus!`, with `#[path]`). A file that
+  `theorem/premises.rs` loads by `#[path = "compose.rs"] mod compose;` is `theorem::premises::compose`, not
+  `theorem::compose` ("could not find module" before). A file outside the tree keeps its path below `src/`.
+
 ## 0.7.5
 
 - `vacuous-requires` with `--in-diff REF`: only the probes of functions the diff adds or changes (the probe's function

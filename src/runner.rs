@@ -1127,12 +1127,42 @@ fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<V
             mutants.push(configured.into_mutant(&loaded.root, &packages)?);
         }
     }
+    name_modules(&loaded.root, &packages, &mut mutants);
     mutants.sort_by(|a, b| a.id.cmp(&b.id));
     let mut ids = BTreeSet::new();
     for mutant in &mutants {
         anyhow::ensure!(ids.insert(&mutant.id), "duplicate mutant id {}", mutant.id);
     }
     Ok(mutants)
+}
+
+/// Sets each mutant's `module` from its package's module tree
+/// (`modules::module_map`, built once per package), so `{module}` names the
+/// module rustc loads the file as, `#[path]` included.
+fn name_modules(root: &Path, packages: &[cargo::WorkspacePackage], mutants: &mut [Mutant]) {
+    let mut maps: BTreeMap<&str, BTreeMap<PathBuf, String>> = BTreeMap::new();
+    for mutant in mutants.iter_mut() {
+        let Some(package) = packages.iter().find(|package| package.name == mutant.package) else {
+            continue;
+        };
+        let map = maps.entry(package.name.as_str()).or_insert_with(|| {
+            package
+                .crate_root
+                .as_deref()
+                .map(crate::modules::module_map)
+                .unwrap_or_default()
+        });
+        let Ok(file) = root.join(&mutant.file).canonicalize() else {
+            continue;
+        };
+        if let Some(module) = map.get(&file) {
+            mutant.module = Some(if module.is_empty() {
+                package.name.replace('-', "_")
+            } else {
+                module.clone()
+            });
+        }
+    }
 }
 
 struct Baseline {
@@ -1334,6 +1364,7 @@ mod tests {
             expected_occurrences: 1,
             detail: None,
             scope: Some(scope),
+            module: None,
             oracle: crate::model::OracleSpec {
                 kind: crate::model::OracleKind::Verus,
                 package: None,

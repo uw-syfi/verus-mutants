@@ -198,6 +198,7 @@ mod tests {
             expected_occurrences: 1,
             detail: None,
             scope: None,
+            module: None,
             oracle: OracleSpec {
                 kind: OracleKind::Verus,
                 package: None,

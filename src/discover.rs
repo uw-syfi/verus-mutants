@@ -258,6 +258,7 @@ impl ExecVisitor<'_> {
             expected_occurrences: 1,
             detail,
             scope: None,
+            module: None,
             oracle,
         });
     }
@@ -1249,6 +1250,7 @@ fn check(x: i32) -> bool
         )
         .unwrap();
         let package = WorkspacePackage {
+            crate_root: None,
             name: "fixture".into(),
             root: directory.path().to_path_buf(),
             source_roots: vec![directory.path().join("src")],
@@ -1348,6 +1350,7 @@ fn check(x: i32) -> bool
         fs::create_dir(directory.path().join("src")).unwrap();
         fs::write(directory.path().join("src/lib.rs"), source).unwrap();
         let package = WorkspacePackage {
+            crate_root: None,
             name: "fixture".into(),
             root: directory.path().to_path_buf(),
             source_roots: vec![directory.path().join("src")],
