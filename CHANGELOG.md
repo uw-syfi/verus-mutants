@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.5
+
+- `vacuous-requires` with `--in-diff REF`: only the probes of functions the diff adds or changes (the probe's function
+  span against the diff's new-side line ranges; an untracked file counts whole), not every function of a changed file.
+
 ## 0.7.4
 
 - `vacuous-requires` operator (opt-in, `--operator vacuous-requires`): opens each function that has a `requires`

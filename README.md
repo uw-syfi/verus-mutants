@@ -504,7 +504,9 @@ another function, an rlimit included, never changes its verdict.
 | timed out (the run timed out, or an rlimit located in this function) | unknown: never a pass; the limit is not raised and nothing is retried |
 | refused away from the expected site | another error located in this function, so the probe's question is unanswered; fails the run |
 
-Use `--file` or `--in-diff` to probe only the functions of changed files.
+`--in-diff REF` probes only the functions the diff adds or changes (each probe's
+function span against the diff's new-side lines; an untracked file counts
+whole). `--file` probes every function with a requires in the named files.
 
 ### Accepted-survivor baseline
 
