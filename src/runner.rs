@@ -247,8 +247,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     let dependents = dependents_of(&mutants, root)?;
     let place = WorkerPlace::of(worker_root, &mutants, root)?;
     let scoped = |mutant: &Mutant| {
-        oracle::takes_several_modules(&loaded.config.verification)
-            && crate::modules::mounted_at(&root.join(&mutant.file)).is_some()
+        oracle::shares_a_run(&loaded.config.verification, &root.join(&mutant.file))
     };
     let units = work_units(mutants, scoped);
     let worker_count = jobs.min(units.len());

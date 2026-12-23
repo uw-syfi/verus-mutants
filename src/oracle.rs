@@ -304,12 +304,13 @@ fn scope_to_modules(template: &[String], modules: &[Option<String>]) -> Vec<Stri
     out
 }
 
-/// Whether one vacuity run can take several files: its command names a module
-/// with a flag Verus takes more than once.
-pub fn takes_several_modules(verification: &VerificationConfig) -> bool {
+/// Whether `file`'s probes can share a run with other files: the command names
+/// a module with a flag Verus takes more than once, and the file's is known.
+pub fn shares_a_run(verification: &VerificationConfig, file: &std::path::Path) -> bool {
     vacuity_template(verification)
         .windows(2)
         .any(|pair| pair[0] == "--verify-module" && pair[1] == "{module}")
+        && crate::modules::mounted_at(file).is_some()
 }
 
 /// A probe's run answered: it reported results, whatever they say of the probe.
