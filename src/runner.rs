@@ -246,10 +246,15 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     let mutants = if stopped { Vec::new() } else { mutants };
     let dependents = dependents_of(&mutants, root)?;
     let place = WorkerPlace::of(worker_root, &mutants, root)?;
-    let worker_count = jobs.min(mutants.len());
-    let mut assignments = vec![Vec::new(); worker_count];
-    for (index, unit) in work_units(mutants).into_iter().enumerate() {
-        assignments[index % worker_count].extend(unit);
+    let scoped = |mutant: &Mutant| {
+        oracle::takes_several_modules(&loaded.config.verification)
+            && crate::modules::mounted_at(&root.join(&mutant.file)).is_some()
+    };
+    let units = work_units(mutants, scoped);
+    let worker_count = jobs.min(units.len());
+    let mut assignments: Vec<Vec<Vec<Mutant>>> = vec![Vec::new(); worker_count];
+    for (index, unit) in units.into_iter().enumerate() {
+        assignments[index % worker_count].push(unit);
     }
     results.extend(if worker_count == 0 {
         Vec::new()
@@ -446,30 +451,53 @@ fn report_baseline(verdict: &baseline::Verdict) {
     }
 }
 
-/// The mutants in the units a worker takes whole: every vacuity probe of one
-/// file is one unit (one batched run), and every other mutant its own.
-fn work_units(mutants: Vec<Mutant>) -> Vec<Vec<Mutant>> {
+/// The most files one vacuity run takes. A run says nothing before it ends, so
+/// a run of everything would lose everything to a deadline.
+const FILES_A_RUN: usize = 16;
+
+/// The mutants in the units a worker takes whole. Every vacuity probe of one
+/// file is in one unit, and so are the files of one package that `scoped`
+/// accepts, up to `FILES_A_RUN`: one Verus run verifies all their modules, so
+/// the package is read once. Every other mutant is its own unit.
+fn work_units(mutants: Vec<Mutant>, scoped: impl Fn(&Mutant) -> bool) -> Vec<Vec<Mutant>> {
     let mut units: Vec<Vec<Mutant>> = Vec::new();
-    let mut batch_of: BTreeMap<(String, PathBuf), usize> = BTreeMap::new();
+    let mut unit_of: BTreeMap<(String, PathBuf), usize> = BTreeMap::new();
+    let mut open: BTreeMap<String, (usize, usize)> = BTreeMap::new(); // package: its unit, that unit's files
     for mutant in mutants {
-        if mutant.is_vacuity() {
-            let key = (mutant.package.clone(), mutant.file.clone());
-            if let Some(&index) = batch_of.get(&key) {
-                units[index].push(mutant);
-                continue;
-            }
-            batch_of.insert(key, units.len());
+        if !mutant.is_vacuity() {
+            units.push(vec![mutant]);
+            continue;
         }
-        units.push(vec![mutant]);
+        let key = (mutant.package.clone(), mutant.file.clone());
+        if let Some(&unit) = unit_of.get(&key) {
+            units[unit].push(mutant);
+            continue;
+        }
+        let shares = scoped(&mutant);
+        match open.get_mut(&mutant.package).filter(|_| shares) {
+            Some((unit, files)) if *files < FILES_A_RUN => {
+                *files += 1;
+                unit_of.insert(key, *unit);
+                units[*unit].push(mutant);
+            }
+            _ => {
+                unit_of.insert(key, units.len());
+                if shares {
+                    open.insert(mutant.package.clone(), (units.len(), 1));
+                }
+                units.push(vec![mutant]);
+            }
+        }
     }
     units
 }
 
-/// Applies every probe of `batch` (one file) at once, runs one verification
-/// and restores the file. One result per probe. The probes the solver's limit
-/// stopped after their body's leading reveals get one more run, all at once,
-/// with the assertion before those reveals; its verdict, when it has one,
-/// stands.
+/// Applies every probe of `batch` (one package's files, or one file) at once,
+/// runs one verification and restores the files. One result per probe. A run of
+/// several files that gives no verdict at all is repeated file by file. The
+/// probes the solver's limit stopped after their body's leading reveals get one
+/// more run, all at once, with the assertion before those reveals; its verdict,
+/// when it has one, stands.
 fn execute_vacuity_batch(
     worker: usize,
     root: &Path,
@@ -478,35 +506,70 @@ fn execute_vacuity_batch(
     mut batch: Vec<Mutant>,
     verification: &config::VerificationConfig,
 ) -> Result<Vec<MutantResult>> {
-    let path = source.join(&batch[0].file);
-    let text = fs::read_to_string(&path)
-        .with_context(|| format!("reading {} before the vacuity probes", path.display()))?;
-    batch.sort_by_key(|m| m.start);
-    eprintln!(
-        "worker {worker} vacuity batch: {} probe(s) in {}",
-        batch.len(),
-        batch[0].file.display()
-    );
+    batch.sort_by(|a, b| (&a.file, a.start).cmp(&(&b.file, b.start)));
+    let mut texts: BTreeMap<PathBuf, String> = BTreeMap::new();
+    for probe in &batch {
+        if !texts.contains_key(&probe.file) {
+            let path = source.join(&probe.file);
+            let text = fs::read_to_string(&path)
+                .with_context(|| format!("reading {} before the vacuity probes", path.display()))?;
+            texts.insert(probe.file.clone(), text);
+        }
+    }
+    if texts.len() > 1 {
+        eprintln!(
+            "worker {worker} vacuity run: {} probe(s) in {} files of {}",
+            batch.len(),
+            texts.len(),
+            batch[0].package
+        );
+    }
     let run = |probes: &[Mutant]| -> Result<Vec<oracle::Execution>> {
-        let mut probed = text.clone();
+        let mut probed: BTreeMap<&Path, String> = BTreeMap::new();
         // Later probes first, so an earlier one's range still holds.
         for probe in probes.iter().rev() {
+            let text = probed
+                .entry(&probe.file)
+                .or_insert_with(|| texts[&probe.file].clone());
             anyhow::ensure!(
-                probed.get(probe.start..probe.end) == Some(probe.original.as_str()),
+                text.get(probe.start..probe.end) == Some(probe.original.as_str()),
                 "vacuity probe {} no longer matches {}",
                 probe.id,
                 probe.file.display()
             );
-            probed.replace_range(probe.start..probe.end, &probe.replacement);
+            text.replace_range(probe.start..probe.end, &probe.replacement);
         }
-        fs::write(&path, &probed)?;
-        let executions =
-            oracle::execute_vacuity_batch(source, target, probes, &text, verification, worker);
-        fs::write(&path, &text)
-            .with_context(|| format!("restoring {} after the vacuity probes", path.display()))?;
+        let mut written = Ok(());
+        for (file, text) in &probed {
+            written = written.and(fs::write(source.join(file), text));
+        }
+        let executions = written.map_err(anyhow::Error::from).and_then(|()| {
+            oracle::execute_vacuity_batch(source, target, probes, &texts, verification, worker)
+        });
+        for file in probed.keys() {
+            fs::write(source.join(file), &texts[*file]).with_context(|| {
+                format!("restoring {} after the vacuity probes", file.display())
+            })?;
+        }
         executions
     };
     let mut executions = run(&batch)?;
+    if texts.len() > 1 && !executions.iter().any(oracle::judged) {
+        eprintln!("worker {worker}   no verdict from that run: file by file");
+        let mut results = Vec::new();
+        for file in texts.keys() {
+            let alone = batch.iter().filter(|p| p.file == *file).cloned().collect();
+            results.extend(execute_vacuity_batch(
+                worker,
+                root,
+                source,
+                target,
+                alone,
+                verification,
+            )?);
+        }
+        return Ok(results);
+    }
     let (again, probes): (Vec<usize>, Vec<Mutant>) = batch
         .iter()
         .enumerate()
@@ -514,7 +577,7 @@ fn execute_vacuity_batch(
         .filter_map(|(i, probe)| {
             let (start, end, replacement) = probe.before_reveals.clone()?;
             let mut probe = probe.clone();
-            probe.original = text.get(start..end)?.to_owned();
+            probe.original = texts[&probe.file].get(start..end)?.to_owned();
             (probe.start, probe.end, probe.replacement) = (start, end, replacement);
             Some((i, probe))
         })
@@ -528,8 +591,18 @@ fn execute_vacuity_batch(
             executions[i] = oracle::before_reveals(executions[i].clone(), second);
         }
     }
-    let mut results = Vec::new();
+    let mut results: Vec<MutantResult> = Vec::new();
+    let mut probes_in: BTreeMap<PathBuf, usize> = BTreeMap::new();
+    for probe in &batch {
+        *probes_in.entry(probe.file.clone()).or_default() += 1;
+    }
     for (mutant, execution) in batch.into_iter().zip(executions) {
+        if let Some(count) = probes_in.remove(&mutant.file) {
+            eprintln!(
+                "worker {worker} vacuity batch: {count} probe(s) in {}",
+                mutant.file.display()
+            );
+        }
         let log = PathBuf::from(format!("target/verus-mutants/logs/{}.log", mutant.id));
         fs::write(root.join(&log), &execution.output)?;
         eprintln!(
@@ -827,7 +900,7 @@ impl WorkerPlace {
 fn execute_worker(
     worker: usize,
     root: &Path,
-    mutants: Vec<Mutant>,
+    units: Vec<Vec<Mutant>>,
     verification: &config::VerificationConfig,
     dependents: &Dependents,
     place: &WorkerPlace,
@@ -846,7 +919,15 @@ fn execute_worker(
         }
     };
     let log_root = root.join("target/verus-mutants/logs");
-    let commands = baseline_commands(&mutants, verification, worker, dependents)?;
+    // A vacuity probe needs no clean baseline: its run builds the package itself, and its verdict is the
+    // error at its own assertion, or none in a run that reported results.
+    let judged: Vec<_> = units
+        .iter()
+        .flatten()
+        .filter(|m| !m.is_vacuity())
+        .cloned()
+        .collect();
+    let commands = baseline_commands(&judged, verification, worker, dependents)?;
     for (key, baseline) in dependencies_first(&commands, dependents) {
         if place.root.is_some() && baseline.kind == crate::model::OracleKind::Verus {
             let dir = place.package_dirs.get(&baseline.package).with_context(|| {
@@ -871,22 +952,14 @@ fn execute_worker(
     }
 
     let mut results = Vec::new();
-    let mut mutants = mutants.into_iter().peekable();
-    while let Some(mutant) = mutants.next() {
-        if mutant.is_vacuity() {
-            // One batch: this probe and the next ones of its file (work_units keeps them together).
-            let mut batch = vec![mutant];
-            while let Some(next) = mutants.next_if(|m| {
-                m.is_vacuity() && m.package == batch[0].package && m.file == batch[0].file
-            }) {
-                batch.push(next);
-            }
+    for mut unit in units {
+        if unit[0].is_vacuity() {
             results.extend(execute_vacuity_batch(
                 worker,
                 root,
                 &source,
                 &target,
-                batch,
+                unit,
                 verification,
             )?);
             if fail_fast && results.iter().any(stops_fail_fast) {
@@ -894,6 +967,7 @@ fn execute_worker(
             }
             continue;
         }
+        let mutant = unit.remove(0);
         eprintln!("worker {worker} mutant {}: {}", mutant.id, mutant.operator);
         let mutated_path = source.join(&mutant.file);
         let original_source = fs::read(&mutated_path)
@@ -1351,6 +1425,10 @@ fn digest_excluded(root: &Path, path: &Path) -> bool {
 mod tests {
     use super::discover_all;
 
+    fn one_each(mutants: Vec<crate::model::Mutant>) -> Vec<Vec<crate::model::Mutant>> {
+        mutants.into_iter().map(|m| vec![m]).collect()
+    }
+
     fn probe(id: &str, operator: &str, scope: (usize, usize)) -> crate::model::Mutant {
         crate::model::Mutant {
             id: id.into(),
@@ -1380,6 +1458,76 @@ mod tests {
     }
 
     /// `--in-diff` keeps the vacuity probes of the functions holding a changed line only.
+    /// Two files of one package go into one run, each probe judged in its own
+    /// file; a run that reports nothing is repeated file by file.
+    #[test]
+    fn the_files_of_a_package_share_one_vacuity_run_and_part_when_it_says_nothing() {
+        let probe_in = |id: &str, file: &str| {
+            let mut m = probe(id, crate::model::VACUITY_OPERATOR, (3, 9));
+            m.file = file.into();
+            m
+        };
+        let two = vec![probe_in("a", "src/a.rs"), probe_in("b", "src/b.rs")];
+        let ids = |units: &[Vec<crate::model::Mutant>]| -> Vec<usize> {
+            units.iter().map(Vec::len).collect()
+        };
+        assert_eq!(ids(&super::work_units(two.clone(), |_| true)), [2]);
+        assert_eq!(ids(&super::work_units(two.clone(), |_| false)), [1, 1]);
+        let many: Vec<_> = (0..super::FILES_A_RUN + 1)
+            .map(|i| probe_in("a", &format!("src/m{i}.rs")))
+            .collect();
+        assert_eq!(
+            ids(&super::work_units(many, |_| true)),
+            [super::FILES_A_RUN, 1]
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::create_dir_all(dir.path().join("target/verus-mutants/logs")).unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), "mod a;\nmod b;\n").unwrap();
+        for f in ["src/a.rs", "src/b.rs"] {
+            std::fs::write(dir.path().join(f), "fn{ }\n\n").unwrap();
+        }
+        // `a` is refused at its assertion and `b` is not. With `both`, a run of both modules reports nothing.
+        let outcomes = |both: &str| {
+            let script = format!(
+                "echo \"$*\" >> runs; case \"$*\" in *a*b*) {both} ;; esac; case \"$*\" in *a*) \
+                 printf 'error: assertion failed\\n --> src/a.rs:1:3\\n';; esac; \
+                 echo 'verification results:: 1 verified, 1 errors'"
+            );
+            let words = ["sh", "-c", &script, "x", "--verify-module", "{module}"];
+            let verification = crate::config::VerificationConfig {
+                vacuity_command: words.map(str::to_owned).to_vec(),
+                ..crate::config::VerificationConfig::default()
+            };
+            let mut batch = two.clone();
+            for m in &mut batch {
+                (m.start, m.end, m.scope) = (2, 3, Some((0, 5)));
+            }
+            let _ = std::fs::remove_file(dir.path().join("runs"));
+            let target = dir.path().join("t");
+            let results = super::execute_vacuity_batch(
+                0,
+                dir.path(),
+                dir.path(),
+                &target,
+                batch,
+                &verification,
+            )
+            .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("src/a.rs")).unwrap(),
+                "fn{ }\n\n"
+            );
+            let runs = std::fs::read_to_string(dir.path().join("runs")).unwrap();
+            let outcomes: Vec<_> = results.into_iter().map(|r| r.outcome).collect();
+            (outcomes, runs.lines().count())
+        };
+        use crate::model::Outcome::{KilledByProof, Vacuous};
+        assert_eq!(outcomes(":"), (vec![KilledByProof, Vacuous], 1));
+        assert_eq!(outcomes("exit 1"), (vec![KilledByProof, Vacuous], 3));
+    }
+
     #[test]
     fn a_diff_selects_the_probes_of_the_functions_it_changes() {
         let dir = tempfile::tempdir().unwrap();
@@ -1522,7 +1670,7 @@ mod tests {
             super::execute_worker(
                 0,
                 project.path(),
-                mutants.clone(),
+                one_each(mutants.clone()),
                 &verification,
                 dependents,
                 &Default::default(),
@@ -1584,7 +1732,7 @@ mod tests {
             let results = super::execute_worker(
                 0,
                 project.path(),
-                mutants.clone(),
+                one_each(mutants.clone()),
                 &verification,
                 &Default::default(),
                 &place,
@@ -1634,7 +1782,7 @@ mod tests {
         let results = super::execute_worker(
             0,
             project.path(),
-            mutants.clone(),
+            one_each(mutants.clone()),
             &verification,
             &Default::default(),
             &Default::default(),
@@ -1647,7 +1795,7 @@ mod tests {
         let err = super::execute_worker(
             0,
             project.path(),
-            mutants,
+            one_each(mutants),
             &verification,
             &Default::default(),
             &Default::default(),

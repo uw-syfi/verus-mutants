@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.10
+
+- `vacuous-requires`: the files of one package share one Verus run, up to 16, when `vacuity_command` names the module as
+  `--verify-module {module}`: the flag is repeated per file, so the package is read once. A run of several files that
+  reports no results is repeated file by file. A file's `vacuity batch` line now comes with its verdicts, after the run.
+- `vacuous-requires`: no clean baseline before the probes. It verified the whole package once per worker and no verdict
+  used it: a probe is judged by the error at its own assertion. A probe is `vacuous` only in a run that reported
+  results; an exit 0 that reported none (a build taken from the cache) is an `infrastructure-failure`.
+
 ## 0.7.9
 
 - `vacuous-requires`: the probe of an `axiom fn ..;` builds. The assertion went in place of its `;`, so the file had an
