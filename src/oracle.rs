@@ -288,18 +288,50 @@ fn scope_to_module(template: &[String], module: Option<&str>) -> Vec<String> {
     out
 }
 
+/// `template` for the files mounted at `modules`: the flag and `{module}`
+/// once per file. One file goes by [`scope_to_module`], known or not.
+fn scope_to_modules(template: &[String], modules: &[Option<String>]) -> Vec<String> {
+    let at = template.iter().position(|part| part == "{module}");
+    let (Some(at @ 1..), [_, _, ..]) = (at, modules) else {
+        return scope_to_module(template, modules.first().and_then(Option::as_deref));
+    };
+    let pair = &template[at - 1..=at];
+    let mut out = template[..at - 1].to_vec();
+    for module in modules {
+        out.extend(scope_to_module(pair, module.as_deref()));
+    }
+    out.extend_from_slice(&template[at + 1..]);
+    out
+}
+
+/// Whether one vacuity run can take several files: its command names a module
+/// with a flag Verus takes more than once.
+pub fn takes_several_modules(verification: &VerificationConfig) -> bool {
+    vacuity_template(verification)
+        .windows(2)
+        .any(|pair| pair[0] == "--verify-module" && pair[1] == "{module}")
+}
+
+/// A probe's run answered: it reported results, whatever they say of the probe.
+pub fn judged(execution: &Execution) -> bool {
+    execution
+        .output
+        .lines()
+        .any(|line| line.starts_with("verification results:: "))
+}
+
 /// Runs one batch of vacuity probes (`vacuous-requires`): every probe of one
-/// file, already applied, in ONE run of `vacuity_template` scoped to that
-/// file's package and module. Verus checks each function on its own, so each
+/// file or of one package's files (`texts`), already applied, in ONE run of
+/// `vacuity_template` scoped to that package and those files' modules. Verus checks each function on its own, so each
 /// probe is judged by the errors located in its own function (its `scope`,
-/// from `text`, the file before the probes were applied): see
+/// from its file's text before the probes were applied): see
 /// `classify_vacuity`. One `Execution` per probe, in `probes` order; each
 /// carries the batch's elapsed time divided evenly and the whole output.
 pub fn execute_vacuity_batch(
     source: &std::path::Path,
     target: &std::path::Path,
     probes: &[Mutant],
-    text: &str,
+    texts: &std::collections::BTreeMap<std::path::PathBuf, String>,
     verification: &VerificationConfig,
     worker: usize,
 ) -> Result<Vec<Execution>> {
@@ -308,27 +340,33 @@ pub fn execute_vacuity_batch(
     };
     let mut scoped = first.clone();
     scoped.oracle.package = Some(first.package.clone());
-    let template = scope_to_module(
-        vacuity_template(verification),
-        crate::modules::mounted_at(&source.join(&first.file)).as_deref(),
-    );
+    let mut files: Vec<_> = probes.iter().map(|p| &p.file).collect();
+    files.dedup();
+    let modules: Vec<_> = files
+        .iter()
+        .map(|file| crate::modules::mounted_at(&source.join(file)))
+        .collect();
+    let template = scope_to_modules(vacuity_template(verification), &modules);
     let command = expand(&template, &scoped, worker);
-    let raw = run_process(source, target, &command, verification.timeout_seconds)?;
-    let line_of = |offset: usize| {
-        text.get(..offset)
-            .map_or(0, |before| before.matches('\n').count() + 1)
-    };
+    // The first run in a worker's target builds the dependencies, as a baseline does.
+    let raw = run_process(source, target, &command, verification.baseline_timeout())?;
     let share = raw.elapsed_seconds / probes.len() as f64;
     Ok(probes
         .iter()
         .map(|probe| {
+            let line_of = |offset: usize| {
+                texts
+                    .get(&probe.file)
+                    .and_then(|text| text.get(..offset))
+                    .map_or(0, |before| before.matches('\n').count() + 1)
+            };
             // The probe's assertion follows the replaced text (the opening brace or the last header).
             let at = line_of(probe.end);
             let lines = probe
                 .scope
                 .map_or((at, at), |(start, end)| (line_of(start), line_of(end)));
             let (outcome, diagnostic) =
-                classify_vacuity(probe, at, lines, raw.returncode, raw.timed_out, &raw.output);
+                classify_vacuity(probe, at, lines, raw.timed_out, &raw.output);
             Execution {
                 outcome,
                 kill: None,
@@ -391,7 +429,6 @@ fn classify_vacuity(
     mutant: &Mutant,
     at: usize,
     lines: (usize, usize),
-    returncode: Option<i32>,
     timed_out: bool,
     output: &str,
 ) -> (Outcome, Option<String>) {
@@ -434,7 +471,7 @@ fn classify_vacuity(
     let reported = output
         .lines()
         .any(|line| line.starts_with("verification results:: "));
-    if reported || returncode == Some(0) {
+    if reported {
         return (
             Outcome::Vacuous,
             Some(format!(
@@ -1239,6 +1276,28 @@ mod tests {
         assert_eq!(at(None), template);
         let unscoped = vec!["build".to_owned()];
         assert_eq!(super::scope_to_module(&unscoped, Some("")), unscoped);
+        // several files: the flag once per module, the root by its own flag
+        let mut template = template;
+        template.push("--time".into());
+        let several = [
+            Some("a".to_owned()),
+            Some(String::new()),
+            Some("b::c".to_owned()),
+        ];
+        assert_eq!(
+            super::scope_to_modules(&template, &several),
+            [
+                "focus",
+                "--",
+                "--verify-module",
+                "a",
+                "--verify-root",
+                "--verify-module",
+                "b::c",
+                "--time"
+            ]
+        );
+        assert_eq!(super::scope_to_modules(&unscoped, &several), unscoped);
     }
 
     fn vacuity_mutant() -> Mutant {
@@ -1257,8 +1316,8 @@ mod tests {
         (m, at_line, (at_line - 2, at_line + 1))
     }
 
-    fn verdict(p: &(Mutant, usize, (usize, usize)), returncode: Option<i32>, out: &str) -> Outcome {
-        super::classify_vacuity(&p.0, p.1, p.2, returncode, false, out).0
+    fn verdict(p: &(Mutant, usize, (usize, usize)), out: &str) -> Outcome {
+        super::classify_vacuity(&p.0, p.1, p.2, false, out).0
     }
 
     #[test]
@@ -1272,12 +1331,12 @@ mod tests {
         let out = "error: assertion failed\n --> app/src/lib.rs:5:15\n\
                    error: assertion failed\n --> src/lib.rs:15:15\n\
                    verification results:: 9 verified, 2 errors\n";
-        assert_eq!(verdict(&a, Some(1), out), Outcome::KilledByProof);
-        assert_eq!(verdict(&b, Some(1), out), Outcome::Vacuous);
-        assert_eq!(verdict(&c, Some(1), out), Outcome::KilledByProof);
+        assert_eq!(verdict(&a, out), Outcome::KilledByProof);
+        assert_eq!(verdict(&b, out), Outcome::Vacuous);
+        assert_eq!(verdict(&c, out), Outcome::KilledByProof);
         // the same verdicts as single runs
         let single_b = "verification results:: 5 verified, 0 errors\n";
-        assert_eq!(verdict(&b, Some(0), single_b), Outcome::Vacuous);
+        assert_eq!(verdict(&b, single_b), Outcome::Vacuous);
     }
 
     #[test]
@@ -1290,20 +1349,12 @@ mod tests {
         let out = "error: assertion failed\n --> app/src/lib.rs:5:15\n\
                    error: Resource limit (rlimit) exceeded\n --> app/src/lib.rs:8:1\n\
                    verification results:: 9 verified, 2 errors\n";
-        assert_eq!(verdict(&a, Some(1), out), Outcome::KilledByProof);
-        assert_eq!(
-            verdict(&b, Some(1), out),
-            Outcome::Timeout,
-            "unknown, never a pass"
-        );
-        assert_eq!(
-            verdict(&c, Some(1), out),
-            Outcome::Vacuous,
-            "c's verdict is its own"
-        );
+        assert_eq!(verdict(&a, out), Outcome::KilledByProof);
+        assert_eq!(verdict(&b, out), Outcome::Timeout, "unknown, never a pass");
+        assert_eq!(verdict(&c, out), Outcome::Vacuous, "c's verdict is its own");
         // the whole run timing out leaves every probe unknown
         assert_eq!(
-            super::classify_vacuity(&a.0, a.1, a.2, None, true, "").0,
+            super::classify_vacuity(&a.0, a.1, a.2, true, "").0,
             Outcome::Timeout
         );
     }
@@ -1354,20 +1405,17 @@ mod tests {
         let a = probe("lemma_a", 5);
         let elsewhere = "error: postcondition not satisfied\n --> app/src/lib.rs:4:5\n\
                          verification results:: 3 verified, 1 errors\n";
-        assert_eq!(verdict(&a, Some(1), elsewhere), Outcome::KilledElsewhere);
+        assert_eq!(verdict(&a, elsewhere), Outcome::KilledElsewhere);
         let other_file = "error: assertion failed\n --> app/src/other.rs:5:15\n\
                           verification results:: 3 verified, 1 errors\n";
         assert_eq!(
-            verdict(&a, Some(1), other_file),
+            verdict(&a, other_file),
             Outcome::Vacuous,
             "an error in another file is not a's"
         );
         let compile =
             "error[E0425]: cannot find value `x` in this scope\n --> app/src/lib.rs:7:3\n";
-        assert_eq!(
-            verdict(&a, Some(101), compile),
-            Outcome::InfrastructureFailure
-        );
+        assert_eq!(verdict(&a, compile), Outcome::InfrastructureFailure);
     }
 
     fn redundancy_fixture() -> (Mutant, crate::config::VerificationConfig) {

@@ -489,8 +489,9 @@ statement (inside `proof { }` for an exec function), so Verus checks exactly
 It runs only when named (`--operator vacuous-requires` or `[operators]
 vacuous_requires = true`); `--redundancy` does not imply it.
 
-The probes of one file run as one batch: all are inserted at once and one
-verification runs (`verification.vacuity_command`, else `redundancy_command`,
+The probes of one file run as one batch, and the files of one package together
+(up to 16) when the command names the module as `--verify-module {module}`: all
+are inserted at once and one verification runs, without a clean baseline first (`verification.vacuity_command`, else `redundancy_command`,
 `baseline_command`, `command`; it may scope to the file's module with
 `{module}`, the module the crate mounts the file at, since callers do not bear on
 the question; in the crate root `--verify-module {module}` becomes
