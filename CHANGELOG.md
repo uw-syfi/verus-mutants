@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.9
+
+- `vacuous-requires` no longer probes an `axiom fn`: it has no body (its requires is assumed, never checked), and
+  opening its `;` body with `assert(false);` gave a file that does not parse (an infrastructure failure).
+
 ## 0.7.8
 
 - `run -p PACKAGE` that finds no mutant in the selected packages is an empty selection (`no mutants in the selected

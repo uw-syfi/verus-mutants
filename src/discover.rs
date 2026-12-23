@@ -268,8 +268,9 @@ impl ExecVisitor<'_> {
     /// function's own parameters, generics and requires. A probe that verifies
     /// means the requires prove false; one refused at its own assertion means
     /// they are satisfiable as far as the solver can tell. Spec functions have
-    /// no proof obligations and `external_body` functions are not verified, so
-    /// neither is probed.
+    /// no proof obligations, and `external_body` functions and `axiom fn`s
+    /// (no body: their requires is assumed, never checked) are not verified, so
+    /// none of them is probed.
     fn discover_vacuity(
         &mut self,
         attrs: &[verus_syn::Attribute],
@@ -277,7 +278,10 @@ impl ExecVisitor<'_> {
         block: &Block,
         item: Span,
     ) {
-        if !self.operators.vacuous_requires || Self::in_spec(&sig.mode) || has_external_body(attrs)
+        if !self.operators.vacuous_requires
+            || Self::in_spec(&sig.mode)
+            || matches!(sig.mode, FnMode::ProofAxiom(_))
+            || has_external_body(attrs)
         {
             return;
         }
@@ -1601,7 +1605,8 @@ fn f(o: Option<u32>, r: Result<u32, u32>) -> u32 {
                       pub fn f(x: u32) -> (r: u32)\n    requires x < 5,\n    ensures r == x,\n{\n    x\n}\n\
                       pub proof fn lemma_free(x: nat)\n    ensures x + 0 == x,\n{\n}\n\
                       pub open spec fn s(x: nat) -> bool\n    recommends x > 0,\n{\n    true\n}\n\
-                      #[verifier::external_body]\npub fn g(x: u32)\n    requires x < 5,\n{\n}\n}\n";
+                      #[verifier::external_body]\npub fn g(x: u32)\n    requires x < 5,\n{\n}\n\
+                      pub axiom fn axiom_root(x: int)\n    requires x >= 0,\n    ensures exists|r: int| r * r <= x,\n;\n}\n";
         let operators = OperatorsConfig {
             vacuous_requires: true,
             ..OperatorsConfig::default()
