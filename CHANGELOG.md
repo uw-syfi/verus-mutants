@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.12
+
+- `vacuous-requires`: the probes over the solver's limit get one more run together, not one per way of asking: before the
+  leading reveals where a body has them, with `vacuity_retry_command` when it is set. The retry at the first place almost
+  never decided a probe with reveals (0 of 16 tries) and cost a run at the limit.
+
 ## 0.7.11
 
 - `vacuous-requires`: `[verification] vacuity_retry_command`, a second command for the probes over the solver's limit
