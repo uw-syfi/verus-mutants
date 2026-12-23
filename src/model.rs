@@ -63,6 +63,10 @@ pub struct Mutant {
     /// whose function holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<(usize, usize)>,
+    /// A vacuity probe whose assertion follows its body's leading `reveal(..)`s:
+    /// the edit (start, end, replacement) that puts it before them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_reveals: Option<(usize, usize, String)>,
     pub oracle: OracleSpec,
 }
 

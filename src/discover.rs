@@ -258,6 +258,7 @@ impl ExecVisitor<'_> {
             expected_occurrences: 1,
             detail,
             scope: None,
+            before_reveals: None,
             oracle,
         });
     }
@@ -269,7 +270,8 @@ impl ExecVisitor<'_> {
     /// means the requires prove false; one refused at its own assertion means
     /// they are satisfiable as far as the solver can tell. Spec functions have
     /// no proof obligations and `external_body` functions are not verified, so
-    /// neither is probed.
+    /// neither is probed. An `axiom fn ..;` has no body to open: its probe is the
+    /// same signature as a `proof fn` whose body is the assertion.
     fn discover_vacuity(
         &mut self,
         attrs: &[verus_syn::Attribute],
@@ -293,23 +295,29 @@ impl ExecVisitor<'_> {
             "assert(false);"
         };
         // Verus requires `hide(..)` (and a function-level `broadcast use`) to open the body, so the
-        // probe goes right after the leading run of such statements, else right after the brace.
-        let (start, end, replacement) =
-            match block.stmts.iter().take_while(|s| is_body_header(s)).last() {
-                None => {
-                    let Some((start, end)) = byte_range(self.source, block.brace_token.span.open())
-                    else {
-                        return;
-                    };
-                    (start, end, format!("{{ {probe}"))
-                }
-                Some(header) => {
-                    let Some((start, end)) = byte_range(self.source, header.span()) else {
-                        return;
-                    };
-                    (start, end, format!("{} {probe}", &self.source[start..end]))
-                }
+        // probe goes right after the leading run of such statements, else right after the brace. After
+        // leading `reveal(..)`s it also sees what they unfold, and so finds more; when that is more than
+        // the solver's limit takes, the probe is asked again before them (`before_reveals`).
+        let axiom = match &sig.mode {
+            FnMode::ProofAxiom(mode) => self.axiom_probe(mode.axiom_token.span, block),
+            _ => None,
+        };
+        let place = |headers: usize| -> Option<(usize, usize, String)> {
+            let Some(last) = headers.checked_sub(1) else {
+                let (start, end) = byte_range(self.source, block.brace_token.span.open())?;
+                return Some((start, end, format!("{{ {probe}")));
             };
+            let (start, end) = byte_range(self.source, block.stmts[last].span())?;
+            Some((start, end, format!("{} {probe}", &self.source[start..end])))
+        };
+        let headers = block.stmts.iter().take_while(|s| is_body_header(s)).count();
+        let unrevealed = block.stmts[..headers]
+            .iter()
+            .take_while(|s| !is_reveal(s))
+            .count();
+        let Some((start, end, replacement)) = axiom.or_else(|| place(headers)) else {
+            return;
+        };
         let clauses = requires.exprs.exprs.len();
         let before = self.mutants.len();
         self.add_range(
@@ -327,8 +335,22 @@ impl ExecVisitor<'_> {
                 (self.mutants.last_mut(), byte_range(self.source, item))
             {
                 probe.scope = Some(scope);
+                if unrevealed < headers {
+                    probe.before_reveals = place(unrevealed);
+                }
             }
         }
+    }
+
+    /// The vacuity probe of an `axiom fn ..;`: the text from `axiom` to the `;`,
+    /// as a `proof fn` with the assertion for its body, on the `;`'s own line.
+    fn axiom_probe(&self, axiom: Span, block: &Block) -> Option<(usize, usize, String)> {
+        let (start, name) = byte_range(self.source, axiom)?;
+        let (body, end) = byte_range(self.source, block.brace_token.span.open())?;
+        (self.source.get(body..end)? == ";").then(|| {
+            let signature = &self.source[name..body];
+            (start, end, format!("proof{signature}{{ assert(false); }}"))
+        })
     }
 
     /// `drop-requires` and `drop-ensures`: delete one clause of the function's
@@ -972,6 +994,10 @@ fn is_body_header(statement: &Stmt) -> bool {
         statement,
         Stmt::Expr(Expr::RevealHide(_), _) | Stmt::Item(verus_syn::Item::BroadcastUse(_))
     )
+}
+
+fn is_reveal(statement: &Stmt) -> bool {
+    matches!(statement, Stmt::Expr(Expr::RevealHide(r), _) if r.hide_token.is_none())
 }
 
 fn has_external_body(attributes: &[verus_syn::Attribute]) -> bool {
@@ -1633,6 +1659,21 @@ fn f(o: Option<u32>, r: Result<u32, u32>) -> u32 {
             assert!(m.is_vacuity() && !m.is_redundancy());
             verus_syn::parse_file(&apply_to(source, m)).expect("probe parses");
         }
+        // an axiom has no body: its probe is a proof fn, on the lines it had
+        let axiom = "verus! {\npub axiom fn ax(x: real)\n    requires\n        x >= 0real,\n    ensures\n        x + 1real >= 1real,\n;\n\npub proof fn next() {\n}\n}\n";
+        let probe = discover_source(axiom, &operators)
+            .into_iter()
+            .find(|m| m.operator == crate::model::VACUITY_OPERATOR)
+            .expect("probe");
+        let applied = apply_to(axiom, &probe);
+        assert!(
+            applied.starts_with("verus! {\npub proof fn ax(x: real)\n")
+                && applied.contains(
+                    "        x + 1real >= 1real,\n{ assert(false); }\n\npub proof fn next"
+                ),
+            "{applied}"
+        );
+        verus_syn::parse_file(&applied).expect("probe parses");
         // a body that opens with `hide(..)` keeps it first
         let hidden = "verus! {\npub proof fn lemma_h(x: nat)\n    requires x > 1,\n{\n    hide(f);\n    broadcast use g;\n    assert(x > 0);\n}\n}\n";
         let probe = discover_source(hidden, &operators)
@@ -1645,6 +1686,17 @@ fn f(o: Option<u32>, r: Result<u32, u32>) -> u32 {
             "{applied}"
         );
         verus_syn::parse_file(&applied).expect("probe parses");
+        assert_eq!(probe.before_reveals, None);
+        // after a leading reveal, with the place before it kept for a second try
+        let revealed = "verus! {\npub proof fn lemma_r(x: nat)\n    requires p(x),\n{\n    hide(f);\n    reveal(p);\n    assert(x > 0);\n}\n}\n";
+        let mut probe = discover_source(revealed, &operators)
+            .into_iter()
+            .find(|m| m.operator == crate::model::VACUITY_OPERATOR)
+            .expect("probe");
+        assert!(apply_to(revealed, &probe).contains("hide(f);\n    reveal(p); assert(false);\n"));
+        (probe.start, probe.end, probe.replacement) =
+            probe.before_reveals.take().expect("a reveal");
+        assert!(apply_to(revealed, &probe).contains("hide(f); assert(false);\n    reveal(p);\n"));
         // off by default, and not part of the redundancy campaign
         assert!(discover_source(source, &redundancy_operators())
             .iter()

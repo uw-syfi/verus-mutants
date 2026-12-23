@@ -45,6 +45,22 @@ pub fn exec_sound(x: u32) -> (r: u32)
     x + 1
 }
 
+// Axioms: a contradictory requires is a finding, a satisfiable one is not.
+pub axiom fn axiom_contradictory(x: nat)
+    requires
+        x < 3,
+        x > 5,
+    ensures
+        x == 7,
+;
+
+pub axiom fn axiom_sound(x: nat)
+    requires
+        x > 3,
+    ensures
+        x == 7,
+;
+
 pub proof fn lemma_free(x: nat)
     ensures
         x + 0 == x,

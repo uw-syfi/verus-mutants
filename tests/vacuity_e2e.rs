@@ -20,6 +20,8 @@ fn vacuous_requires_findings_and_non_findings() {
     assert_eq!(
         probes,
         [
+            ("axiom_contradictory", "vacuous"),
+            ("axiom_sound", "killed-by-proof"),
             ("exec_sound", "killed-by-proof"),
             ("lemma_contradictory", "vacuous"),
             ("lemma_refusal_only", "vacuous"),
@@ -67,6 +69,8 @@ fn a_scoped_batch_judges_the_crate_root_and_a_file_mounted_elsewhere() {
     assert_eq!(
         probes,
         [
+            ("axiom_contradictory", "vacuous"),
+            ("axiom_sound", "killed-by-proof"),
             ("exec_sound", "killed-by-proof"),
             ("lemma_contradictory", "vacuous"),
             ("lemma_moved", "vacuous"),

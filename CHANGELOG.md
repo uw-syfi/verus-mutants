@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.9
+
+- `vacuous-requires`: the probe of an `axiom fn ..;` builds. The assertion went in place of its `;`, so the file had an
+  unclosed brace and every such probe ended as `infrastructure-failure`. The probe is now the same signature as a
+  `proof fn` with the assertion for its body.
+- `vacuous-requires`: a probe that ran into the solver's limit after its body's leading `reveal(..)`s is asked once
+  more, before them, under the same limit; its diagnostic says so. The assertion goes after leading reveals because it
+  finds more there, but in four Coral lemmas what they unfold took more than the limit with each of four solver seeds,
+  so those lemmas had no verdict at all. A probe with no verdict there either stays a `timeout`.
+
 ## 0.7.8
 
 - `run -p PACKAGE` that finds no mutant in the selected packages is an empty selection (`no mutants in the selected
