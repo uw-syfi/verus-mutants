@@ -74,7 +74,7 @@ fn a_known_operator_with_no_mutant_in_the_selected_file_is_an_empty_selection() 
     );
     assert!(ok, "{out}");
     assert!(
-        out.contains("no mutants in the selected files or diff"),
+        out.contains("no mutants in the selected packages, files or diff"),
         "{out}"
     );
 }
