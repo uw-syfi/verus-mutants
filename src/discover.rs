@@ -241,6 +241,7 @@ impl ExecVisitor<'_> {
                 refused_by: None,
                 invalid_pattern: None,
                 required_test_count: None,
+                site_module: None,
             },
             |override_spec| override_spec.to_spec(&self.package.name),
         );
@@ -1050,15 +1051,16 @@ fn byte_offset(source: &str, location: LineColumn) -> Option<usize> {
 }
 
 /// A function of a source file: its name, `Type::name` for a method of an
-/// `impl Type` (or of a trait), the lines its item spans (1-based), and
-/// whether a `#[cfg]` attribute on it or on an enclosing `impl`, `trait` or
-/// `mod` decides if it is compiled.
+/// `impl Type` (or of a trait), the lines its item spans (1-based) and its
+/// byte range, and whether a `#[cfg]` attribute on it or on an enclosing
+/// `impl`, `trait` or `mod` decides if it is compiled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FnSpan {
     pub name: String,
     pub qualified: Option<String>,
     pub start: usize,
     pub end: usize,
+    pub bytes: (usize, usize),
     pub cfg: bool,
 }
 
@@ -1069,12 +1071,22 @@ fn has_cfg(attributes: &[verus_syn::Attribute]) -> bool {
         .any(|attribute| attribute.path().is_ident("cfg"))
 }
 
+/// Why `source` does not parse, as `line L, column C: message`; `None` when
+/// it parses.
+pub fn parse_error(source: &str) -> Option<String> {
+    verus_syn::parse_file(source).err().map(|error| {
+        let at = error.span().start();
+        format!("line {}, column {}: {error}", at.line, at.column + 1)
+    })
+}
+
 /// Every function of `source`, free functions, impl and trait methods,
 /// nested functions and those inside `verus!` blocks (item or statement), in
 /// source order; `None` when the file does not parse.
 pub fn functions(source: &str) -> Option<Vec<FnSpan>> {
     let syntax = verus_syn::parse_file(source).ok()?;
     let mut collector = FnCollector {
+        source,
         owner: None,
         in_cfg: false,
         found: Vec::new(),
@@ -1083,7 +1095,8 @@ pub fn functions(source: &str) -> Option<Vec<FnSpan>> {
     Some(collector.found)
 }
 
-struct FnCollector {
+struct FnCollector<'s> {
+    source: &'s str,
     /// The type of the `impl` or the name of the trait being visited.
     owner: Option<String>,
     /// Inside an `impl`, `trait` or `mod` with a `#[cfg]` attribute.
@@ -1091,7 +1104,7 @@ struct FnCollector {
     found: Vec<FnSpan>,
 }
 
-impl FnCollector {
+impl FnCollector<'_> {
     fn push(&mut self, span: Span, name: String, method: bool, cfg: bool) {
         let qualified = method
             .then(|| self.owner.as_ref().map(|owner| format!("{owner}::{name}")))
@@ -1101,6 +1114,7 @@ impl FnCollector {
             qualified,
             start: span.start().line,
             end: span.end().line,
+            bytes: byte_range(self.source, span).unwrap_or((0, 0)),
             cfg: cfg || self.in_cfg,
         });
     }
@@ -1130,7 +1144,7 @@ fn is_verus_macro(path: &verus_syn::Path) -> bool {
         .is_some_and(|segment| segment.ident == "verus")
 }
 
-impl<'ast> Visit<'ast> for FnCollector {
+impl<'ast> Visit<'ast> for FnCollector<'_> {
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         let owner = self.owner.take();
         self.push(

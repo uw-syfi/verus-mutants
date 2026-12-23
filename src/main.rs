@@ -3,6 +3,7 @@ mod baseline;
 mod cargo;
 mod config;
 mod discover;
+mod find;
 mod materialize;
 mod model;
 mod modules;

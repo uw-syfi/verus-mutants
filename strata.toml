@@ -62,9 +62,17 @@ depends_on = ["config", "model"]
 path = "cargo"
 depends_on = []
 
+# A manual mutant is resolved against the source when its config is read:
+# its text through `find`, its expected site through `site` and `modules`.
 [[crate.module]]
 path = "config"
-depends_on = ["cargo", "model"]
+depends_on = ["cargo", "find", "model", "modules", "site"]
+
+# Where a manual mutant's text occurs: Rust tokens, confined to a function
+# that `site` names among discovery's parse.
+[[crate.module]]
+path = "find"
+depends_on = ["discover", "site"]
 
 # Planted negative controls come from Cargo metadata; their expected refusal
 # sites are checked against the source through `site`.
@@ -74,7 +82,7 @@ depends_on = ["cargo", "config", "model", "site"]
 
 [[crate.module]]
 path = "materialize"
-depends_on = ["model"]
+depends_on = ["find", "model"]
 
 [[crate.module]]
 path = "baseline"

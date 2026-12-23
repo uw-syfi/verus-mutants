@@ -37,6 +37,10 @@ pub struct OracleSpec {
     pub invalid_pattern: Option<String>,
     #[serde(default)]
     pub required_test_count: Option<usize>,
+    /// For a manual Verus mutant with an expected site: the module that
+    /// holds the site, for `{site_module}` (`None` for the crate root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_module: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
