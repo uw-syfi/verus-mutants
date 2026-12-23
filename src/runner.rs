@@ -494,10 +494,7 @@ fn work_units(mutants: Vec<Mutant>, scoped: impl Fn(&Mutant) -> bool) -> Vec<Vec
 /// Applies every probe of `batch` (one package's files, or one file) at once,
 /// runs one verification and restores the files. One result per probe. A run of
 /// several files that gives no verdict at all is repeated file by file. The
-/// probes the solver's limit stopped get one more run, all at once, with
-/// `vacuity_retry_command` when there is one; those it still stopped after their
-/// body's leading reveals, another with the assertion before those reveals. The
-/// first verdict stands.
+/// probes the solver's limit stopped get one more run ([`ask_again`]).
 fn execute_vacuity_batch(
     worker: usize,
     root: &Path,
@@ -579,32 +576,13 @@ fn execute_vacuity_batch(
         }
         return Ok(results);
     }
-    let retry = &verification.vacuity_retry_command;
-    if !retry.is_empty() {
-        let same = |probe: &Mutant| Some(probe.clone());
-        ask_again(
-            worker,
-            &batch,
-            &mut executions,
-            "the retry command",
-            same,
-            |probes| run(probes, retry),
-        )?;
-    }
-    let before_reveals = |probe: &Mutant| {
-        let (start, end, replacement) = probe.before_reveals.clone()?;
-        let mut probe = probe.clone();
-        probe.original = texts[&probe.file].get(start..end)?.to_owned();
-        (probe.start, probe.end, probe.replacement) = (start, end, replacement);
-        Some(probe)
-    };
     ask_again(
         worker,
         &batch,
+        &texts,
         &mut executions,
-        "before the reveals",
-        before_reveals,
-        |probes| run(probes, template),
+        verification,
+        |probes, command| run(probes, command),
     )?;
     let mut results: Vec<MutantResult> = Vec::new();
     let mut probes_in: BTreeMap<PathBuf, usize> = BTreeMap::new();
@@ -641,30 +619,52 @@ fn execute_vacuity_batch(
     Ok(results)
 }
 
-/// Asks the probes of `batch` that are over the solver's limit again, each as
-/// `form` gives it (None: not asked), in one `run`.
+/// Asks the probes of `batch` that are over the solver's limit once more, all in
+/// one `run`: before the body's leading reveals where there are any, and with
+/// `vacuity_retry_command` when it is set. A probe neither changes is not asked.
 fn ask_again(
     worker: usize,
     batch: &[Mutant],
+    texts: &BTreeMap<PathBuf, String>,
     executions: &mut [oracle::Execution],
-    how: &str,
-    form: impl Fn(&Mutant) -> Option<Mutant>,
-    run: impl Fn(&[Mutant]) -> Result<Vec<oracle::Execution>>,
+    verification: &config::VerificationConfig,
+    run: impl Fn(&[Mutant], &[String]) -> Result<Vec<oracle::Execution>>,
 ) -> Result<()> {
-    let (again, probes): (Vec<usize>, Vec<Mutant>) = batch
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| oracle::ran_into_rlimit(&executions[*i]))
-        .filter_map(|(i, probe)| Some((i, form(probe)?)))
-        .unzip();
+    let retry = &verification.vacuity_retry_command;
+    let command = if retry.is_empty() {
+        oracle::vacuity_template(verification)
+    } else {
+        retry
+    };
+    let mut again = Vec::new();
+    let mut probes = Vec::new();
+    for (i, probe) in batch.iter().enumerate() {
+        if !oracle::ran_into_rlimit(&executions[i]) {
+            continue;
+        }
+        let mut probe = probe.clone();
+        let mut how = "the retry command";
+        if let Some((start, end, replacement)) = probe.before_reveals.take() {
+            let Some(original) = texts[&probe.file].get(start..end) else {
+                continue;
+            };
+            probe.original = original.to_owned();
+            (probe.start, probe.end, probe.replacement) = (start, end, replacement);
+            how = "before the reveals";
+        } else if retry.is_empty() {
+            continue;
+        }
+        again.push((i, how));
+        probes.push(probe);
+    }
     if probes.is_empty() {
         return Ok(());
     }
     eprintln!(
-        "worker {worker}   {} probe(s) over the solver's limit: again, {how}",
+        "worker {worker}   {} probe(s) over the solver's limit: asked once more",
         probes.len()
     );
-    for (i, second) in again.into_iter().zip(run(&probes)?) {
+    for ((i, how), second) in again.into_iter().zip(run(&probes, command)?) {
         executions[i] = oracle::asked_again(executions[i].clone(), second, how);
     }
     Ok(())
@@ -1608,6 +1608,28 @@ mod tests {
             .contains("the retry command"));
         let asked = std::fs::read_to_string(dir.path().join("retry")).unwrap();
         assert_eq!(asked, "--verify-module a\n");
+
+        // With leading reveals it is asked before them, in that same one run.
+        std::fs::write(dir.path().join("src/a.rs"), "fn{ r; }\n\n").unwrap();
+        let mut revealed = two[0].clone();
+        (revealed.start, revealed.end, revealed.scope) = (4, 6, Some((0, 8)));
+        (revealed.original, revealed.replacement) = ("r;".into(), "r; assert(false);".into());
+        revealed.before_reveals = Some((2, 3, "{ assert(false);".into()));
+        let results = super::execute_vacuity_batch(
+            0,
+            dir.path(),
+            dir.path(),
+            &dir.path().join("t"),
+            vec![revealed],
+            &verification,
+        )
+        .unwrap();
+        assert_eq!(results[0].outcome, KilledByProof);
+        assert!(results[0]
+            .diagnostic
+            .as_ref()
+            .unwrap()
+            .contains("before the reveals"));
     }
 
     #[test]
