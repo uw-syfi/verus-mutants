@@ -7,7 +7,7 @@ use tempfile::TempDir;
 
 use crate::adapters;
 use crate::config::VerificationConfig;
-use crate::model::{KillLocation, Mutant, OracleKind, Outcome, RefusedBy};
+use crate::model::{Campaign, KillLocation, Mutant, OracleKind, Outcome, RefusedBy};
 
 #[derive(Clone)]
 pub struct Execution {
@@ -26,8 +26,9 @@ pub struct Execution {
 /// `{module}` is the Verus module path of the mutated file, derived from its
 /// path below `src/` (`src/a/b.rs` and `src/a/b/mod.rs` give `a::b`). For
 /// `lib.rs` and `main.rs` it is the package's crate name. `{function}` is the
-/// mutated function, empty for manual mutants. `{feature}` is a planted
-/// mutant's Cargo feature, empty for the others.
+/// mutated function, empty for a manual mutant without `fn`. `{feature}` is a
+/// planted mutant's Cargo feature, empty for the others. `{site_module}` is
+/// the module of the expected site (see [`site_module`]).
 pub fn expand(template: &[String], mutant: &Mutant, worker: usize) -> Vec<String> {
     let package = mutant.oracle.package.as_deref().unwrap_or(&mutant.package);
     let module = module_path(mutant);
@@ -57,7 +58,13 @@ pub fn expand(template: &[String], mutant: &Mutant, worker: usize) -> Vec<String
 /// A file mapped elsewhere by `#[path]` gives a module that does not hold
 /// the site; the scoped run then misses the refusal and the whole package
 /// runs, so a wrong module costs time, never a verdict.
+///
+/// A manual mutant's site module was read from its crate's `mod`
+/// declarations when it was loaded (`OracleSpec::site_module`).
 pub fn site_module(mutant: &Mutant) -> Option<String> {
+    if !mutant.is_planted() {
+        return mutant.oracle.site_module.clone();
+    }
     let site = crate::site::Site::parse(mutant.oracle.expected_pattern.as_deref()?)?;
     let package_dir = mutant.file.parent()?;
     let below = std::path::Path::new(&site.file)
@@ -116,10 +123,15 @@ pub fn command_for(
     verification: &VerificationConfig,
     worker: usize,
 ) -> Result<Vec<String>> {
-    let template = if mutant.oracle.command.is_empty() {
-        &verification.command
-    } else {
+    let scoped = manual_site(mutant).is_some()
+        && mutant.oracle.site_module.is_some()
+        && !verification.scoped_command.is_empty();
+    let template = if !mutant.oracle.command.is_empty() {
         &mutant.oracle.command
+    } else if scoped {
+        &verification.scoped_command
+    } else {
+        &verification.command
     };
     anyhow::ensure!(
         !template.is_empty(),
@@ -646,6 +658,9 @@ fn classify(
         let by = mutant.oracle.refused_by.unwrap_or_default();
         return classify_planted(root, output, expected.as_ref().map(|site| (site, by)));
     }
+    if let Some(site) = manual_site(mutant) {
+        return classify_at_site(root, output, &site);
+    }
     match mutant.oracle.kind {
         OracleKind::Verus => {
             // A verification command may compose Verus with executable
@@ -782,6 +797,55 @@ fn classify_planted(
     (Outcome::KilledElsewhere, Some(why))
 }
 
+/// The site a manual Verus mutant must fail at (`expect`), if it has one.
+fn manual_site(mutant: &Mutant) -> Option<crate::site::Site> {
+    let manual_verus =
+        mutant.campaign == Campaign::Manual && mutant.oracle.kind == OracleKind::Verus;
+    manual_verus
+        .then_some(mutant.oracle.expected_pattern.as_deref())
+        .flatten()
+        .and_then(crate::site::Site::parse)
+}
+
+/// A manual Verus mutant with an expected site is killed only by a failed
+/// proof obligation located in that function. A proof failure only in other
+/// functions is `KilledElsewhere` (the check the mutant targets may be dead
+/// while another one happens to fail); a compile error is `Invalid` (the
+/// mutant tests nothing); a passing build is `Survived`.
+fn classify_at_site(
+    root: &std::path::Path,
+    output: &str,
+    site: &crate::site::Site,
+) -> (Outcome, Option<String>) {
+    let Some(kind) = adapters::proof_failure(output) else {
+        return if adapters::looks_invalid(output) || source_error(output).is_some() {
+            (Outcome::Invalid, first_error(output))
+        } else {
+            (Outcome::InfrastructureFailure, first_error(output))
+        };
+    };
+    // Once Verus reports failed obligations, every located error is a proof
+    // failure, listed diagnostic or not (rlimit, `by(compute)`).
+    let verified = adapters::verified_with_errors(output);
+    let (hit, seen) = crate::site::refusal_matches(root, output, site, |header| {
+        verified || adapters::is_proof_error(header)
+    });
+    if hit {
+        return (Outcome::KilledByProof, Some(kind.into()));
+    }
+    let at = if seen.is_empty() {
+        "no located error".to_owned()
+    } else {
+        seen.join(", ")
+    };
+    (
+        Outcome::KilledElsewhere,
+        Some(format!(
+            "expected a proof failure in {site}; failed at {at}"
+        )),
+    )
+}
+
 /// The first `error` diagnostic whose primary span (the ` --> ` line after
 /// it) is in a `.rs` file: the compiler rejected the source. Cargo and tool
 /// errors (unknown features, manifests, missing commands) carry no source
@@ -860,9 +924,10 @@ fn tail(text: &str, bytes: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{
-        baseline, bind_paths, classify, error_excerpt, expand, passed_test_count, site_module,
+        baseline, bind_paths, classify, command_for, error_excerpt, expand, passed_test_count,
+        site_module,
     };
-    use crate::config::PlantedFeaturesConfig;
+    use crate::config::{PlantedFeaturesConfig, VerificationConfig};
     use crate::model::{Campaign, Mutant, OracleKind, OracleSpec, Outcome};
     use std::path::PathBuf;
 
@@ -890,6 +955,7 @@ mod tests {
                 refused_by: None,
                 invalid_pattern: None,
                 required_test_count: None,
+                site_module: None,
             },
         }
     }
@@ -1018,6 +1084,91 @@ mod tests {
                 "{infra:?}"
             );
         }
+    }
+
+    /// Planted case 3: a manual Verus mutant with `expect` is killed only by a
+    /// proof failure in that function; a failure in another function is
+    /// `KilledElsewhere`, and a compile error at the site is `Invalid`.
+    #[test]
+    fn a_manual_verus_failure_in_another_fn_does_not_count_as_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("app/src")).unwrap();
+        std::fs::write(
+            dir.path().join("app/src/lib.rs"),
+            "fn checked() {\n    let a = 1;\n}\n\nfn unrelated() {\n    let b = 2;\n}\n",
+        )
+        .unwrap();
+        let mut m = mutant(OracleKind::Verus);
+        m.campaign = Campaign::Manual;
+        m.oracle.expected_pattern = Some("app/src/lib.rs::checked".into());
+        let at = |line: usize| {
+            format!(
+                "error: assertion failed\n --> app/src/lib.rs:{line}:5\nverification results:: 1 verified, 1 errors\n"
+            )
+        };
+        let run = |out: &str| classify(dir.path(), &m, Some(1), false, out);
+        assert_eq!(
+            run(&at(2)).0,
+            Outcome::KilledByProof,
+            "failed in the expected fn"
+        );
+        let (outcome, why) = run(&at(6));
+        assert_eq!(outcome, Outcome::KilledElsewhere, "failed in another fn");
+        let why = why.unwrap();
+        assert!(
+            why.contains("expected a proof failure in app/src/lib.rs::checked"),
+            "{why}"
+        );
+        assert!(why.contains("app/src/lib.rs:6 in fn unrelated"), "{why}");
+        let both = format!("{}{}", at(6), at(2));
+        assert_eq!(run(&both).0, Outcome::KilledByProof, "the site failed too");
+        let ill_typed = "error[E0308]: mismatched types\n --> app/src/lib.rs:2:13\nerror: could not compile `app`\n";
+        assert_eq!(
+            run(ill_typed).0,
+            Outcome::Invalid,
+            "a compile error at the site"
+        );
+        assert_eq!(
+            run("error: no such command\n").0,
+            Outcome::InfrastructureFailure
+        );
+        assert_eq!(
+            classify(dir.path(), &m, Some(0), false, "").0,
+            Outcome::Survived
+        );
+        // Without `expect`, any proof failure kills, as before.
+        m.oracle.expected_pattern = None;
+        assert_eq!(
+            classify(dir.path(), &m, Some(1), false, &at(6)).0,
+            Outcome::KilledByProof
+        );
+    }
+
+    /// The command of a manual mutant with a site in a module verifies that
+    /// module only; at the crate root, or with its own command, it does not.
+    #[test]
+    fn a_manual_site_scopes_the_command_to_its_module() {
+        let mut m = mutant(OracleKind::Verus);
+        m.campaign = Campaign::Manual;
+        m.oracle.expected_pattern = Some("app/src/a/b.rs::checked".into());
+        m.oracle.package = Some("app".into());
+        m.oracle.site_module = Some("a::b".into());
+        let mut verification = VerificationConfig::default();
+        let command = |m: &Mutant, v: &VerificationConfig| command_for(m, v, 0).unwrap().join(" ");
+        assert_eq!(
+            command(&m, &verification),
+            "cargo verus build -p app",
+            "no scoped_command: the whole package"
+        );
+        verification.scoped_command = ["v", "{package}", "{site_module}"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(command(&m, &verification), "v app a::b");
+        m.oracle.site_module = None;
+        assert_eq!(command(&m, &verification), "cargo verus build -p app");
+        m.oracle.site_module = Some("a::b".into());
+        m.oracle.command = vec!["mine".into()];
+        assert_eq!(command(&m, &verification), "mine");
     }
 
     #[test]

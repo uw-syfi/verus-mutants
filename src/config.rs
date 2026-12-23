@@ -7,7 +7,10 @@ use cargo_metadata::MetadataCommand;
 use serde::Deserialize;
 
 use crate::cargo::WorkspacePackage;
+use crate::find;
 use crate::model::{Campaign, Mutant, OracleKind, OracleSpec, RefusedBy};
+use crate::modules;
+use crate::site::Site;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -62,6 +65,13 @@ pub struct VerificationConfig {
     /// solver's limit (another solver seed, for example), under the same
     /// limit. Empty: no second try.
     pub vacuity_retry_command: Vec<String>,
+    /// Command for a manual Verus mutant with an expected site, limited to
+    /// the site's package and module (`{package}`, `{site_module}`), for
+    /// example `cargo verus focus -p {package} -- --verify-module
+    /// {site_module}`. `focus` matters: `cargo verus build` passes the flag to
+    /// every crate it verifies, dependencies included, and they have no such
+    /// module. Empty, or a site at the crate root: `command`, unscoped.
+    pub scoped_command: Vec<String>,
     pub timeout_seconds: u64,
     /// Wall-clock limit for a worker's clean baseline, which builds the
     /// worker's dependencies cold and so can take much longer than one
@@ -91,6 +101,7 @@ impl Default for VerificationConfig {
             redundancy_command: Vec::new(),
             vacuity_command: Vec::new(),
             vacuity_retry_command: Vec::new(),
+            scoped_command: Vec::new(),
             timeout_seconds: 240,
             baseline_timeout_seconds: None,
         }
@@ -155,12 +166,21 @@ impl Default for OperatorsConfig {
     }
 }
 
+/// `[[manual_mutant]]`: replace one piece of source text with another.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ManualMutantConfig {
     pub id: String,
     #[serde(default)]
     pub package: Option<String>,
     pub file: PathBuf,
+    /// The function the edit is confined to: its name, or `Type::method`
+    /// (`path.rs::name` is accepted when the path is `file`). Only
+    /// occurrences of `replace` inside that function's item count.
+    #[serde(default, rename = "fn")]
+    pub function: Option<String>,
+    /// Matched as Rust tokens (see `crate::find`): whitespace, line breaks
+    /// and comments between tokens do not matter.
     #[serde(rename = "replace")]
     pub original: String,
     #[serde(rename = "with")]
@@ -172,8 +192,14 @@ pub struct ManualMutantConfig {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ManualOracleConfig {
     pub kind: OracleKind,
+    /// For a `[[manual_mutant]]` with `kind = "verus"`: the function,
+    /// `path.rs::name` or `path.rs::Type::method`, where verification must
+    /// fail. A proof failure only elsewhere is `killed-elsewhere`, a failure.
+    #[serde(default)]
+    pub expect: Option<String>,
     #[serde(default)]
     pub package: Option<String>,
     #[serde(default)]
@@ -199,6 +225,7 @@ impl ManualOracleConfig {
             refused_by: None,
             invalid_pattern: self.invalid_pattern.clone(),
             required_test_count: self.required_test_count,
+            site_module: None,
         }
     }
 }
@@ -417,6 +444,16 @@ pub fn load(path: &Path) -> Result<LoadedConfig> {
     let mut config: Config =
         toml::from_str(&text).with_context(|| format!("parsing {}", config_path.display()))?;
     merge_includes(&mut config, &config_path)?;
+    let elsewhere = config
+        .operator_oracles
+        .values()
+        .chain(config.rust_mutants.oracle.as_ref())
+        .any(|oracle| oracle.expect.is_some());
+    anyhow::ensure!(
+        !elsewhere,
+        "{}: expect is a [[manual_mutant]] oracle key; operator and rust_mutants oracles take expected_pattern",
+        config_path.display()
+    );
     Ok(LoadedConfig { root, config })
 }
 
@@ -507,42 +544,91 @@ fn merge_includes(config: &mut Config, config_path: &Path) -> Result<()> {
 }
 
 impl ManualMutantConfig {
+    /// The function named by `fn`, with a leading `path.rs::` of this
+    /// mutant's own file removed; another file is an error.
+    fn function(&self) -> Result<Option<String>> {
+        let Some(function) = &self.function else {
+            return Ok(None);
+        };
+        let Some(site) = Site::parse(function) else {
+            return Ok(Some(function.clone()));
+        };
+        anyhow::ensure!(
+            Path::new(&site.file) == self.file,
+            "manual mutant {}: fn = \"{function}\" names another file than {}",
+            self.id,
+            self.file.display()
+        );
+        Ok(Some(site.function))
+    }
+
     pub fn into_mutant(self, root: &Path, packages: &[WorkspacePackage]) -> Result<Mutant> {
         let file = root.join(&self.file);
         let source = fs::read_to_string(&file)
             .with_context(|| format!("reading manual mutant target {}", file.display()))?;
-        let count = source.matches(&self.original).count();
-        anyhow::ensure!(
-            count == self.expected_occurrences,
-            "manual mutant {} expected {} occurrence(s), found {}",
-            self.id,
+        let function = self.function()?;
+        let spans = find::spans(
+            &source,
+            &self.original,
+            function.as_deref(),
             self.expected_occurrences,
-            count
-        );
-        let start = source
-            .find(&self.original)
-            .context("validated occurrence disappeared")?;
+        )
+        .map_err(|why| anyhow::anyhow!("manual mutant {} {why}", self.id))?;
+        let (start, end) = spans[0];
         let package = match self.package {
             Some(package) => package,
             None => infer_package(&file, packages)?.name.clone(),
         };
         let oracle = self.oracle.unwrap_or(ManualOracleConfig {
             kind: OracleKind::Verus,
+            expect: None,
             package: None,
             command: Vec::new(),
             expected_pattern: None,
             invalid_pattern: None,
             required_test_count: None,
         });
+        let (expected_pattern, oracle_package, site_module) = match &oracle.expect {
+            None => (oracle.expected_pattern, oracle.package, None),
+            Some(expect) => {
+                anyhow::ensure!(
+                    oracle.kind == OracleKind::Verus,
+                    "manual mutant {}: expect needs oracle kind = \"verus\"",
+                    self.id
+                );
+                anyhow::ensure!(
+                    oracle.expected_pattern.is_none(),
+                    "manual mutant {}: set expect or expected_pattern, not both",
+                    self.id
+                );
+                let site = Site::parse(expect).with_context(|| {
+                    format!(
+                        "manual mutant {}: expect = \"{expect}\" is not path.rs::function",
+                        self.id
+                    )
+                })?;
+                site.check(root)
+                    .map_err(|why| anyhow::anyhow!("manual mutant {}: expect {why}", self.id))?;
+                let site_file = root.join(&site.file);
+                // Verification must fail in the site's package, so that is the
+                // package to verify unless the oracle names one.
+                let package = match oracle.package {
+                    Some(package) => package,
+                    None => infer_package(&site_file, packages)?.name.clone(),
+                };
+                let module = modules::mounted_at(&site_file).filter(|m| !m.is_empty());
+                (Some(expect.clone()), Some(package), module)
+            }
+        };
         Ok(Mutant {
             id: self.id,
             campaign: Campaign::Manual,
             operator: "manual".into(),
             package,
             file: self.file,
-            function: None,
+            function,
             start,
-            end: start + self.original.len(),
+            end,
             original: self.original,
             replacement: self.replacement,
             expected_occurrences: self.expected_occurrences,
@@ -551,12 +637,13 @@ impl ManualMutantConfig {
             before_reveals: None,
             oracle: OracleSpec {
                 kind: oracle.kind,
-                package: oracle.package,
+                package: oracle_package,
                 command: oracle.command,
-                expected_pattern: oracle.expected_pattern,
+                expected_pattern,
                 refused_by: None,
                 invalid_pattern: oracle.invalid_pattern,
                 required_test_count: oracle.required_test_count,
+                site_module,
             },
         })
     }

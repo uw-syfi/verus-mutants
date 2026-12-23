@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.0
+
+- `[[manual_mutant]]` `replace` text is matched as Rust tokens, not bytes: whitespace, line breaks and comments between
+  tokens do not matter, so a mutant written on one line still finds its code after `rustfmt` splits it. An occurrence
+  starts and ends on token boundaries (`a = y` no longer matches inside `xa = y`), and text inside comments is not
+  code. When `replace` starts or ends with whitespace, `with` loses the same leading or trailing whitespace (the match
+  covers tokens only).
+- `[[manual_mutant]] fn = "name"` (or `Type::method`, or `path.rs::name` for the mutant's own file) confines the match
+  to that function's item: its attributes, signature, contract and body. The same text elsewhere in the file is not
+  counted or edited; a mutant whose text is only outside the function is refused, with the lines where it is.
+  `{function}` expands to it.
+- `[manual_mutant.oracle] kind = "verus"` takes `expect = "path.rs::function"`: the mutant is killed only by a proof
+  failure located in that function. A proof failure only in other functions is `killed-elsewhere` (a failure), and a
+  compile error is `invalid`. The site is checked before any build. The oracle verifies the site's package; with the new
+  `[verification] scoped_command` (for example `cargo verus focus -p {package} -- --verify-module {site_module}`) only
+  the module that holds the site, read from the crate's `mod` declarations. Without it, or for a site at the crate
+  root, it runs `command` on the whole package.
+- `[[manual_mutant]]` and oracle tables refuse unknown keys (a misspelled `expect` used to be ignored).
+
 ## 0.7.12
 
 - `vacuous-requires`: the probes over the solver's limit get one more run together, not one per way of asking: before the

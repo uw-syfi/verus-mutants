@@ -221,6 +221,47 @@ The manual mutant's package is inferred from its file and its oracle defaults to
 Verus. A nonstandard test or command oracle can set `kind`, `command`,
 `required_test_count`, and `expected_pattern` under `[manual_mutant.oracle]`.
 
+### Manual mutants: matching, scope and expected site
+
+`replace` is matched as Rust tokens: whitespace, line breaks and comments
+between tokens do not matter, and an occurrence starts and ends on token
+boundaries. It must occur exactly `expected_occurrences` times (default 1);
+`list --manual-only` checks this for every manual mutant without building.
+
+`fn` confines the match to one function's item (attributes, signature,
+contract and body), named as in an expected site: `name`, `Type::method`, or
+`path.rs::name` for the mutant's own file. The same text elsewhere in the file
+is neither counted nor edited.
+
+With `kind = "verus"`, `expect = "path.rs::function"` names the function where
+verification must fail. Only a proof failure located there kills the mutant;
+a failure only in other functions is `killed-elsewhere`, a failure of the run.
+The oracle verifies the site's package (unless the oracle sets `package`). With
+`[verification] scoped_command` it verifies only the module holding the site
+(`{site_module}`, read from the crate's `mod` declarations); without it, or for
+a site at the crate root, it runs `command` on the whole package. Use `cargo
+verus focus` there: `cargo verus build` passes `--verify-module` to the
+dependencies it verifies too, which have no such module. A site whose failure
+Verus reports only while verifying another module (a trait's ensures, failing
+in an impl elsewhere) needs an oracle `command` that verifies that module.
+
+```toml
+[verification]
+scoped_command = ["cargo", "verus", "focus", "-p", "{package}", "--", "--verify-module", "{site_module}"]
+```
+
+```toml
+[[manual_mutant]]
+id = "M-clamp-bound"
+file = "crates/verified-crate/src/checks.rs"
+fn = "clamp"
+replace = "else { 7 }"
+with = "else { 8 }"
+[manual_mutant.oracle]
+kind = "verus"
+expect = "crates/verified-crate/src/checks.rs::clamp"
+```
+
 ## Mutation and oracle semantics
 
 Ghost code is never mutated: `let ghost`, `let tracked`, `Ghost<T>` and

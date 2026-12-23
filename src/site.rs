@@ -33,41 +33,48 @@ impl Site {
     }
 
     fn names(&self, f: &FnSpan) -> bool {
-        f.name == self.function || f.qualified.as_deref() == Some(self.function.as_str())
+        names(&self.function, f)
     }
 
     /// Checks the site against the workspace at `root` before any build: its
-    /// file exists and parses, and the name picks out one function. Same-named
-    /// items of one identity (`Type::method`, or a free function) that are
-    /// each under a `#[cfg]` are alternatives of one function, such as the
-    /// guarded body and the swapped one a planted feature turns on, so
-    /// together they are one site.
+    /// file exists and parses, and the name picks out one function (see
+    /// [`named`]).
     pub fn check(&self, root: &Path) -> Result<(), String> {
         let source = std::fs::read_to_string(root.join(&self.file))
             .map_err(|error| format!("{}: cannot read {}: {error}", self, self.file))?;
         let fns =
             functions(&source).ok_or_else(|| format!("{self}: {} does not parse", self.file))?;
-        let found: Vec<&FnSpan> = fns.iter().filter(|f| self.names(f)).collect();
-        let identity = |f: &FnSpan| f.qualified.clone().unwrap_or_else(|| f.name.clone());
-        match found.as_slice() {
-            [] => Err(format!(
-                "{self}: no function `{}` in {}",
-                self.function, self.file
-            )),
-            [_] => Ok(()),
-            [first, rest @ ..]
-                if found.iter().all(|f| f.cfg)
-                    && rest.iter().all(|f| identity(f) == identity(first)) =>
-            {
-                Ok(())
-            }
-            _ => Err(format!(
-                "{self}: {} functions are named `{}` in {}; name one as Type::method",
-                found.len(),
-                self.function,
-                self.file
-            )),
+        named(&fns, &self.function)
+            .map(|_| ())
+            .map_err(|why| format!("{self}: {why}"))
+    }
+}
+
+fn names(function: &str, f: &FnSpan) -> bool {
+    f.name == function || f.qualified.as_deref() == Some(function)
+}
+
+/// The functions of `fns` that `function` (a name, or `Type::method`) picks
+/// out: exactly one, or several same-named items of one identity
+/// (`Type::method`, or a free function) that are each under a `#[cfg]`. Those
+/// are alternatives of one function, such as the guarded body and the swapped
+/// one a planted feature turns on, so together they are one site.
+pub fn named<'a>(fns: &'a [FnSpan], function: &str) -> Result<Vec<&'a FnSpan>, String> {
+    let found: Vec<&FnSpan> = fns.iter().filter(|f| names(function, f)).collect();
+    let identity = |f: &FnSpan| f.qualified.clone().unwrap_or_else(|| f.name.clone());
+    match found.as_slice() {
+        [] => Err(format!("no function `{function}`")),
+        [_] => Ok(found),
+        [first, rest @ ..]
+            if found.iter().all(|f| f.cfg)
+                && rest.iter().all(|f| identity(f) == identity(first)) =>
+        {
+            Ok(found)
         }
+        _ => Err(format!(
+            "{} functions are named `{function}`; name one as Type::method",
+            found.len()
+        )),
     }
 }
 

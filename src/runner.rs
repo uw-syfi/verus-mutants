@@ -1232,11 +1232,13 @@ fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<V
     let planted = prefix.is_some() && matches!(selection, Selection::All | Selection::PlantedOnly);
     let mut mutants = Vec::new();
     let needs_packages = !manual_only
-        || loaded
-            .config
-            .manual_mutants
-            .iter()
-            .any(|mutant| mutant.package.is_none());
+        || loaded.config.manual_mutants.iter().any(|mutant| {
+            let site_package = mutant
+                .oracle
+                .as_ref()
+                .is_some_and(|oracle| oracle.expect.is_some() && oracle.package.is_none());
+            mutant.package.is_none() || site_package
+        });
     let packages = if needs_packages {
         cargo::workspace_packages(&loaded.root)?
     } else {
@@ -1497,6 +1499,7 @@ mod tests {
                 refused_by: None,
                 invalid_pattern: None,
                 required_test_count: None,
+                site_module: None,
             },
         }
     }

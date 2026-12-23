@@ -4,7 +4,8 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use walkdir::WalkDir;
 
-use crate::model::Mutant;
+use crate::find;
+use crate::model::{Campaign, Mutant};
 
 pub fn copy_project(source: &Path, destination: &Path) -> Result<()> {
     for entry in WalkDir::new(source)
@@ -115,6 +116,20 @@ pub fn apply(root: &Path, mutant: &Mutant) -> Result<()> {
     let path = root.join(&mutant.file);
     let mut source = fs::read_to_string(&path)
         .with_context(|| format!("reading mutant target {}", path.display()))?;
+    if mutant.campaign == Campaign::Manual {
+        // Found again as at discovery: by tokens, inside its function if it
+        // names one, every expected occurrence.
+        let spans = find::spans(
+            &source,
+            &mutant.original,
+            mutant.function.as_deref(),
+            mutant.expected_occurrences,
+        )
+        .map_err(|why| anyhow::anyhow!("manual mutant {} {why}", mutant.id))?;
+        let with = find::replacement(&mutant.original, &mutant.replacement);
+        return fs::write(&path, find::apply(&source, &spans, with))
+            .with_context(|| format!("writing mutant target {}", path.display()));
+    }
     if mutant.expected_occurrences > 1 {
         let count = source.matches(&mutant.original).count();
         anyhow::ensure!(
