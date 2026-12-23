@@ -58,6 +58,10 @@ pub struct VerificationConfig {
     /// modules. Defaults to `redundancy_command`, `baseline_command`, then
     /// `command`.
     pub vacuity_command: Vec<String>,
+    /// A second command for the probes `vacuity_command` left over the
+    /// solver's limit (another solver seed, for example), under the same
+    /// limit. Empty: no second try.
+    pub vacuity_retry_command: Vec<String>,
     pub timeout_seconds: u64,
     /// Wall-clock limit for a worker's clean baseline, which builds the
     /// worker's dependencies cold and so can take much longer than one
@@ -86,6 +90,7 @@ impl Default for VerificationConfig {
             baseline_command: Vec::new(),
             redundancy_command: Vec::new(),
             vacuity_command: Vec::new(),
+            vacuity_retry_command: Vec::new(),
             timeout_seconds: 240,
             baseline_timeout_seconds: None,
         }

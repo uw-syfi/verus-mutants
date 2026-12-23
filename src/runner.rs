@@ -494,9 +494,10 @@ fn work_units(mutants: Vec<Mutant>, scoped: impl Fn(&Mutant) -> bool) -> Vec<Vec
 /// Applies every probe of `batch` (one package's files, or one file) at once,
 /// runs one verification and restores the files. One result per probe. A run of
 /// several files that gives no verdict at all is repeated file by file. The
-/// probes the solver's limit stopped after their body's leading reveals get one
-/// more run, all at once, with the assertion before those reveals; its verdict,
-/// when it has one, stands.
+/// probes the solver's limit stopped get one more run, all at once, with
+/// `vacuity_retry_command` when there is one; those it still stopped after their
+/// body's leading reveals, another with the assertion before those reveals. The
+/// first verdict stands.
 fn execute_vacuity_batch(
     worker: usize,
     root: &Path,
@@ -523,7 +524,8 @@ fn execute_vacuity_batch(
             batch[0].package
         );
     }
-    let run = |probes: &[Mutant]| -> Result<Vec<oracle::Execution>> {
+    let template = oracle::vacuity_template(verification);
+    let run = |probes: &[Mutant], template: &[String]| -> Result<Vec<oracle::Execution>> {
         let mut probed: BTreeMap<&Path, String> = BTreeMap::new();
         // Later probes first, so an earlier one's range still holds.
         for probe in probes.iter().rev() {
@@ -543,7 +545,15 @@ fn execute_vacuity_batch(
             written = written.and(fs::write(source.join(file), text));
         }
         let executions = written.map_err(anyhow::Error::from).and_then(|()| {
-            oracle::execute_vacuity_batch(source, target, probes, &texts, verification, worker)
+            oracle::execute_vacuity_batch(
+                source,
+                target,
+                probes,
+                &texts,
+                template,
+                verification,
+                worker,
+            )
         });
         for file in probed.keys() {
             fs::write(source.join(file), &texts[*file]).with_context(|| {
@@ -552,7 +562,7 @@ fn execute_vacuity_batch(
         }
         executions
     };
-    let mut executions = run(&batch)?;
+    let mut executions = run(&batch, template)?;
     if texts.len() > 1 && !executions.iter().any(oracle::judged) {
         eprintln!("worker {worker}   no verdict from that run: file by file");
         let mut results = Vec::new();
@@ -569,27 +579,33 @@ fn execute_vacuity_batch(
         }
         return Ok(results);
     }
-    let (again, probes): (Vec<usize>, Vec<Mutant>) = batch
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| oracle::ran_into_rlimit(&executions[*i]))
-        .filter_map(|(i, probe)| {
-            let (start, end, replacement) = probe.before_reveals.clone()?;
-            let mut probe = probe.clone();
-            probe.original = texts[&probe.file].get(start..end)?.to_owned();
-            (probe.start, probe.end, probe.replacement) = (start, end, replacement);
-            Some((i, probe))
-        })
-        .unzip();
-    if !probes.is_empty() {
-        eprintln!(
-            "worker {worker}   {} probe(s) over the solver's limit: again, before the reveals",
-            probes.len()
-        );
-        for (i, second) in again.into_iter().zip(run(&probes)?) {
-            executions[i] = oracle::before_reveals(executions[i].clone(), second);
-        }
+    let retry = &verification.vacuity_retry_command;
+    if !retry.is_empty() {
+        let same = |probe: &Mutant| Some(probe.clone());
+        ask_again(
+            worker,
+            &batch,
+            &mut executions,
+            "the retry command",
+            same,
+            |probes| run(probes, retry),
+        )?;
     }
+    let before_reveals = |probe: &Mutant| {
+        let (start, end, replacement) = probe.before_reveals.clone()?;
+        let mut probe = probe.clone();
+        probe.original = texts[&probe.file].get(start..end)?.to_owned();
+        (probe.start, probe.end, probe.replacement) = (start, end, replacement);
+        Some(probe)
+    };
+    ask_again(
+        worker,
+        &batch,
+        &mut executions,
+        "before the reveals",
+        before_reveals,
+        |probes| run(probes, template),
+    )?;
     let mut results: Vec<MutantResult> = Vec::new();
     let mut probes_in: BTreeMap<PathBuf, usize> = BTreeMap::new();
     for probe in &batch {
@@ -623,6 +639,35 @@ fn execute_vacuity_batch(
         });
     }
     Ok(results)
+}
+
+/// Asks the probes of `batch` that are over the solver's limit again, each as
+/// `form` gives it (None: not asked), in one `run`.
+fn ask_again(
+    worker: usize,
+    batch: &[Mutant],
+    executions: &mut [oracle::Execution],
+    how: &str,
+    form: impl Fn(&Mutant) -> Option<Mutant>,
+    run: impl Fn(&[Mutant]) -> Result<Vec<oracle::Execution>>,
+) -> Result<()> {
+    let (again, probes): (Vec<usize>, Vec<Mutant>) = batch
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| oracle::ran_into_rlimit(&executions[*i]))
+        .filter_map(|(i, probe)| Some((i, form(probe)?)))
+        .unzip();
+    if probes.is_empty() {
+        return Ok(());
+    }
+    eprintln!(
+        "worker {worker}   {} probe(s) over the solver's limit: again, {how}",
+        probes.len()
+    );
+    for (i, second) in again.into_iter().zip(run(&probes)?) {
+        executions[i] = oracle::asked_again(executions[i].clone(), second, how);
+    }
+    Ok(())
 }
 
 fn stops_fail_fast(result: &MutantResult) -> bool {
@@ -1525,6 +1570,44 @@ mod tests {
         use crate::model::Outcome::{KilledByProof, Vacuous};
         assert_eq!(outcomes(":"), (vec![KilledByProof, Vacuous], 1));
         assert_eq!(outcomes("exit 1"), (vec![KilledByProof, Vacuous], 3));
+
+        // `a` is over the limit with the first command: the retry command is asked for it alone.
+        let words = |script: &str| {
+            ["sh", "-c", script, "x", "--verify-module", "{module}"]
+                .map(str::to_owned)
+                .to_vec()
+        };
+        let verification = crate::config::VerificationConfig {
+            vacuity_command: words(
+                "printf 'error: Resource limit (rlimit) exceeded\\n --> src/a.rs:1:1\\nverification results:: 1 verified, 1 errors\\n'",
+            ),
+            vacuity_retry_command: words(
+                "echo \"$*\" > retry; printf 'error: assertion failed\\n --> src/a.rs:1:3\\nverification results:: 0 verified, 1 errors\\n'",
+            ),
+            ..crate::config::VerificationConfig::default()
+        };
+        let mut batch = two.clone();
+        for m in &mut batch {
+            (m.start, m.end, m.scope) = (2, 3, Some((0, 5)));
+        }
+        let results = super::execute_vacuity_batch(
+            0,
+            dir.path(),
+            dir.path(),
+            &dir.path().join("t"),
+            batch,
+            &verification,
+        )
+        .unwrap();
+        let outcomes: Vec<_> = results.iter().map(|r| r.outcome.clone()).collect();
+        assert_eq!(outcomes, [KilledByProof, Vacuous]);
+        assert!(results[0]
+            .diagnostic
+            .as_ref()
+            .unwrap()
+            .contains("the retry command"));
+        let asked = std::fs::read_to_string(dir.path().join("retry")).unwrap();
+        assert_eq!(asked, "--verify-module a\n");
     }
 
     #[test]
