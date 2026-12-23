@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.8
+
+- `run -p PACKAGE` that finds no mutant in the selected packages is an empty selection (`no mutants in the selected
+  packages, files or diff`, success), as a file or diff selection already was. Only a whole-workspace run that
+  discovers nothing is still an error. A per-crate CI job over a crate with nothing to mutate failed on it.
+
 ## 0.7.7
 
 - `run --operator NAME`: an operator is known when it finds a mutant anywhere in the workspace, so a selected package

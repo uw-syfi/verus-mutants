@@ -100,3 +100,15 @@ fn an_operator_no_package_yields_is_refused() {
         "{out}"
     );
 }
+
+#[test]
+fn a_package_with_no_mutant_is_an_empty_selection() {
+    // `traits` has no exec body to mutate and no vacuity probe: selecting it alone passes.
+    let project = project();
+    let (ok, out) = run(project.path(), &["--automatic-only", "-p", "traits"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("no mutants in the selected packages, files or diff"),
+        "{out}"
+    );
+}

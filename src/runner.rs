@@ -192,7 +192,9 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
             "selected automatic operators were not found: {missing:?}"
         );
     }
-    let scoped = in_diff.is_some() || !selected_files.is_empty();
+    // A selection (a diff, files or packages) that holds no mutable code is not a failure; only
+    // a whole-workspace run that discovers nothing is.
+    let scoped = in_diff.is_some() || !selected_files.is_empty() || !selected_packages.is_empty();
     if let Some(reference) = in_diff {
         let changed = changed_files_since(root, reference)?;
         retain_in_scope(&mut mutants, root, &changed, exhaustive_operators)?;
@@ -230,7 +232,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     }
     if mutants.is_empty() && scoped {
         // A change that touches no mutable code is not a failure.
-        println!("no mutants in the selected files or diff");
+        println!("no mutants in the selected packages, files or diff");
         return Ok(());
     }
     anyhow::ensure!(!mutants.is_empty(), "no mutants discovered");
