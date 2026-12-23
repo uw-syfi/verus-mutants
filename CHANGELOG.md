@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.7
+
+- `run --operator NAME`: an operator is known when it finds a mutant anywhere in the workspace, so a selected package
+  or file where it finds none is an empty selection (`no mutants in the selected files or diff`, success with
+  `--file` or `--in-diff`), not "selected automatic operators were not found". A vacuity job over a crate whose only
+  requires sit on bodiless trait methods failed on that error. A name no package yields is still refused.
+
 ## 0.7.6
 
 - A vacuity batch is scoped to the module its file is mounted at, read from the crate's `mod` declarations. The module

@@ -167,6 +167,9 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     let root = &loaded.root;
     let accepted = baseline.map(baseline::load).transpose()?;
     let mut mutants = discover_all(&loaded, selection)?;
+    // An operator is known if it finds a mutant anywhere in the workspace: a selected package
+    // or file where it finds none is an empty selection, not a misspelt operator.
+    let known_operators: BTreeSet<String> = mutants.iter().map(|m| m.operator.clone()).collect();
     retain_packages(&mut mutants, root, selected_packages)?;
     let discovered = mutants.clone();
     if !selected_ids.is_empty() {
@@ -182,7 +185,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     if !selected_operators.is_empty() {
         let selected: BTreeSet<_> = selected_operators.iter().collect();
         mutants.retain(|mutant| selected.contains(&mutant.operator));
-        let found: BTreeSet<_> = mutants.iter().map(|mutant| &mutant.operator).collect();
+        let found: BTreeSet<_> = known_operators.iter().collect();
         let missing: Vec<_> = selected.difference(&found).collect();
         anyhow::ensure!(
             missing.is_empty(),
