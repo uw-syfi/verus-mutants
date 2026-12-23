@@ -466,7 +466,10 @@ fn work_units(mutants: Vec<Mutant>) -> Vec<Vec<Mutant>> {
 }
 
 /// Applies every probe of `batch` (one file) at once, runs one verification
-/// and restores the file. One result per probe.
+/// and restores the file. One result per probe. The probes the solver's limit
+/// stopped after their body's leading reveals get one more run, all at once,
+/// with the assertion before those reveals; its verdict, when it has one,
+/// stands.
 fn execute_vacuity_batch(
     worker: usize,
     root: &Path,
@@ -478,29 +481,53 @@ fn execute_vacuity_batch(
     let path = source.join(&batch[0].file);
     let text = fs::read_to_string(&path)
         .with_context(|| format!("reading {} before the vacuity probes", path.display()))?;
-    batch.sort_by_key(|m| std::cmp::Reverse(m.start));
-    let mut probed = text.clone();
-    for probe in &batch {
-        anyhow::ensure!(
-            probed.get(probe.start..probe.end) == Some(probe.original.as_str()),
-            "vacuity probe {} no longer matches {}",
-            probe.id,
-            batch[0].file.display()
-        );
-        probed.replace_range(probe.start..probe.end, &probe.replacement);
-    }
-    batch.reverse();
+    batch.sort_by_key(|m| m.start);
     eprintln!(
         "worker {worker} vacuity batch: {} probe(s) in {}",
         batch.len(),
         batch[0].file.display()
     );
-    fs::write(&path, &probed)?;
-    let executions =
-        oracle::execute_vacuity_batch(source, target, &batch, &text, verification, worker);
-    fs::write(&path, &text)
-        .with_context(|| format!("restoring {} after the vacuity probes", path.display()))?;
-    let executions = executions?;
+    let run = |probes: &[Mutant]| -> Result<Vec<oracle::Execution>> {
+        let mut probed = text.clone();
+        // Later probes first, so an earlier one's range still holds.
+        for probe in probes.iter().rev() {
+            anyhow::ensure!(
+                probed.get(probe.start..probe.end) == Some(probe.original.as_str()),
+                "vacuity probe {} no longer matches {}",
+                probe.id,
+                probe.file.display()
+            );
+            probed.replace_range(probe.start..probe.end, &probe.replacement);
+        }
+        fs::write(&path, &probed)?;
+        let executions =
+            oracle::execute_vacuity_batch(source, target, probes, &text, verification, worker);
+        fs::write(&path, &text)
+            .with_context(|| format!("restoring {} after the vacuity probes", path.display()))?;
+        executions
+    };
+    let mut executions = run(&batch)?;
+    let (again, probes): (Vec<usize>, Vec<Mutant>) = batch
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| oracle::ran_into_rlimit(&executions[*i]))
+        .filter_map(|(i, probe)| {
+            let (start, end, replacement) = probe.before_reveals.clone()?;
+            let mut probe = probe.clone();
+            probe.original = text.get(start..end)?.to_owned();
+            (probe.start, probe.end, probe.replacement) = (start, end, replacement);
+            Some((i, probe))
+        })
+        .unzip();
+    if !probes.is_empty() {
+        eprintln!(
+            "worker {worker}   {} probe(s) over the solver's limit: again, before the reveals",
+            probes.len()
+        );
+        for (i, second) in again.into_iter().zip(run(&probes)?) {
+            executions[i] = oracle::before_reveals(executions[i].clone(), second);
+        }
+    }
     let mut results = Vec::new();
     for (mutant, execution) in batch.into_iter().zip(executions) {
         let log = PathBuf::from(format!("target/verus-mutants/logs/{}.log", mutant.id));
@@ -1339,6 +1366,7 @@ mod tests {
             expected_occurrences: 1,
             detail: None,
             scope: Some(scope),
+            before_reveals: None,
             oracle: crate::model::OracleSpec {
                 kind: crate::model::OracleKind::Verus,
                 package: None,

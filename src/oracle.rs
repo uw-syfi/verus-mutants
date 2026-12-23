@@ -9,6 +9,7 @@ use crate::adapters;
 use crate::config::VerificationConfig;
 use crate::model::{KillLocation, Mutant, OracleKind, Outcome, RefusedBy};
 
+#[derive(Clone)]
 pub struct Execution {
     pub outcome: Outcome,
     pub command: Vec<String>,
@@ -341,6 +342,35 @@ pub fn execute_vacuity_batch(
         .collect())
 }
 
+/// A probe left unknown by the solver's limit, not by the run's wall clock.
+pub fn ran_into_rlimit(execution: &Execution) -> bool {
+    execution.outcome == Outcome::Timeout
+        && execution
+            .diagnostic
+            .as_ref()
+            .is_some_and(|d| d.contains("rlimit"))
+}
+
+/// The answer to a probe that ran into the solver's limit after its body's
+/// reveals (`first`) and was asked again before them (`second`): `second`'s
+/// verdict, marked as such, or `first` when it has none.
+pub fn before_reveals(first: Execution, second: Execution) -> Execution {
+    let elapsed_seconds = first.elapsed_seconds + second.elapsed_seconds;
+    if !matches!(second.outcome, Outcome::KilledByProof | Outcome::Vacuous) {
+        return Execution {
+            elapsed_seconds,
+            ..first
+        };
+    }
+    Execution {
+        elapsed_seconds,
+        diagnostic: second
+            .diagnostic
+            .map(|d| format!("{d} (before the body's reveals: with them, over the rlimit)")),
+        ..second
+    }
+}
+
 /// Verdict of one vacuity probe whose `assert(false);` sits at line `at` of
 /// the mutant's file, in a function spanning `lines` (first, last), from one
 /// run that may hold other probes. Errors are attributed by location: an error
@@ -349,7 +379,8 @@ pub fn execute_vacuity_batch(
 /// - an `assertion failed` at line `at`: `KilledByProof` (the requires are
 ///   satisfiable as far as the solver can tell);
 /// - an rlimit located in this function, or the whole run timing out:
-///   `Timeout` (unknown; never a pass, never retried, the limit not raised);
+///   `Timeout` (unknown; never a pass, the limit not raised; after an rlimit
+///   the runner asks once more before the body's reveals);
 /// - any other error in this function: `KilledElsewhere` (the probe's own
 ///   question is unanswered);
 /// - the run verified (Verus reported its results) and nothing located in this
@@ -811,6 +842,7 @@ mod tests {
             expected_occurrences: 1,
             detail: None,
             scope: None,
+            before_reveals: None,
             oracle: OracleSpec {
                 kind,
                 package: None,
@@ -1274,6 +1306,47 @@ mod tests {
             super::classify_vacuity(&a.0, a.1, a.2, None, true, "").0,
             Outcome::Timeout
         );
+    }
+
+    /// The second answer counts only when it is a verdict.
+    #[test]
+    fn a_probe_asked_again_before_the_reveals_keeps_its_timeout_without_a_verdict() {
+        let run = |outcome, diagnostic: &str| super::Execution {
+            outcome,
+            command: Vec::new(),
+            returncode: Some(1),
+            elapsed_seconds: 1.0,
+            output: String::new(),
+            diagnostic: Some(diagnostic.into()),
+            kill: None,
+        };
+        let limit = || {
+            run(
+                Outcome::Timeout,
+                "Resource limit (rlimit) exceeded at line 3",
+            )
+        };
+        assert!(super::ran_into_rlimit(&limit()));
+        assert!(!super::ran_into_rlimit(&run(
+            Outcome::Timeout,
+            "oracle timed out"
+        )));
+        for verdict in [Outcome::KilledByProof, Outcome::Vacuous] {
+            let got = super::before_reveals(limit(), run(verdict.clone(), "said"));
+            assert_eq!(got.outcome, verdict);
+            assert!(got
+                .diagnostic
+                .unwrap()
+                .starts_with("said (before the body's reveals"));
+        }
+        for none in [
+            Outcome::Timeout,
+            Outcome::KilledElsewhere,
+            Outcome::InfrastructureFailure,
+        ] {
+            let got = super::before_reveals(limit(), run(none, "x"));
+            assert_eq!((got.outcome, got.elapsed_seconds), (Outcome::Timeout, 2.0));
+        }
     }
 
     #[test]
