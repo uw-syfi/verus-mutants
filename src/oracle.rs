@@ -323,7 +323,7 @@ pub fn judged(execution: &Execution) -> bool {
 
 /// Runs one batch of vacuity probes (`vacuous-requires`): every probe of one
 /// file or of one package's files (`texts`), already applied, in ONE run of
-/// `vacuity_template` scoped to that package and those files' modules. Verus checks each function on its own, so each
+/// `template` scoped to that package and those files' modules. Verus checks each function on its own, so each
 /// probe is judged by the errors located in its own function (its `scope`,
 /// from its file's text before the probes were applied): see
 /// `classify_vacuity`. One `Execution` per probe, in `probes` order; each
@@ -333,6 +333,7 @@ pub fn execute_vacuity_batch(
     target: &std::path::Path,
     probes: &[Mutant],
     texts: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    template: &[String],
     verification: &VerificationConfig,
     worker: usize,
 ) -> Result<Vec<Execution>> {
@@ -347,7 +348,7 @@ pub fn execute_vacuity_batch(
         .iter()
         .map(|file| crate::modules::mounted_at(&source.join(file)))
         .collect();
-    let template = scope_to_modules(vacuity_template(verification), &modules);
+    let template = scope_to_modules(template, &modules);
     let command = expand(&template, &scoped, worker);
     // The first run in a worker's target builds the dependencies, as a baseline does.
     let raw = run_process(source, target, &command, verification.baseline_timeout())?;
@@ -390,10 +391,10 @@ pub fn ran_into_rlimit(execution: &Execution) -> bool {
             .is_some_and(|d| d.contains("rlimit"))
 }
 
-/// The answer to a probe that ran into the solver's limit after its body's
-/// reveals (`first`) and was asked again before them (`second`): `second`'s
-/// verdict, marked as such, or `first` when it has none.
-pub fn before_reveals(first: Execution, second: Execution) -> Execution {
+/// The answer to a probe that ran into the solver's limit (`first`) and was
+/// asked again another way (`second`, `how`): `second`'s verdict, marked as
+/// such, or `first` when it has none.
+pub fn asked_again(first: Execution, second: Execution, how: &str) -> Execution {
     let elapsed_seconds = first.elapsed_seconds + second.elapsed_seconds;
     if !matches!(second.outcome, Outcome::KilledByProof | Outcome::Vacuous) {
         return Execution {
@@ -405,7 +406,7 @@ pub fn before_reveals(first: Execution, second: Execution) -> Execution {
         elapsed_seconds,
         diagnostic: second
             .diagnostic
-            .map(|d| format!("{d} (before the body's reveals: with them, over the rlimit)")),
+            .map(|d| format!("{d} ({how}: over the rlimit before)")),
         ..second
     }
 }
@@ -1362,7 +1363,7 @@ mod tests {
 
     /// The second answer counts only when it is a verdict.
     #[test]
-    fn a_probe_asked_again_before_the_reveals_keeps_its_timeout_without_a_verdict() {
+    fn a_probe_asked_again_keeps_its_timeout_without_a_verdict() {
         let run = |outcome, diagnostic: &str| super::Execution {
             outcome,
             command: Vec::new(),
@@ -1384,19 +1385,16 @@ mod tests {
             "oracle timed out"
         )));
         for verdict in [Outcome::KilledByProof, Outcome::Vacuous] {
-            let got = super::before_reveals(limit(), run(verdict.clone(), "said"));
+            let got = super::asked_again(limit(), run(verdict.clone(), "said"), "retry");
             assert_eq!(got.outcome, verdict);
-            assert!(got
-                .diagnostic
-                .unwrap()
-                .starts_with("said (before the body's reveals"));
+            assert!(got.diagnostic.unwrap().starts_with("said (retry"));
         }
         for none in [
             Outcome::Timeout,
             Outcome::KilledElsewhere,
             Outcome::InfrastructureFailure,
         ] {
-            let got = super::before_reveals(limit(), run(none, "x"));
+            let got = super::asked_again(limit(), run(none, "x"), "retry");
             assert_eq!((got.outcome, got.elapsed_seconds), (Outcome::Timeout, 2.0));
         }
     }

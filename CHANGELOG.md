@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.11
+
+- `vacuous-requires`: `[verification] vacuity_retry_command`, a second command for the probes over the solver's limit
+  (another solver seed, for example), under the same limit. It runs once, for those probes alone, before the try ahead of
+  the reveals, and the verdict's diagnostic says so. Not set: no second try, as before.
+
 ## 0.7.10
 
 - `vacuous-requires`: the files of one package share one Verus run, up to 16, when `vacuity_command` names the module as
