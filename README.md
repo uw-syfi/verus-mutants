@@ -492,7 +492,9 @@ vacuous_requires = true`); `--redundancy` does not imply it.
 The probes of one file run as one batch: all are inserted at once and one
 verification runs (`verification.vacuity_command`, else `redundancy_command`,
 `baseline_command`, `command`; it may scope to the file's module with
-`{module}`, since callers do not bear on the question). Verus checks each
+`{module}`, the module the crate mounts the file at, since callers do not bear on
+the question; in the crate root `--verify-module {module}` becomes
+`--verify-root`). Verus checks each
 function on its own, so each probe is judged only by the errors located in
 its own function (the function's span is recorded at discovery): an error in
 another function, an rlimit included, never changes its verdict.

@@ -264,6 +264,29 @@ pub fn vacuity_template(verification: &VerificationConfig) -> &[String] {
     }
 }
 
+/// `template` with `{module}` set to `module`, where the probed file's crate
+/// mounts it. The crate root (an empty `module`) has no name for
+/// `--verify-module`: there the two arguments become `--verify-root`. With no
+/// `module` known the template stays, and `expand` goes by the file's path.
+fn scope_to_module(template: &[String], module: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(template.len());
+    for part in template {
+        match module {
+            Some("") if part == "{module}" => {
+                match out.last_mut().filter(|flag| {
+                    matches!(flag.as_str(), "--verify-module" | "--verify-only-module")
+                }) {
+                    Some(flag) => *flag = "--verify-root".to_owned(),
+                    None => out.push(part.clone()),
+                }
+            }
+            Some(name) if !name.is_empty() => out.push(part.replace("{module}", name)),
+            _ => out.push(part.clone()),
+        }
+    }
+    out
+}
+
 /// Runs one batch of vacuity probes (`vacuous-requires`): every probe of one
 /// file, already applied, in ONE run of `vacuity_template` scoped to that
 /// file's package and module. Verus checks each function on its own, so each
@@ -284,7 +307,11 @@ pub fn execute_vacuity_batch(
     };
     let mut scoped = first.clone();
     scoped.oracle.package = Some(first.package.clone());
-    let command = expand(vacuity_template(verification), &scoped, worker);
+    let template = scope_to_module(
+        vacuity_template(verification),
+        crate::modules::mounted_at(&source.join(&first.file)).as_deref(),
+    );
+    let command = expand(&template, &scoped, worker);
     let raw = run_process(source, target, &command, verification.timeout_seconds)?;
     let line_of = |offset: usize| {
         text.get(..offset)
@@ -890,7 +917,11 @@ mod tests {
             "   Compiling app\n  error[E0382]: use of moved value: `r`\n   --> app/src/a.rs:4:13\n",
             "error: disallowed: constructor for an opaque datatype\n   --> engines/m/src/sync.rs:88:9\n",
         ] {
-            assert_eq!(outcome(Some(101), rejected), Outcome::KilledByCompiler, "{rejected}");
+            assert_eq!(
+                outcome(Some(101), rejected),
+                Outcome::KilledByCompiler,
+                "{rejected}"
+            );
         }
         // The sabotage built cleanly: the control is vacuous.
         assert_eq!(
@@ -930,7 +961,9 @@ mod tests {
         let mut m = planted();
         m.oracle.expected_pattern = Some("app/src/lib.rs::checked".into());
         let at = |line: usize| {
-            format!("error: assertion failed\n --> app/src/lib.rs:{line}:5\nverification results:: 1 verified, 1 errors\n")
+            format!(
+                "error: assertion failed\n --> app/src/lib.rs:{line}:5\nverification results:: 1 verified, 1 errors\n"
+            )
         };
         let run = |m: &Mutant, out: &str| classify(dir.path(), m, Some(1), false, out);
         assert_eq!(
@@ -1161,6 +1194,19 @@ mod tests {
         let output = "test result: ok. 1 passed; 0 failed\n\
                       test result: ok. 0 passed; 0 failed\n";
         assert_eq!(passed_test_count(output), 1);
+    }
+
+    #[test]
+    fn a_batch_is_scoped_to_the_module_its_file_is_mounted_at() {
+        let template: Vec<String> = ["focus", "--", "--verify-module", "{module}"]
+            .map(str::to_owned)
+            .to_vec();
+        let at = |module| super::scope_to_module(&template, module);
+        assert_eq!(at(Some("a::b")), ["focus", "--", "--verify-module", "a::b"]);
+        assert_eq!(at(Some("")), ["focus", "--", "--verify-root"]);
+        assert_eq!(at(None), template);
+        let unscoped = vec!["build".to_owned()];
+        assert_eq!(super::scope_to_module(&unscoped, Some("")), unscoped);
     }
 
     fn vacuity_mutant() -> Mutant {
