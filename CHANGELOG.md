@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.6
+
+- A vacuity batch is scoped to the module its file is mounted at, read from the crate's `mod` declarations. The module
+  was derived from the file's path, so Verus answered "could not find module" for a file mounted with `#[path]` and for
+  the crate root, and each of their probes was an infrastructure failure. In the crate root `--verify-module {module}`
+  becomes `--verify-root`.
+
 ## 0.7.5
 
 - `vacuous-requires` with `--in-diff REF`: only the probes of functions the diff adds or changes (the probe's function

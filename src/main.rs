@@ -5,6 +5,7 @@ mod config;
 mod discover;
 mod materialize;
 mod model;
+mod modules;
 mod oracle;
 mod planted;
 mod process;

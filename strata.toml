@@ -30,8 +30,13 @@ depends_on = ["model"]
 # only through the dispatch point.
 [[crate.module]]
 path = "oracle"
-depends_on = ["adapters", "config", "model", "process", "site"]
+depends_on = ["adapters", "config", "model", "modules", "process", "site"]
 deny = ["adapters::*"]
+
+# Where a crate mounts a source file. It reads `mod` declarations only.
+[[crate.module]]
+path = "modules"
+depends_on = []
 
 # Where a planted control was refused and the site it must be refused at. It
 # reads source only through discovery's parser.
@@ -86,11 +91,11 @@ path = "runner"
 depends_on = ["baseline", "cargo", "config", "discover", "materialize", "model", "oracle", "planted", "report", "rust", "site"]
 
 # Source syntax: one `verus_syn` release parses every supported Verus release,
-# and only discovery may use it.
+# and only discovery and the reader of `mod` declarations may use it.
 [[forbid]]
 name = "verus-syntax"
 patterns = ["verus_syn"]
-allow = ["src/discover.rs"]
+allow = ["src/discover.rs", "src/modules.rs"]
 
 # Oracle commands must stop their whole process group on timeout; waiting on a
 # child anywhere else would bring back orphaned verifier processes.
