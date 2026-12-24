@@ -468,7 +468,13 @@ impl Planter<'_> {
             (found[0].0 == first).then(|| text.to_owned())
         };
         let with = |start: usize, end: usize| {
-            let gap = if change.start == change.end { "\n" } else { "" };
+            let line = self.new[..change.start].rfind('\n').map_or(0, |n| n + 1);
+            let indent = &self.new[line..change.start];
+            let gap = match change.start == change.end {
+                true if indent.trim().is_empty() => format!("\n{indent}"),
+                true => "\n".into(),
+                false => String::new(),
+            };
             format!(
                 "{}{}{gap}{}",
                 &self.new[start..change.start],
@@ -1047,10 +1053,7 @@ mod tests {
         assert!(item.with.starts_with("proof fn control_b()"));
         let statement = &moving.edits["mut-s"][0];
         assert_eq!(statement.function.as_deref(), Some("a"));
-        assert_eq!(
-            statement.with,
-            "    assume(false);\n    two();\n".trim_start()
-        );
+        assert_eq!(statement.with, "    assume(false);\n    two();\n");
     }
 
     #[test]
