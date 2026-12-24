@@ -74,7 +74,8 @@ pub fn plant(
         for p in placed.iter().rev() {
             text.replace_range(p.start..p.end, &p.with);
         }
-        let same = find::same_tokens(&source, &text).map_err(|why| format!("edit of {shown} {why}"))?;
+        let same =
+            find::same_tokens(&source, &text).map_err(|why| format!("edit of {shown} {why}"))?;
         if same {
             return Err(format!("edit of {shown}: it changes nothing"));
         }
@@ -138,11 +139,16 @@ mod tests {
 
     #[test]
     fn edits_that_overlap_change_nothing_or_name_no_place_are_refused() {
-        let over = [edit(Some("go(1); }"), Some("a"), "}"), edit(Some("go(1);"), Some("a"), "")];
+        let over = [
+            edit(Some("go(1); }"), Some("a"), "}"),
+            edit(Some("go(1);"), Some("a"), ""),
+        ];
         assert!(planted(&over).unwrap_err().contains("overlap"));
         let nothing = planted(&[edit(Some("go(1);"), Some("a"), "go( 1 ); // same")]).unwrap_err();
         assert!(nothing.contains("changes nothing"), "{nothing}");
-        assert!(planted(&[edit(None, None, "x")]).unwrap_err().contains("needs one of"));
+        assert!(planted(&[edit(None, None, "x")])
+            .unwrap_err()
+            .contains("needs one of"));
         let mut both = edit(Some("go(1);"), None, "");
         both.after = Some("a".into());
         assert!(planted(&[both]).unwrap_err().contains("needs one of"));

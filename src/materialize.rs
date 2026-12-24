@@ -32,13 +32,23 @@ impl Copy {
                 remove_any(&path)?;
             }
         }
-        let own = tempfile::Builder::new().prefix("run-").tempdir_in(&base)?.keep();
+        let own = tempfile::Builder::new()
+            .prefix("run-")
+            .tempdir_in(&base)?
+            .keep();
         let lock = own.with_extension("lock");
-        let lock = fs::File::create(&lock).with_context(|| format!("creating {}", lock.display()))?;
+        let lock =
+            fs::File::create(&lock).with_context(|| format!("creating {}", lock.display()))?;
         lock.lock()?;
-        let copy = Copy { source: own, _lock: lock };
+        let copy = Copy {
+            source: own,
+            _lock: lock,
+        };
         copy_project(root, &copy.source)?;
-        for entry in WalkDir::new(root).into_iter().filter_entry(|entry| !excluded(root, entry.path())) {
+        for entry in WalkDir::new(root)
+            .into_iter()
+            .filter_entry(|entry| !excluded(root, entry.path()))
+        {
             let entry = entry?;
             if entry.file_type().is_file() {
                 let time = entry.metadata()?.modified()?;

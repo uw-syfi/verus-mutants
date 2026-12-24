@@ -1,0 +1,1106 @@
+//! Moves planted controls out of the source: each `#[cfg(all(feature = "mutant", <cfg_key> = "mut-x"))]` block becomes
+//! edits in the control's own expect entry, and the source keeps the clean code only.
+//!
+//! Nothing is written unless two comparisons hold for every converted control, by Rust tokens: the old source with no
+//! converted control on equals the new source, and the old source with this one on equals the new source with its edits
+//! made (`crate::edits::plant`, the way a run makes them). The nodes that a `cfg` governs come from the Verus parser.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+
+use crate::cargo;
+use crate::config::{self, ExpectEntry, LoadedConfig};
+use crate::discover;
+use crate::edits;
+use crate::find;
+use crate::model::{Edit, RefusedBy};
+use crate::planted;
+
+/// Which controls `convert-planted` moves: any of these that names one.
+#[derive(Default)]
+pub struct Choice<'a> {
+    pub packages: &'a [String],
+    pub files: &'a [PathBuf],
+    pub ids: BTreeSet<String>,
+}
+
+/// A `cfg` predicate, as far as the controls go.
+enum Predicate {
+    Control(String),
+    Not(Box<Predicate>),
+    All(Vec<Predicate>),
+    Any(Vec<Predicate>),
+    Other(String),
+}
+
+/// What a predicate is once the converted controls are known: decided, or what is left of it.
+#[derive(Clone, PartialEq, Eq)]
+enum Value {
+    True,
+    False,
+    Left(String),
+}
+
+impl Predicate {
+    fn parse(tokens: &[TokenTree], key: &str) -> Predicate {
+        let text = || {
+            let stream: TokenStream = tokens.iter().cloned().collect();
+            stream.to_string()
+        };
+        let [TokenTree::Ident(name), TokenTree::Group(group)] = tokens else {
+            return Predicate::Other(text());
+        };
+        let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+        if name == "all" {
+            let plain = group.stream().to_string().replace(' ', "");
+            let start = format!("feature=\"mutant\",{key}=\"");
+            if let Some(control) = plain
+                .strip_prefix(&start)
+                .and_then(|rest| rest.trim_end_matches(',').strip_suffix('"'))
+            {
+                return Predicate::Control(control.to_owned());
+            }
+        }
+        let parts = || {
+            inner
+                .split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ','))
+                .filter(|part| !part.is_empty())
+                .map(|part| Predicate::parse(part, key))
+                .collect::<Vec<_>>()
+        };
+        match name.to_string().as_str() {
+            "not" => Predicate::Not(Box::new(Predicate::parse(&inner, key))),
+            "all" => Predicate::All(parts()),
+            "any" => Predicate::Any(parts()),
+            _ => Predicate::Other(text()),
+        }
+    }
+
+    fn controls<'a>(&'a self, into: &mut BTreeSet<&'a str>) {
+        match self {
+            Predicate::Control(name) => {
+                into.insert(name);
+            }
+            Predicate::Not(inner) => inner.controls(into),
+            Predicate::All(parts) | Predicate::Any(parts) => {
+                parts.iter().for_each(|part| part.controls(into));
+            }
+            Predicate::Other(_) => {}
+        }
+    }
+
+    /// `converted`: the controls that are decided; `on`: the one of them that is on, if any.
+    fn value(&self, converted: &BTreeSet<&str>, on: Option<&str>, key: &str) -> Value {
+        let join = |parts: &[Predicate], word: &str, stops: Value, skips: Value| {
+            let mut left = Vec::new();
+            for part in parts {
+                match part.value(converted, on, key) {
+                    value if value == stops => return stops,
+                    value if value == skips => {}
+                    Value::Left(text) => left.push(text),
+                    _ => unreachable!("a value is one of three"),
+                }
+            }
+            match left.len() {
+                0 => skips,
+                1 => Value::Left(left.remove(0)),
+                _ => Value::Left(format!("{word}({})", left.join(", "))),
+            }
+        };
+        match self {
+            Predicate::Control(name) if converted.contains(name.as_str()) => {
+                if on == Some(name) {
+                    Value::True
+                } else {
+                    Value::False
+                }
+            }
+            Predicate::Control(name) => {
+                Value::Left(format!("all(feature = \"mutant\", {key} = \"{name}\")"))
+            }
+            Predicate::Not(inner) => match inner.value(converted, on, key) {
+                Value::True => Value::False,
+                Value::False => Value::True,
+                Value::Left(text) => Value::Left(format!("not({text})")),
+            },
+            Predicate::All(parts) => join(parts, "all", Value::False, Value::True),
+            Predicate::Any(parts) => join(parts, "any", Value::True, Value::False),
+            Predicate::Other(text) => Value::Left(text.clone()),
+        }
+    }
+}
+
+/// One `#[cfg(..)]` that names a control, in bytes of the source.
+struct Attribute {
+    start: usize,
+    end: usize,
+    predicate: Predicate,
+}
+
+/// A piece of source under such attributes; its range starts at its first attribute.
+struct Node {
+    start: usize,
+    end: usize,
+    attributes: Vec<Attribute>,
+}
+
+/// The attributes at the start of the text of `source` from `at`: their byte ranges, and where they end.
+fn leading_attributes(tokens: &[(usize, usize)], source: &str, at: usize) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut i = tokens.partition_point(|t| t.0 < at);
+    let text = |i: usize| tokens.get(i).map(|t| &source[t.0..t.1]);
+    while text(i) == Some("#") && text(i + 1) == Some("[") {
+        let start = tokens[i].0;
+        let mut depth = 0usize;
+        i += 1;
+        while let Some(token) = text(i) {
+            match token {
+                "[" => depth += 1,
+                "]" => depth -= 1,
+                _ => {}
+            }
+            i += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        found.push((start, tokens[i - 1].1));
+    }
+    found
+}
+
+/// The nodes of `source` under a `cfg` that names a control. `Err`: one that the parser puts at no node, such as an
+/// attribute inside another macro than `verus!`.
+fn nodes(source: &str, key: &str) -> Result<Vec<Node>, String> {
+    let tokens = find::token_ranges(source)?;
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut placed = BTreeSet::new();
+    let mut ranges = discover::attributed(source)?;
+    // Of the nodes that start at one attribute the widest one is meant: the statement, not its first expression.
+    ranges.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
+    for (start, end) in ranges {
+        let mut attributes = Vec::new();
+        for (from, to) in leading_attributes(&tokens, source, start) {
+            let text = &source[from..to];
+            if !text.contains(key) || placed.contains(&from) {
+                continue;
+            }
+            let stream: TokenStream = text.parse().map_err(|e| format!("{text}: {e}"))?;
+            let Some(TokenTree::Group(group)) = stream.into_iter().nth(1) else {
+                continue;
+            };
+            let parts: Vec<TokenTree> = group.stream().into_iter().collect();
+            let [TokenTree::Ident(name), TokenTree::Group(inner)] = parts.as_slice() else {
+                return Err(format!("{text}: not of the form #[cfg(..)]"));
+            };
+            if name != "cfg" || inner.delimiter() != Delimiter::Parenthesis {
+                return Err(format!("{text}: not of the form #[cfg(..)]"));
+            }
+            let inner: Vec<TokenTree> = inner.stream().into_iter().collect();
+            placed.insert(from);
+            attributes.push(Attribute {
+                start: from,
+                end: to,
+                predicate: Predicate::parse(&inner, key),
+            });
+        }
+        if !attributes.is_empty() {
+            nodes.push(Node {
+                start: attributes[0].start.min(first_token(&tokens, start)),
+                end,
+                attributes,
+            });
+        }
+    }
+    let named = tokens
+        .iter()
+        .filter(|t| &source[t.0..t.1] == key)
+        .map(|t| t.0);
+    for at in named {
+        let inside = |n: &Node| n.attributes.iter().any(|a| a.start <= at && at < a.end);
+        if !nodes.iter().any(inside) {
+            let line = source[..at].matches('\n').count() + 1;
+            return Err(format!(
+                "line {line}: `{key}` stands where no item, statement, expression, arm, field or parameter starts"
+            ));
+        }
+    }
+    Ok(nodes)
+}
+
+fn first_token(tokens: &[(usize, usize)], at: usize) -> usize {
+    tokens
+        .get(tokens.partition_point(|t| t.0 < at))
+        .map_or(at, |t| t.0)
+}
+
+/// A change of the old text: the bytes `start..end` become `text`.
+#[derive(Clone, Debug)]
+struct Cut {
+    start: usize,
+    end: usize,
+    text: String,
+}
+
+/// The cuts that leave the source with the control `on`, and no other converted one.
+fn cuts(nodes: &[Node], converted: &BTreeSet<&str>, on: Option<&str>, key: &str) -> Vec<Cut> {
+    let mut cuts = Vec::new();
+    for node in nodes {
+        let mut own = Vec::new();
+        let mut gone = false;
+        for attribute in &node.attributes {
+            let mut names = BTreeSet::new();
+            attribute.predicate.controls(&mut names);
+            if names.is_disjoint(converted) {
+                continue;
+            }
+            let text = match attribute.predicate.value(converted, on, key) {
+                Value::False => {
+                    gone = true;
+                    break;
+                }
+                Value::True => String::new(),
+                Value::Left(text) => format!("#[cfg({text})]"),
+            };
+            own.push(Cut {
+                start: attribute.start,
+                end: attribute.end,
+                text,
+            });
+        }
+        if gone {
+            cuts.push(Cut {
+                start: node.start,
+                end: node.end,
+                text: String::new(),
+            });
+        } else {
+            cuts.extend(own);
+        }
+    }
+    cuts.sort_by_key(|c| (c.start, std::cmp::Reverse(c.end)));
+    // What lies inside a cut goes with it.
+    let mut outer: Vec<Cut> = Vec::new();
+    for cut in cuts {
+        if outer.last().is_none_or(|last| cut.start >= last.end) {
+            outer.push(cut);
+        }
+    }
+    outer
+}
+
+fn render(source: &str, cuts: &[Cut], range: (usize, usize)) -> String {
+    let mut out = String::new();
+    let mut at = range.0;
+    for cut in cuts
+        .iter()
+        .filter(|c| range.0 <= c.start && c.end <= range.1)
+    {
+        out.push_str(&source[at..cut.start]);
+        out.push_str(&cut.text);
+        at = cut.end;
+    }
+    out.push_str(&source[at..range.1]);
+    out
+}
+
+/// The clean text as a person would leave it: a cut that empties its lines takes them along, and so does the comment
+/// right above it that speaks of a control. Returns those comments, each with the byte it stood at in `source`.
+fn tidy(source: &str, cuts: &[Cut]) -> (Vec<Cut>, Vec<(usize, String)>) {
+    let mut wide = Vec::new();
+    let mut comments = Vec::new();
+    for cut in cuts {
+        let mut cut = cut.clone();
+        let line = source[..cut.start].rfind('\n').map_or(0, |n| n + 1);
+        let rest = &source[cut.end..];
+        let after = rest.find('\n').map_or(rest.len(), |n| n);
+        let alone = source[line..cut.start].trim().is_empty() && cut.text.is_empty();
+        if alone && rest[..after].trim().is_empty() {
+            cut.start = line;
+            cut.end = (cut.end + after + 1).min(source.len());
+            let (from, text) = comment_above(source, line);
+            if let Some(text) = text {
+                comments.push((cut.end, text));
+                cut.start = from;
+            }
+        } else if alone {
+            // Code follows on the attribute's own line.
+            cut.end += rest.len() - rest.trim_start().len();
+        }
+        wide.push(cut);
+    }
+    (wide, comments)
+}
+
+/// The comment lines right above `line` from the first one that speaks of a control on.
+fn comment_above(source: &str, line: usize) -> (usize, Option<String>) {
+    let mut starts = Vec::new();
+    let mut at = line;
+    while at > 0 {
+        let above = source[..at - 1].rfind('\n').map_or(0, |n| n + 1);
+        let text = source[above..at].trim();
+        if !text.starts_with("//") || text.starts_with("///") || text.starts_with("//!") {
+            break;
+        }
+        starts.push(above);
+        at = above;
+    }
+    starts.reverse();
+    let speaks = |at: usize| {
+        let end = source[at..].find('\n').map_or(source.len(), |n| at + n);
+        let text = source[at..end].to_lowercase();
+        text.contains("planted") || text.contains("`mut-") || text.contains("control")
+    };
+    let Some(first) = starts.into_iter().find(|&at| speaks(at)) else {
+        return (line, None);
+    };
+    let text: Vec<&str> = source[first..line]
+        .lines()
+        .map(|l| l.trim().trim_start_matches('/').trim())
+        .collect();
+    (first, Some(text.join("\n")))
+}
+
+/// Where the bytes of the old text went: `old` to the first byte of the new text that stands for it or what follows.
+struct Moved<'a>(&'a [Cut]);
+
+impl Moved<'_> {
+    fn to(&self, old: usize) -> usize {
+        let mut shift = 0isize;
+        for cut in self.0 {
+            if cut.end <= old {
+                shift += cut.text.len() as isize - (cut.end - cut.start) as isize;
+            } else if cut.start < old {
+                shift += cut.start as isize - old as isize;
+                break;
+            }
+        }
+        (old as isize + shift) as usize
+    }
+}
+
+/// A change of the new text that a control makes: `start..end` becomes `text`; an insertion stands at the next token.
+#[derive(Clone, Debug)]
+struct Change {
+    start: usize,
+    end: usize,
+    text: String,
+}
+
+/// The edits of the control `on` in one file.
+struct Planter<'a> {
+    file: &'a Path,
+    new: &'a str,
+    tokens: Vec<(usize, usize)>,
+    functions: Vec<discover::FnSpan>,
+}
+
+impl Planter<'_> {
+    /// The innermost function whose item holds `start..end`, and more than that, by a name that picks it out.
+    fn function(&self, start: usize, end: usize) -> Option<(String, (usize, usize))> {
+        let holds = |f: &&discover::FnSpan| {
+            let first = first_token(&self.tokens, f.bytes.0);
+            f.bytes.0 <= start
+                && end <= f.bytes.1
+                && (first < start || end < f.bytes.1 && start < end)
+        };
+        let inner = self
+            .functions
+            .iter()
+            .filter(holds)
+            .max_by_key(|f| f.bytes.0)?;
+        Some((self.name(inner)?, inner.bytes))
+    }
+
+    fn name(&self, f: &discover::FnSpan) -> Option<String> {
+        let one = |name: &str| find::function(self.new, name).is_ok_and(|bytes| bytes == f.bytes);
+        [Some(&f.name), f.qualified.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|name| one(name))
+            .cloned()
+    }
+
+    /// `change` as an edit that is found exactly once, and only there.
+    fn edit(&self, change: &Change) -> Option<Edit> {
+        let edit = |function: Option<String>, replace: Option<String>, with: String| Edit {
+            file: self.file.to_path_buf(),
+            function,
+            replace,
+            before: None,
+            after: None,
+            with,
+        };
+        let holder = self.function(change.start, change.end);
+        if change.start == change.end {
+            let previous =
+                self.tokens[..self.tokens.partition_point(|t| t.0 < change.start)].last();
+            for f in &self.functions {
+                let inside = f.bytes.0 < change.start && change.start < f.bytes.1;
+                let beside = first_token(&self.tokens, f.bytes.0) == change.start;
+                let behind = previous.is_some_and(|t| t.1 == f.bytes.1);
+                if inside || !(beside || behind) {
+                    continue;
+                }
+                if let Some(name) = self.name(f) {
+                    let mut own = edit(None, None, change.text.trim().to_owned());
+                    *(if beside {
+                        &mut own.before
+                    } else {
+                        &mut own.after
+                    }) = Some(name);
+                    return Some(own);
+                }
+            }
+        }
+        let (name, bytes) = match holder {
+            Some((name, bytes)) => (Some(name), bytes),
+            None => (None, (0, self.new.len())),
+        };
+        let unique = |start: usize, end: usize| {
+            let text = &self.new[start..end];
+            let found = find::spans(self.new, text, name.as_deref(), 1).ok()?;
+            let first = first_token(&self.tokens, start);
+            (found[0].0 == first).then(|| text.to_owned())
+        };
+        let with = |start: usize, end: usize| {
+            let gap = if change.start == change.end { "\n" } else { "" };
+            format!(
+                "{}{}{gap}{}",
+                &self.new[start..change.start],
+                change.text,
+                &self.new[change.end..end]
+            )
+        };
+        if change.start < change.end {
+            if let Some(text) = unique(change.start, change.end) {
+                return Some(edit(name, Some(text), change.text.clone()));
+            }
+        }
+        // Whole lines around it, few first; a line that only closes a block says little, so the one above goes first there.
+        let lines: Vec<(usize, usize)> = self
+            .new
+            .split_inclusive('\n')
+            .scan(0, |at, line| {
+                let start = *at;
+                *at += line.len();
+                Some((start, *at))
+            })
+            .filter(|&(start, end)| {
+                bytes.0 < end && start < bytes.1 && !self.new[start..end].trim().is_empty()
+            })
+            .collect();
+        let first = lines.partition_point(|l| l.1 <= change.start);
+        let last = if change.start == change.end {
+            first
+        } else {
+            lines.partition_point(|l| l.0 < change.end)
+        };
+        let closes = lines
+            .get(first)
+            .is_some_and(|&(s, e)| self.new[s..e].trim_start().starts_with(['}', ')', ']']));
+        let mut around: Vec<(usize, usize)> = (0..=8usize)
+            .flat_map(|n| (0..=n).map(move |above| (above, n - above)))
+            .collect();
+        around.sort_by_key(|&(above, below)| (above + below, if closes { below } else { above }));
+        for (above, below) in around {
+            let from = first.checked_sub(above);
+            let (Some(from), to) = (from, last + below) else {
+                continue;
+            };
+            if to > lines.len() || from >= to {
+                continue;
+            }
+            let (start, end) = (lines[from].0.max(bytes.0), lines[to - 1].1.min(bytes.1));
+            let (start, end) = (start.min(change.start), end.max(change.end));
+            if let Some(text) = unique(start, end) {
+                return Some(edit(name, Some(text), with(start, end)));
+            }
+        }
+        None
+    }
+}
+
+/// The controls of one file moved out: the new text, and each control's edits and comments.
+struct Moving {
+    new: String,
+    edits: BTreeMap<String, Vec<Edit>>,
+    comments: BTreeMap<String, Vec<String>>,
+}
+
+/// Moves the controls `converted` (names) out of `source`, the text of the workspace-relative `file`.
+fn convert_file(
+    file: &Path,
+    source: &str,
+    converted: &BTreeSet<&str>,
+    key: &str,
+) -> Result<Moving, String> {
+    let nodes = nodes(source, key)?;
+    let clean = cuts(&nodes, converted, None, key);
+    let (wide, comments) = tidy(source, &clean);
+    let whole = (0, source.len());
+    let new = render(source, &wide, whole);
+    let old_clean = render(source, &clean, whole);
+    if !find::same_tokens(&old_clean, &new)? {
+        return Err("the clean source changed (a fault of this tool)".into());
+    }
+    let moved = Moved(&wide);
+    let planter = Planter {
+        file,
+        new: &new,
+        tokens: find::token_ranges(&new)?,
+        functions: discover::functions(&new).ok_or("its clean source does not parse")?,
+    };
+    let old_tokens = find::token_ranges(source)?;
+    let mut moving = Moving {
+        new: new.clone(),
+        edits: BTreeMap::new(),
+        comments: BTreeMap::new(),
+    };
+    for &name in converted {
+        let on = cuts(&nodes, converted, Some(name), key);
+        let named = |node: &Node| {
+            let mut names = BTreeSet::new();
+            node.attributes
+                .iter()
+                .for_each(|a| a.predicate.controls(&mut names));
+            names.contains(name)
+        };
+        let mut changes: Vec<Change> = Vec::new();
+        let mut until = 0;
+        for node in nodes.iter().filter(|n| named(n)) {
+            if node.start < until {
+                continue; // inside a node of the same control
+            }
+            until = node.end;
+            let range = (node.start, node.end);
+            let (was, is) = (render(source, &clean, range), render(source, &on, range));
+            if find::same_tokens(&was, &is)? {
+                continue;
+            }
+            let kept = !was.trim().is_empty();
+            let next = first_token(&old_tokens, node.end);
+            let start = if kept {
+                first_token(&planter.tokens, moved.to(node.start))
+            } else {
+                first_token(&planter.tokens, moved.to(next))
+            };
+            let end = if kept {
+                let last = planter
+                    .tokens
+                    .partition_point(|t| t.1 <= moved.to(node.end));
+                planter.tokens[last - 1].1
+            } else {
+                start
+            };
+            let text = is.trim().to_owned();
+            // A block in place of another is written as two neighbours: one change.
+            let beside = |c: &Change| {
+                let between = (c.end.min(end), start.max(c.start));
+                between.0 <= between.1 && new[between.0..between.1].trim().is_empty()
+                    || c.start == start
+            };
+            match changes.last_mut().filter(|c| beside(c)) {
+                Some(c) => {
+                    let both = [c.text.trim(), &text]
+                        .iter()
+                        .filter(|t| !t.is_empty())
+                        .copied()
+                        .collect::<Vec<_>>();
+                    c.text = both.join("\n");
+                    (c.start, c.end) = match (c.start == c.end, start == end) {
+                        (true, _) => (start, end),
+                        (_, true) => (c.start, c.end),
+                        _ => (c.start.min(start), c.end.max(end)),
+                    };
+                }
+                None => changes.push(Change { start, end, text }),
+            }
+            let own = comments.iter().filter(|(at, text)| {
+                let stood = *at >= node.start && *at <= node.end + 1;
+                stood
+                    && !moving
+                        .comments
+                        .get(name)
+                        .is_some_and(|all| all.contains(text))
+            });
+            let own: Vec<String> = own.map(|(_, text)| text.clone()).collect();
+            moving
+                .comments
+                .entry(name.to_owned())
+                .or_default()
+                .extend(own);
+        }
+        let edits = changes
+            .iter()
+            .map(|change| planter.edit(change).ok_or(change))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|change| {
+                format!(
+                    "control {name}: found no text that picks out the place of {:?}",
+                    change.text
+                )
+            })?;
+        let planted = edits::plant(&edits, |_| Ok(new.clone()))
+            .map_err(|why| format!("control {name}: {why}"))?;
+        let planted = planted
+            .get(file)
+            .ok_or(format!("control {name}: changes nothing"))?;
+        if !find::same_tokens(&render(source, &on, whole), planted)? {
+            return Err(format!(
+                "control {name}: its edits do not give the source it planted before (a fault of this tool)"
+            ));
+        }
+        moving.edits.insert(name.to_owned(), edits);
+    }
+    Ok(moving)
+}
+
+fn quoted(text: &str) -> String {
+    if text.contains('\n') && !text.contains("'''") && !text.contains('\r') {
+        format!("'''\n{}\n'''", text.trim_matches('\n').trim_end())
+    } else if !text.contains(['\'', '\n']) {
+        format!("'{text}'")
+    } else {
+        toml::Value::String(text.to_owned()).to_string()
+    }
+}
+
+/// The file of the control `id`: the comments it had, then its entry.
+fn entry_text(
+    id: &str,
+    old: &str,
+    entry: &ExpectEntry,
+    comments: &[String],
+    edits: &[Edit],
+) -> String {
+    let mut out = String::new();
+    for line in old
+        .lines()
+        .take_while(|l| l.starts_with('#') || l.trim().is_empty())
+    {
+        out.push_str(line);
+        out.push('\n');
+    }
+    for line in comments.iter().flat_map(|c| c.lines()) {
+        if !old.contains(line) {
+            out.push_str(&format!("# {line}\n"));
+        }
+    }
+    let table = format!(
+        "planted_features.expect.{}",
+        toml::Value::String(id.to_owned())
+    );
+    out.push_str(&format!(
+        "[{table}]\nsite = {}\n",
+        toml::Value::String(entry.site().to_owned())
+    ));
+    if entry.by() == RefusedBy::Compiler {
+        out.push_str("by = \"compiler\"\n");
+    }
+    for edit in edits {
+        out.push_str(&format!(
+            "[[{table}.edit]]\nfile = \"{}\"\n",
+            edit.file.display()
+        ));
+        for (key, value) in [
+            ("fn", &edit.function),
+            ("before", &edit.before),
+            ("after", &edit.after),
+        ] {
+            if let Some(value) = value {
+                out.push_str(&format!("{key} = \"{value}\"\n"));
+            }
+        }
+        if let Some(replace) = &edit.replace {
+            out.push_str(&format!("replace = {}\n", quoted(replace)));
+        }
+        out.push_str(&format!("with = {}\n", quoted(&edit.with)));
+    }
+    out
+}
+
+/// `convert-planted`: moves the chosen controls of the workspace out of its source. Writes nothing unless every file
+/// converts; `dry` writes nothing at all.
+pub fn convert_planted(manifest: &Path, choice: &Choice<'_>, dry: bool) -> Result<()> {
+    let loaded = config::load(manifest)?;
+    let planted_config = &loaded.config.planted_features;
+    let prefix = planted_config
+        .prefix
+        .as_deref()
+        .context("no [planted_features] prefix")?;
+    let key = &planted_config.cfg_key;
+    let packages = cargo::workspace_packages(&loaded.root)?;
+    let known = planted::mutants(&loaded.root, &packages, prefix, planted_config)?;
+    let unknown: Vec<_> = choice
+        .ids
+        .iter()
+        .filter(|id| !known.iter().any(|m| &m.id == *id))
+        .collect();
+    anyhow::ensure!(unknown.is_empty(), "no planted controls: {unknown:?}");
+    let mut texts = BTreeMap::new();
+    let mut entries: BTreeMap<String, (Vec<Edit>, Vec<String>)> = BTreeMap::new();
+    let mut problems = Vec::new();
+    let real_root = loaded.root.canonicalize()?;
+    for package in &packages {
+        let inline: BTreeMap<&str, &str> = known
+            .iter()
+            .filter(|m| m.package == package.name && m.edits.is_empty())
+            .map(|m| (m.control(), m.id.as_str()))
+            .collect();
+        if inline.is_empty() {
+            continue;
+        }
+        for (path, source) in planted::sources(&package.root, key)? {
+            let file = path.strip_prefix(&real_root).unwrap_or(&path).to_path_buf();
+            let whole = choice.packages.contains(&package.name) || choice.files.contains(&file);
+            let here: BTreeSet<&str> = inline
+                .iter()
+                .filter(|(name, id)| {
+                    source.contains(&format!("\"{name}\"")) && (whole || choice.ids.contains(**id))
+                })
+                .map(|(name, _)| *name)
+                .collect();
+            if here.is_empty() {
+                continue;
+            }
+            match convert_file(&file, &source, &here, key) {
+                Err(why) => problems.push(format!("{}: {why}", file.display())),
+                Ok(moving) => {
+                    texts.insert(path, moving.new);
+                    for (name, edits) in moving.edits {
+                        let id = inline[name.as_str()].to_owned();
+                        let comments = moving.comments.get(&name).cloned().unwrap_or_default();
+                        let entry = entries.entry(id).or_default();
+                        entry.0.extend(edits);
+                        entry.1.extend(comments);
+                    }
+                }
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    for (id, (edits, comments)) in &entries {
+        let (Some(entry), Some(path)) = (
+            planted_config.expect.get(id),
+            planted_config.expect_files.get(id),
+        ) else {
+            problems.push(format!(
+                "control {id} has no file of its own in an `include` directory"
+            ));
+            continue;
+        };
+        let old =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        files.insert(path.clone(), entry_text(id, &old, entry, comments, edits));
+    }
+    anyhow::ensure!(
+        problems.is_empty(),
+        "nothing written:\n  {}",
+        problems.join("\n  ")
+    );
+    let (gone, count) = (
+        texts.len(),
+        entries.values().map(|e| e.0.len()).sum::<usize>(),
+    );
+    if !dry {
+        for (path, text) in texts.iter().chain(&files) {
+            std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
+        }
+    }
+    println!(
+        "{} controls ({count} edits) {} {gone} source files; the clean and every planted source are the same as before, by tokens",
+        entries.len(),
+        if dry { "would leave" } else { "left" },
+    );
+    Ok(())
+}
+
+/// The text of `file` at the commit `at`, `None` when it was not there.
+fn text_at(root: &Path, at: &str, file: &Path) -> Result<Option<String>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["show", &format!("{at}:./{}", file.display())])
+        .output()
+        .context("running git show")?;
+    Ok(output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
+}
+
+/// `kept --since REF`: every control that REF's `include` directories define is still there with the same site and the
+/// same check, or `retired` (lines `control-retired: <id>, <reason>`) names it; and where a control left the source since
+/// and its file is otherwise the same, it plants the same source as at REF.
+pub fn kept(manifest: &Path, since: &str, retired: Option<&Path>) -> Result<()> {
+    let LoadedConfig { root, config } = config::load(manifest)?;
+    let retired = retired
+        .map(|file| {
+            std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let retired: BTreeSet<&str> = retired
+        .lines()
+        .filter_map(|line| {
+            let (id, reason) = line
+                .trim()
+                .strip_prefix("control-retired:")?
+                .split_once(',')?;
+            (!reason.trim().is_empty()).then(|| id.trim())
+        })
+        .collect();
+    let commit = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{since}^{{commit}}"),
+        ])
+        .output()
+        .context("running git rev-parse")?;
+    anyhow::ensure!(commit.status.success(), "--since {since}: no such commit");
+    let key = &config.planted_features.cfg_key;
+    let (mut problems, mut same, mut moved, mut gone, mut unread) =
+        (Vec::new(), 0, 0, 0, Vec::new());
+    for directory in &config.include {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args([
+                "ls-tree",
+                "--name-only",
+                since,
+                &format!("./{}/", directory.display()),
+            ])
+            .output()
+            .context("running git ls-tree")?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for file in String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|f| f.ends_with(".toml"))
+        {
+            let text = text_at(&root, since, Path::new(file))?
+                .with_context(|| format!("reading {since}:{file}"))?;
+            for (id, old) in config::included(&text).with_context(|| format!("{since}:{file}"))? {
+                let Some(new) = config.planted_features.expect.get(&id) else {
+                    if retired.contains(id.as_str()) {
+                        gone += 1;
+                    } else {
+                        problems.push(format!("control {id} is gone, and no line `control-retired: {id}, <reason>` says so"));
+                    }
+                    continue;
+                };
+                if (old.site(), old.by()) != (new.site(), new.by()) {
+                    problems.push(format!(
+                        "control {id}: refused at {} by {:?} before, now at {} by {:?}",
+                        old.site(),
+                        old.by(),
+                        new.site(),
+                        new.by()
+                    ));
+                }
+                same += 1;
+                if !old.edits().is_empty() || new.edits().is_empty() {
+                    continue;
+                }
+                let name = id.split_once('.').map_or(id.as_str(), |(_, name)| name);
+                match same_plant(&root, since, name, new.edits(), key) {
+                    Ok(true) => moved += 1,
+                    Ok(false) => unread.push(id),
+                    Err(why) => problems.push(format!("control {id}: {why}")),
+                }
+            }
+        }
+    }
+    anyhow::ensure!(
+        problems.is_empty(),
+        "since {since}:\n  {}",
+        problems.join("\n  ")
+    );
+    println!("since {since}: {same} controls kept with their sites, {gone} retired; {moved} left the source and plant what they planted");
+    if !unread.is_empty() {
+        println!(
+            "not compared, their files changed otherwise too: {}",
+            unread.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// Whether the control `name`, behind the cfg at `since`, planted the source that `edits` plant now. `Ok(false)`: the
+/// clean source changed since, so the two cannot be compared.
+fn same_plant(
+    root: &Path,
+    since: &str,
+    name: &str,
+    edits: &[Edit],
+    key: &str,
+) -> Result<bool, String> {
+    let planted = edits::plant(edits, |file| planted::read(root, file))?;
+    for (file, now) in planted {
+        let old = text_at(root, since, &file).map_err(|e| e.to_string())?;
+        let old = old.ok_or(format!("{} was not there", file.display()))?;
+        let nodes = nodes(&old, key)?;
+        let mut all = BTreeSet::new();
+        for attribute in nodes.iter().flat_map(|n| &n.attributes) {
+            attribute.predicate.controls(&mut all);
+        }
+        // What stands in the source now decides which controls left it: only those are off.
+        let clean = planted::read(root, &file)?;
+        let left: BTreeSet<&str> = all
+            .into_iter()
+            .filter(|c| !clean.contains(&format!("\"{c}\"")))
+            .collect();
+        let whole = (0, old.len());
+        if !find::same_tokens(
+            &render(&old, &cuts(&nodes, &left, None, key), whole),
+            &clean,
+        )? {
+            return Ok(false);
+        }
+        if !find::same_tokens(
+            &render(&old, &cuts(&nodes, &left, Some(name), key), whole),
+            &now,
+        )? {
+            return Err(format!(
+                "{}: its edits do not plant what the source held",
+                file.display()
+            ));
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "verus_mutant";
+
+    fn on(name: &str) -> String {
+        format!("#[cfg(all(feature = \"mutant\", {KEY} = \"{name}\"))]")
+    }
+
+    fn off(name: &str) -> String {
+        format!("#[cfg(not(all(feature = \"mutant\", {KEY} = \"{name}\")))]")
+    }
+
+    fn convert(source: &str, names: &[&str]) -> Moving {
+        convert_file(
+            Path::new("x.rs"),
+            source,
+            &names.iter().copied().collect(),
+            KEY,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_block_in_place_of_another_becomes_one_edit_in_its_function() {
+        let source = format!(
+            "verus! {{\n\nfn f(n: u64) -> bool {{\n    // Planted control `mut-a`: takes everything.\n    {}\n    let r = n > 4;\n    {}\n    let r = true;\n    r\n}}\n\n}}\n",
+            off("mut-a"),
+            on("mut-a")
+        );
+        let moving = convert(&source, &["mut-a"]);
+        assert_eq!(
+            moving.new,
+            "verus! {\n\nfn f(n: u64) -> bool {\n    let r = n > 4;\n    r\n}\n\n}\n"
+        );
+        let [edit] = moving.edits["mut-a"].as_slice() else {
+            panic!("{:?}", moving.edits)
+        };
+        assert_eq!(edit.function.as_deref(), Some("f"));
+        assert_eq!(edit.replace.as_deref(), Some("let r = n > 4;"));
+        assert_eq!(edit.with, "let r = true;");
+        assert_eq!(
+            moving.comments["mut-a"],
+            ["Planted control `mut-a`: takes everything."]
+        );
+    }
+
+    #[test]
+    fn a_planted_function_goes_next_to_its_neighbour_and_a_statement_before_the_next_line() {
+        let source = format!(
+            "verus! {{\nproof fn a() {{\n    one();\n    {}\n    assume(false);\n    two();\n}}\n\n{}\nproof fn control_b() {{\n    a();\n    assert(false);\n}}\n\nproof fn c() {{\n}}\n}}\n",
+            on("mut-s"),
+            on("mut-b")
+        );
+        let moving = convert(&source, &["mut-b", "mut-s"]);
+        let item = &moving.edits["mut-b"][0];
+        assert!(
+            item.before.as_deref() == Some("c") || item.after.as_deref() == Some("a"),
+            "{item:?}"
+        );
+        assert!(item.with.starts_with("proof fn control_b()"));
+        let statement = &moving.edits["mut-s"][0];
+        assert_eq!(statement.function.as_deref(), Some("a"));
+        assert_eq!(
+            statement.with,
+            "    assume(false);\n    two();\n".trim_start()
+        );
+    }
+
+    #[test]
+    fn arms_clauses_and_parameters_move_and_another_control_stays() {
+        let source = format!(
+            "fn g(x: u8, {} y: u8) -> u8 {{\n    match x {{\n        {}\n        0 => 1,\n        {}\n        0 => 2,\n        _ => 3,\n    }}\n}}\n",
+            on("mut-p"),
+            off("mut-m"),
+            on("mut-m")
+        );
+        let moving = convert(&source, &["mut-m"]);
+        assert!(
+            moving.new.contains("mut-p") && !moving.new.contains("mut-m"),
+            "{}",
+            moving.new
+        );
+        assert_eq!(moving.edits["mut-m"][0].with, "0 => 2,");
+        let both = convert(&source, &["mut-m", "mut-p"]);
+        assert!(
+            both.new.starts_with("fn g(x: u8, ) -> u8") || both.new.starts_with("fn g(x: u8,"),
+            "{}",
+            both.new
+        );
+        assert!(!both.new.contains(KEY));
+    }
+
+    #[test]
+    fn what_is_left_of_a_condition_stays() {
+        let source = format!(
+            "fn h() {{\n    {}\n    go();\n    #[cfg(all(verus_keep_ghost, all(feature = \"mutant\", {KEY} = \"mut-g\")))]\n    ghost();\n    end();\n}}\n",
+            "#[cfg(not(any(all(feature = \"mutant\", verus_mutant = \"mut-a\"), all(feature = \"mutant\", verus_mutant = \"mut-g\"))))]"
+        );
+        let moving = convert(&source, &["mut-a", "mut-g"]);
+        assert_eq!(moving.new, "fn h() {\n    go();\n    end();\n}\n");
+        assert!(
+            moving.edits["mut-g"][0]
+                .with
+                .contains("#[cfg(verus_keep_ghost)]"),
+            "{:?}",
+            moving.edits["mut-g"]
+        );
+        assert_eq!(moving.edits["mut-a"][0].with, "");
+    }
+
+    #[test]
+    fn a_control_inside_another_macro_is_refused_by_its_line() {
+        let source = format!("other! {{\n    {}\n    fn a() {{}}\n}}\n", on("mut-a"));
+        let why = convert_file(Path::new("x.rs"), &source, &["mut-a"].into(), KEY)
+            .err()
+            .unwrap();
+        assert!(why.contains("line 2"), "{why}");
+    }
+}

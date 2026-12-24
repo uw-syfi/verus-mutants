@@ -311,7 +311,10 @@ pub fn token_ranges(text: &str) -> Result<Vec<(usize, usize)>, String> {
 pub fn same_tokens(a: &str, b: &str) -> Result<bool, String> {
     let texts = |of: &str| -> Result<Vec<String>, String> {
         let tokens = tokens(of).map_err(|why| format!("has a text that does not lex: {why}"))?;
-        Ok(tokens.iter().map(|t| of[t.start..t.end].to_owned()).collect())
+        Ok(tokens
+            .iter()
+            .map(|t| of[t.start..t.end].to_owned())
+            .collect())
     };
     Ok(texts(a)? == texts(b)?)
 }

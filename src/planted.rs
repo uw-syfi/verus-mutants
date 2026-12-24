@@ -55,7 +55,11 @@ pub fn mutants(
         for name in names {
             // Package names cannot contain `.`, so the id is unambiguous.
             let id = format!("PF-{}.{name}", package.name);
-            if config.expect.get(&id).is_some_and(|e| !e.edits().is_empty()) {
+            if config
+                .expect
+                .get(&id)
+                .is_some_and(|e| !e.edits().is_empty())
+            {
                 problems.push(format!(
                     "control {id} is behind the cfg in the source, and its expect entry holds edits: one of the two"
                 ));
@@ -131,7 +135,10 @@ fn outside(
     let manifest = relative(root, &package.root.join("Cargo.toml"));
     let mut library = None;
     for (id, entry) in &config.expect {
-        let Some(name) = id.strip_prefix(&start).filter(|_| !entry.edits().is_empty()) else {
+        let Some(name) = id
+            .strip_prefix(&start)
+            .filter(|_| !entry.edits().is_empty())
+        else {
             continue;
         };
         if !controls::is_name(name, prefix) {
@@ -157,14 +164,21 @@ fn outside(
         if let Err(why) = edits::plant(entry.edits(), |file| read(root, file)) {
             problems.push(format!("control {id}: {why}"));
         }
-        found.push(control(id.clone(), name.to_owned(), &package.name, &manifest, config));
+        found.push(control(
+            id.clone(),
+            name.to_owned(),
+            &package.name,
+            &manifest,
+            config,
+        ));
     }
     Ok(())
 }
 
 /// The text of the workspace-relative `file`.
 pub fn read(root: &Path, file: &Path) -> Result<String, String> {
-    fs::read_to_string(root.join(file)).map_err(|error| format!("cannot read {}: {error}", file.display()))
+    fs::read_to_string(root.join(file))
+        .map_err(|error| format!("cannot read {}: {error}", file.display()))
 }
 
 /// The controls in the library sources of `package`. Whatever makes one of
@@ -234,7 +248,7 @@ fn names(
 /// The `.rs` files of the package at `package` whose text holds `key`, by real
 /// path. A directory with a manifest of its own is another package's; one with
 /// Cargo's `CACHEDIR.TAG` holds build output.
-fn sources(package: &Path, key: &str) -> Result<BTreeMap<PathBuf, String>> {
+pub fn sources(package: &Path, key: &str) -> Result<BTreeMap<PathBuf, String>> {
     let mut found = BTreeMap::new();
     let walk = WalkDir::new(package).into_iter().filter_entry(|entry| {
         let path = entry.path();
@@ -285,7 +299,8 @@ pub fn check_sites(
             )),
             Some(parsed) => {
                 // A control may plant the very function that must refuse, so its site is looked up in the planted text.
-                let planted = edits::plant(entry.edits(), |file| read(root, file)).unwrap_or_default();
+                let planted =
+                    edits::plant(entry.edits(), |file| read(root, file)).unwrap_or_default();
                 let checked = match planted.get(Path::new(&parsed.file)) {
                     Some(text) => parsed.check_in(text),
                     None => parsed.check(root),

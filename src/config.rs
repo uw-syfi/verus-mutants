@@ -606,6 +606,12 @@ struct IncludedPlanted {
     expect: BTreeMap<String, ExpectEntry>,
 }
 
+/// The entries of the text of an included file.
+pub fn included(text: &str) -> Result<BTreeMap<String, ExpectEntry>> {
+    let file: IncludedFile = toml::from_str(text)?;
+    Ok(file.planted_features.expect)
+}
+
 /// Reads every `*.toml` file of each `include` directory, in name order, into
 /// `planted_features.expect`. One file holds one control, named after it: the
 /// entry for `PF-pkg.mut-x` lives in `PF-pkg.mut-x.toml`, so adding a control
@@ -641,13 +647,12 @@ fn merge_includes(config: &mut Config, config_path: &Path) -> Result<()> {
         for file in files {
             let text =
                 fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-            let included: IncludedFile = toml::from_str(&text).with_context(|| {
+            let entries = included(&text).with_context(|| {
                 format!(
                     "parsing {} (an included file holds only [planted_features.expect])",
                     file.display()
                 )
             })?;
-            let entries = included.planted_features.expect;
             let stem = file
                 .file_stem()
                 .and_then(|stem| stem.to_str())
