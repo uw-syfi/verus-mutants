@@ -695,6 +695,8 @@ fn classify(
             // infrastructure error.
             if output.contains("test result: FAILED") {
                 (Outcome::KilledByTest, first_error(output))
+            } else if only_solver_limits(output) {
+                (Outcome::Timeout, Some(NO_VERDICT.into()))
             } else if let Some(kind) = adapters::proof_failure(output) {
                 (Outcome::KilledByProof, Some(kind.into()))
             } else if adapters::looks_invalid(output) {
@@ -751,13 +753,18 @@ fn classify(
 /// that forges a capability) and a rejecting error lies in that function;
 /// otherwise it is `KilledElsewhere`. A compile error is never evidence for a
 /// proof-refused control, even inside its function: a sabotage that no longer
-/// type-checks tests nothing.
+/// type-checks tests nothing. Nor is the solver's limit reached there: Verus
+/// gave up on the function, which it also does on a correct one, so that is
+/// `Timeout` (no verdict), a failure.
 fn classify_planted(
     root: &std::path::Path,
     output: &str,
     expected: Option<(&crate::site::Site, RefusedBy)>,
 ) -> (Outcome, Option<String>) {
     let (killed, by) = if let Some(kind) = adapters::proof_failure(output) {
+        if expected.is_none() && only_solver_limits(output) {
+            return (Outcome::Timeout, Some(NO_VERDICT.into()));
+        }
         (
             (Outcome::KilledByProof, Some(kind.into())),
             RefusedBy::Proof,
@@ -778,11 +785,13 @@ fn classify_planted(
     let wants_proof = want == RefusedBy::Proof;
     // A header is a compile error only when Verus did not verify the program:
     // once it reports failed obligations, every error is a proof failure, even
-    // one its diagnostic list does not name (rlimit, `by(compute)`).
+    // one its diagnostic list does not name (`by(compute)`), or the solver's
+    // limit, which refuses nothing.
     let verified = adapters::verified_with_errors(output);
     let is_proof = |header: &str| verified || adapters::is_proof_error(header);
-    let (hit, seen) =
-        crate::site::refusal_matches(root, output, site, |header| is_proof(header) == wants_proof);
+    let (hit, seen) = crate::site::refusal_matches(root, output, site, |header| {
+        is_proof(header) == wants_proof && !adapters::is_solver_limit(header)
+    });
     let label = |b: RefusedBy| match b {
         RefusedBy::Proof => "verification",
         RefusedBy::Compiler => "the compiler",
@@ -799,6 +808,11 @@ fn classify_planted(
                 Some("compile error at the site".into()),
             ),
         };
+    }
+    if wants_proof {
+        if let Some(why) = solver_limit_at(root, output, site) {
+            return (Outcome::Timeout, Some(why));
+        }
     }
     let (other, _) =
         crate::site::refusal_matches(root, output, site, |header| is_proof(header) != wants_proof);
@@ -824,6 +838,33 @@ fn classify_planted(
     (Outcome::KilledElsewhere, Some(why))
 }
 
+/// The diagnostic of a run whose only errors are the solver's limit.
+const NO_VERDICT: &str =
+    "the solver's limit (rlimit) was reached and nothing was refused: no verdict";
+
+/// Why a run gives no verdict on `site`: Verus ran into the solver's limit in
+/// that function. `None` when it did not.
+fn solver_limit_at(
+    root: &std::path::Path,
+    output: &str,
+    site: &crate::site::Site,
+) -> Option<String> {
+    let (limit, _) = crate::site::refusal_matches(root, output, site, adapters::is_solver_limit);
+    limit.then(|| {
+        format!("the solver's limit (rlimit) was reached in {site}: no verdict, neither proved nor refused")
+    })
+}
+
+/// Whether every located error of `output` is the solver's limit, and there is
+/// one: the run refused nothing.
+fn only_solver_limits(output: &str) -> bool {
+    let errors = crate::site::error_spans(output);
+    !errors.is_empty()
+        && errors
+            .iter()
+            .all(|(header, _, _)| adapters::is_solver_limit(header))
+}
+
 /// The site a manual Verus mutant must fail at (`expect`), if it has one.
 fn manual_site(mutant: &Mutant) -> Option<crate::site::Site> {
     let manual_verus =
@@ -837,8 +878,9 @@ fn manual_site(mutant: &Mutant) -> Option<crate::site::Site> {
 /// A manual Verus mutant with an expected site is killed only by a failed
 /// proof obligation located in that function. A proof failure only in other
 /// functions is `KilledElsewhere` (the check the mutant targets may be dead
-/// while another one happens to fail); a compile error is `Invalid` (the
-/// mutant tests nothing); a passing build is `Survived`.
+/// while another one happens to fail); the solver's limit reached there is
+/// `Timeout` (no verdict); a compile error is `Invalid` (the mutant tests
+/// nothing); a passing build is `Survived`.
 fn classify_at_site(
     root: &std::path::Path,
     output: &str,
@@ -852,13 +894,16 @@ fn classify_at_site(
         };
     };
     // Once Verus reports failed obligations, every located error is a proof
-    // failure, listed diagnostic or not (rlimit, `by(compute)`).
+    // failure, listed diagnostic or not (`by(compute)`), or the solver's limit.
     let verified = adapters::verified_with_errors(output);
     let (hit, seen) = crate::site::refusal_matches(root, output, site, |header| {
-        verified || adapters::is_proof_error(header)
+        (verified || adapters::is_proof_error(header)) && !adapters::is_solver_limit(header)
     });
     if hit {
         return (Outcome::KilledByProof, Some(kind.into()));
+    }
+    if let Some(why) = solver_limit_at(root, output, site) {
+        return (Outcome::Timeout, Some(why));
     }
     let at = if seen.is_empty() {
         "no located error".to_owned()
@@ -1164,8 +1209,19 @@ mod tests {
             classify(dir.path(), &m, Some(0), false, "").0,
             Outcome::Survived
         );
-        // Without `expect`, any proof failure kills, as before.
+        // Negative control: the solver's limit at the site refuses nothing.
+        let limit =
+            |line: usize| at(line).replace("assertion failed", "Resource limit (rlimit) exceeded");
+        assert_eq!(run(&limit(2)).0, Outcome::Timeout, "rlimit at the site");
+        assert_eq!(run(&limit(6)).0, Outcome::KilledElsewhere);
+        // Without `expect`, any proof failure kills, as before; a limit does not.
         m.oracle.expected_pattern = None;
+        let run = |out: &str| classify(dir.path(), &m, Some(1), false, out);
+        assert_eq!(run(&limit(2)).0, Outcome::Timeout);
+        assert_eq!(
+            run(&format!("{}{}", limit(2), at(6))).0,
+            Outcome::KilledByProof
+        );
         assert_eq!(
             classify(dir.path(), &m, Some(1), false, &at(6)).0,
             Outcome::KilledByProof
@@ -1287,11 +1343,30 @@ mod tests {
             "rlimit is no compile error"
         );
         m.oracle.refused_by = None;
+        // Negative control: Verus gave up at the site. It refused nothing, so
+        // the control has no verdict, whatever else failed elsewhere.
+        let (outcome, why) = run(&m, rlimit);
+        assert_eq!(outcome, Outcome::Timeout, "rlimit at the site");
+        assert!(why.unwrap().contains("no verdict"));
+        let named = rlimit.replace("Resource", "function body check: Resource");
+        assert_eq!(run(&m, &named).0, Outcome::Timeout, "Verus names the query");
         assert_eq!(
-            run(&m, rlimit).0,
-            Outcome::KilledByProof,
-            "rlimit at the site is a proof refusal"
+            run(&m, &format!("{rlimit}{}", at(6))).0,
+            Outcome::Timeout,
+            "a proof failure in another function does not vouch for it"
         );
+        assert_eq!(
+            run(&m, &format!("{rlimit}{}", at(2))).0,
+            Outcome::KilledByProof,
+            "a failed obligation at the site is a refusal, beside a limit too"
+        );
+        assert_eq!(
+            run(&m, &rlimit.replace(":2:5", ":6:5")).0,
+            Outcome::KilledElsewhere,
+            "a limit in another function"
+        );
+        let zero = "verification results:: 0 verified, 0 errors\n";
+        assert_eq!(run(&m, zero).0, Outcome::InfrastructureFailure);
         assert_eq!(
             run(&m, "error: Package `app` does not have the feature `x`\n").0,
             Outcome::InfrastructureFailure
@@ -1302,6 +1377,7 @@ mod tests {
             Outcome::KilledByProof,
             "no expected site: any rejection counts, as before"
         );
+        assert_eq!(run(&m, rlimit).0, Outcome::Timeout, "but a limit is none");
     }
 
     #[test]

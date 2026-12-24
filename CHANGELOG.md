@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.3
+
+- The solver's limit (`Resource limit (rlimit) exceeded`) is never a kill. Verus gave up on the function, as it also does
+  on a correct one, so the mutant was not refused. A planted control or manual mutant whose expected function ran into it, with no failed
+  obligation there, and a mutant without an expected site whose only errors are such limits, are `timeout` (no verdict),
+  which fails the run. Until now each counted as `killed-by-proof`.
+
 ## 0.8.2
 
 - `[verification] vacuity_before_reveals = ["path.rs::name", ..]`: the vacuity probes of these functions go before the

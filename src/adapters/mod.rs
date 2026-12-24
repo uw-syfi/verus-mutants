@@ -56,9 +56,16 @@ pub fn is_proof_error(header: &str) -> bool {
     v2026::is_proof_error(header)
 }
 
+/// Whether one diagnostic header reports the solver's resource limit: no
+/// verdict on the function, neither proved nor refused.
+pub fn is_solver_limit(header: &str) -> bool {
+    v2026::is_solver_limit(header)
+}
+
 /// Whether `output` shows Verus verifying the program and failing an
 /// obligation: every error it reports is then a proof failure, listed
-/// diagnostic or not (rlimit, `by(compute)`).
+/// diagnostic or not (`by(compute)`), or the solver's limit
+/// (`is_solver_limit`), never a compile error.
 pub fn verified_with_errors(output: &str) -> bool {
     v2026::verified_with_errors(output)
 }
