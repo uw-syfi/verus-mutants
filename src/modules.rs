@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use verus_syn::{Expr, ExprLit, Item, ItemMod, Lit, Meta};
+use verus_syn::{Expr, ExprLit, Item, Lit, Meta};
 
 use crate::gate;
 
@@ -159,7 +159,7 @@ fn declared(
         match item {
             Item::Mod(node) if built && gate::left_out(&node.attrs) => {}
             Item::Mod(node) => {
-                let name = name(node);
+                let name = gate::module_name(node);
                 let mut below = path.to_vec();
                 below.push(name.clone());
                 let mapped = path_attribute(&node.attrs);
@@ -207,11 +207,6 @@ fn declared(
             _ => {}
         }
     }
-}
-
-/// The name of the module `node` declares.
-pub fn name(node: &ItemMod) -> String {
-    gate::name(&node.ident.to_string()).to_owned()
 }
 
 fn path_attribute(attributes: &[verus_syn::Attribute]) -> Option<String> {

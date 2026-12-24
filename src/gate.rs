@@ -7,7 +7,7 @@
 
 use proc_macro2::{Delimiter, Group, Ident, TokenStream, TokenTree};
 use verus_syn::punctuated::Punctuated;
-use verus_syn::{Attribute, Expr, Lit, Meta, Token};
+use verus_syn::{Attribute, Expr, ItemMod, Lit, Meta, Token};
 
 /// The words `verus_syn` reads as keywords and rustc as names (`exec: u64` is an ordinary parameter).
 const VERUS_WORDS: &[&str] = &[
@@ -80,6 +80,11 @@ pub fn parse(source: &str) -> verus_syn::Result<verus_syn::File> {
 /// The name behind an identifier of a `parse`d file.
 pub fn name(ident: &str) -> &str {
     ident.strip_prefix("r#").unwrap_or(ident)
+}
+
+/// The name of the module `node` declares.
+pub fn module_name(node: &ItemMod) -> String {
+    name(&node.ident.to_string()).to_owned()
 }
 
 fn as_names(tokens: TokenStream) -> TokenStream {

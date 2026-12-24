@@ -20,7 +20,6 @@ use crate::cargo::WorkspacePackage;
 use crate::config::{Config, ManualOracleConfig, OperatorsConfig};
 use crate::gate;
 use crate::model::{Campaign, Mutant, OracleKind, OracleSpec};
-use crate::modules;
 
 pub fn automatic_mutants(
     root: &Path,
@@ -141,7 +140,7 @@ struct VerusMacroVisitor<'a> {
 impl<'ast> Visit<'ast> for VerusMacroVisitor<'_> {
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
         if !is_cfg_gated(&node.attrs) {
-            self.inline.push(modules::name(node));
+            self.inline.push(gate::module_name(node));
             visit::visit_item_mod(self, node);
             self.inline.pop();
         }
@@ -654,7 +653,7 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
         if !self.gated(&node.attrs) {
             let outer = std::mem::replace(&mut self.needs_package, true);
-            self.inline.push(modules::name(node));
+            self.inline.push(gate::module_name(node));
             visit::visit_item_mod(self, node);
             self.inline.pop();
             self.needs_package = outer;
