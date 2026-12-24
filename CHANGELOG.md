@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.0
+
+- A planted control is a value of one compiler cfg behind one Cargo feature:
+  `all(feature = "mutant", coral_mut = "mut-x")`. Cargo features named `mut-*` are no controls any more, so adding a
+  control edits no manifest. `[planted_features] cfg_key` names the cfg (default `coral_mut`); in commands `{control}`
+  replaces `{feature}`, which is now refused.
+- `list` reads the controls from the library sources and refuses every other form of the cfg, a control no control run
+  compiles, one in a package without `mutant = []`, and a name without its entry or an entry without its name. The JSON
+  fields are unchanged.
+- Every planted command holds its package's Cargo slot under a lock and forgets it, so no command can replay another's
+  build, also when several processes share a target directory. An exit 0 that verified nothing, or whose slot is not
+  found, is an infrastructure failure. No source file is touched, and clean builds stay cache hits. The baseline runs
+  with the switch on. `rebuild_baseline` is gone.
+- Planted controls build in the target directory `cargo metadata` names, which also honours Cargo config files.
+- The log line of a control is `planted <package>: <control>`.
+
 ## 0.8.4
 
 - `cargo verus-mutants plain`: edits of the code outside `verus!`, which no proof reads, judged by test suites. `[plain_code]`

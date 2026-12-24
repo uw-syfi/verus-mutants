@@ -111,6 +111,7 @@ fn walk(root: &Path, built: bool, mut visit: impl FnMut(&Path, &[String]) -> boo
         }
         let Some(syntax) = fs::read_to_string(&at.file)
             .ok()
+            .filter(|text| says_mod(text))
             .and_then(|text| gate::parse(&text).ok())
         else {
             continue;
@@ -125,6 +126,14 @@ fn walk(root: &Path, built: bool, mut visit: impl FnMut(&Path, &[String]) -> boo
             &mut open,
         );
     }
+}
+
+/// Whether the word `mod` is in `text`. A file without it declares no module, so it need not be parsed.
+fn says_mod(text: &str) -> bool {
+    let part = |c: Option<char>| c.is_some_and(|c| c == '_' || c.is_alphanumeric());
+    text.match_indices("mod").any(|(at, word)| {
+        !part(text[..at].chars().next_back()) && !part(text[at + word.len()..].chars().next())
+    })
 }
 
 /// Adds the files `items` declare. `here`: the directory a `#[path]` is
@@ -219,6 +228,22 @@ mod tests {
             fs::write(file, text).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn the_word_mod_is_found_wherever_a_declaration_has_it() {
+        for text in [
+            "mod a;",
+            "pub mod a { }",
+            "x;mod\ta;",
+            "pub(crate) mod/**/a;",
+            "modern; mod\na;",
+        ] {
+            assert!(says_mod(text), "{text}");
+        }
+        for text in ["", "modern", "a_mod", "model::x", "mod_a", "élmod"] {
+            assert!(!says_mod(text), "{text}");
+        }
     }
 
     #[test]

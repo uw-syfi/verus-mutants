@@ -57,7 +57,7 @@ fn set_feature_prefix(
     let prefix = loaded.config.planted_features.prefix.as_deref();
     anyhow::ensure!(
         prefix.is_none_or(|p| !p.is_empty()),
-        "the planted feature prefix must not be empty"
+        "the prefix of planted controls must not be empty"
     );
     anyhow::ensure!(
         selection != Selection::PlantedOnly || prefix.is_some(),

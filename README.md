@@ -70,7 +70,9 @@ src/discover.rs     Verus parsing and automatic operators
 src/gate.rs         what the build of the tests holds: parser and cfgs
 src/plain.rs        the `plain` campaign's files, shares and draw
 src/suites.rs       test suites asked about one edit of plain code
-src/planted.rs      planted Cargo-feature controls and their diff scope
+src/planted.rs      planted controls: the checks of `list` and their diff scope
+src/controls.rs     the form of a planted control in the source
+src/slots.rs        Cargo's fingerprint slots: one command at a time, no replay
 src/site.rs         where a planted control was refused, and its expected site
 src/materialize.rs  isolated copies and guarded source edits
 src/oracle.rs       oracle commands and result classification
@@ -395,29 +397,38 @@ every function of the group has one. `--group NAME` and `--shard K/N` split a ru
 their reports as one. `--deadline-seconds N` starts no edit that could end later and reports the rest as not run.
 `--worker-root DIR` keeps the build across runs. `--list` prints the edits and runs nothing.
 
-### Planted features
+### Planted controls
 
-Projects often keep hand-written negative controls as Cargo features: code
-behind `#[cfg(feature = "mut-skip-check")]` that breaks a property the proofs
-claim, so building the package with that feature must fail. If one ever
-builds, the specification no longer rules the sabotage out (it became
-vacuous, or the proof stopped depending on it). `--feature-prefix PREFIX` (or
-`[planted_features] prefix`) adds one mutant per `(package, feature)` whose
-feature name starts with `PREFIX`; `--planted-only` runs just those:
+Projects often keep hand-written negative controls: a defect in the source that breaks a property the proofs claim, so
+building the package with it on must fail. If one ever builds, the specification no longer rules the defect out (it
+became vacuous, or the proof stopped depending on it). A control is a value of one compiler cfg, behind one Cargo
+feature:
+
+```rust
+#[cfg(not(all(feature = "mutant", coral_mut = "mut-skip-check")))]
+fn checked(..) { .. }
+#[cfg(all(feature = "mutant", coral_mut = "mut-skip-check"))]
+fn checked(..) { .. the defect .. }
+```
+
+Its package declares `mutant = []` under `[features]`, once for all its controls, so adding a control edits no manifest.
+`[planted_features] prefix` (or `--feature-prefix PREFIX`) turns the campaign on and is what every name starts with;
+`--planted-only` runs just the controls:
 
 ```sh
-cargo verus-mutants list --planted-only --feature-prefix mut-
-cargo verus-mutants run --planted-only --feature-prefix mut-
-cargo verus-mutants run --planted-only --feature-prefix mut- --in-diff origin/main
-cargo verus-mutants run --planted-only --feature-prefix mut- -p my-crate
+cargo verus-mutants list --planted-only
+cargo verus-mutants run --planted-only
+cargo verus-mutants run --planted-only --in-diff origin/main
+cargo verus-mutants run --planted-only -p my-crate
 ```
 
 ```toml
 [planted_features]
 prefix = "mut-"
-# Defaults shown; {feature} is the planted feature.
-command = ["cargo", "verus", "build", "-p", "{package}", "--features", "{feature}"]
-baseline_command = ["cargo", "verus", "build", "-p", "{package}"]
+# Defaults shown; {control} is the control's name, {cfg_key} the cfg's.
+cfg_key = "coral_mut"
+command = ["cargo", "verus", "build", "-p", "{package}", "--features", "mutant", "--", "--cfg", '{cfg_key}="{control}"']
+baseline_command = ["cargo", "verus", "build", "-p", "{package}", "--features", "mutant"]
 # Optional: every control must name where it is refused (see below).
 require_sites = false
 
@@ -429,19 +440,45 @@ require_sites = false
 "PF-my-crate.mut-forge-type" = { site = "my-crate/src/cap.rs::use_token", by = "compiler" }
 ```
 
-A planted feature edits no file, so these run one at a time in place: in the
-project's own tree and Cargo target directory (`CARGO_TARGET_DIR`, else
-`target/`), where an already-built workspace keeps every dependency warm.
-`--jobs` applies to the source-editing campaigns. Each package first builds
-clean once with `baseline_command`, which must succeed.
+`list` and `run` read the controls from the library sources: the files the library root reaches by `mod` declarations.
+They read Rust tokens, so comments, documentation and strings never count and macro bodies do. They refuse, naming every
+place:
 
-A planted feature passes only when the build fails for a recognized reason:
+- the cfg in any form but `all(feature = "mutant", coral_mut = "mut-x")` inside a `cfg`, `cfg_attr` or `cfg!`, with a
+  plain string of the prefix and then `[a-z0-9-]+`. The value alone then turns nothing on;
+- the cfg in a `.rs` file of the package that its library does not reach (tests, examples, benchmarks, binaries, files
+  nobody mounts): no control run compiles it;
+- a control in a package without `mutant = []`;
+- an `expect` entry whose control is not in that package's library and, with `require_sites`, a control without an entry.
+
+A control edits no file, so these run one at a time in place: in the project's own tree and Cargo's target directory
+(`CARGO_TARGET_DIR`, a Cargo config file, else `target/`), where an already-built workspace keeps every dependency warm.
+`--jobs` applies to the source-editing campaigns. Each package is first built once with `baseline_command`: the switch
+on, no control. It must succeed.
+
+#### Which build a result belongs to
+
+All controls of a package share one of Cargo's fingerprint slots, since Cargo hashes the feature but not what comes after
+`--`. After a command that exits 0 that slot is fresh, and Cargo would replay it for the next control: exit 0, nothing
+verified. The tool therefore holds the package's slot for each command (a lock file in the target directory, so runs of
+several processes on one target directory take turns), deletes what an earlier run left in it before the command, and
+deletes what the command left after an exit 0. No source file is touched, and the clean builds of the package and of its
+dependents stay cache hits.
+
+It fails closed. An exit 0 is an `infrastructure-failure` when a `cargo verus` command without `--no-verify` printed no
+`verification results::` line, or when it left any other number of slots than one (Cargo's layout changed, or
+`CARGO_BUILD_BUILD_DIR` moves the build directory). A `baseline_command` that is not `cargo`, for example an `echo` that
+says where the package was verified, only has to exit 0.
+
+#### What counts as refused
+
+A control passes only when the build fails for a recognized reason:
 `killed-by-proof` (a failed Verus obligation, as for other mutants) or
 `killed-by-compiler` (a compiler error located in a `.rs` file: rustc's type,
 borrow and ownership checks, or Verus's mode and visibility checks, for
 controls that forge a capability or misuse a value). A clean build is `survived`
-and fails the run. Any other failure, such as an unknown feature (a typo in a
-control's name), a manifest error or a missing tool, is an
+and fails the run. Any other failure, such as a manifest error or a missing
+tool, is an
 `infrastructure-failure` and also fails the run: it is never counted as a kill.
 
 The solver's limit (`Resource limit (rlimit) exceeded`) at the expected site is
@@ -456,7 +493,7 @@ be dead. `[planted_features.expect]` names where each control must be refused:
 of one name. Before any build, every entry must name one function of a file
 that exists and parses, and a control that exists; same-named items of one
 identity that are each under a `#[cfg]` (the guarded body and the swapped one
-a planted feature turns on) count as one function. A plain entry must be refused
+a control turns on) count as one function. A plain entry must be refused
 by verification (a failed obligation); an entry with `by = "compiler"` must be
 refused by rustc or Verus's mode and visibility checks. A control refused by
 the other check is `killed-elsewhere` even inside its function: a sabotage
@@ -498,8 +535,8 @@ package:
 
 ```toml
 [planted_features]
-scoped_command = ["cargo", "verus", "build", "-p", "{package}", "--features", "{feature}",
-                  "--fwd-verus-args-to", "roots", "--", "--verify-module", "{site_module}"]
+scoped_command = ["cargo", "verus", "build", "-p", "{package}", "--features", "mutant", "--fwd-verus-args-to", "roots",
+                  "--", "--cfg", '{cfg_key}="{control}"', "--verify-module", "{site_module}"]
 ```
 
 `{site_module}` is the module path of the site's file below its package's
@@ -515,32 +552,22 @@ verdict stands: a refusal that Verus reports at the site while verifying
 another module (a trait's `ensures`, whose obligation is checked at an impl
 in another module), a clean build, a refusal elsewhere, an unknown module or a
 timeout. A dead control is therefore never passed by the scoped run. The
-fallback costs one extra scoped run, and the log holds both outputs. When the
-scoped build succeeded, the site's file gets a new modification time (content
-unchanged) first, so Cargo cannot replay that build as the whole-package run
-(Cargo's fingerprint may not include the extra Verus arguments).
-
-#### Rebuilding before the baseline
-
-`rebuild_baseline = true` gives the package's crate root (`src/lib.rs`, else
-`src/main.rs`) a new modification time, content unchanged, before its
-baseline runs. Use it when the baseline command can find the package fresh
-from a build that did not verify it: `cargo verus focus` builds dependencies
-without verifying them, and Cargo then counts that build as fresh for a later
-`focus` on the package itself. A package with neither file is an error.
+fallback costs one extra scoped run, and the log holds both outputs. Only a scoped
+run that exited 0 and cannot be judged (see above) ends there, as the control's
+`infrastructure-failure`.
 
 #### Profiles
 
-`[planted_features.profiles.NAME]` sets any of `command`, `baseline_command`,
-`scoped_command` and `rebuild_baseline`; `run --planted-profile NAME` uses them instead of the
+`[planted_features.profiles.NAME]` sets any of `command`, `baseline_command`
+and `scoped_command`; `run --planted-profile NAME` uses them instead of the
 top-level ones. A project can keep one configuration for a pre-merge run that
 verifies only each control's package and a post-merge run that verifies its
 dependencies too. An unknown profile name or key is an error.
 
-With `--in-diff REF` or `--file`, a planted feature is in scope when its
+With `--in-diff REF` or `--file`, a control is in scope when its
 package, or a workspace package it depends on, owns a changed file. A change
 to a build input outside every package (`Cargo.toml`, `Cargo.lock`,
-`rust-toolchain*`, `.cargo/`) keeps every planted feature. A diff with no
+`rust-toolchain*`, `.cargo/`) keeps every control. A diff with no
 mutant in scope succeeds with nothing to run.
 
 ### Redundancy campaign
@@ -653,7 +680,7 @@ Results have distinct meanings:
   proof diagnostic.
 - `killed-by-test` or `killed-by-policy`: a configured dynamic or structural
   oracle rejected it.
-- `killed-by-compiler`: the compiler rejected a planted feature with an error
+- `killed-by-compiler`: the compiler rejected a planted control with an error
   located in a source file.
 - `survived`: the oracle accepted the mutant. This is the result to inspect.
 - `redundant`: a redundancy-operator mutant that still verified (see above).

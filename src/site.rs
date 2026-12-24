@@ -58,7 +58,7 @@ fn names(function: &str, f: &FnSpan) -> bool {
 /// out: exactly one, or several same-named items of one identity
 /// (`Type::method`, or a free function) that are each under a `#[cfg]`. Those
 /// are alternatives of one function, such as the guarded body and the swapped
-/// one a planted feature turns on, so together they are one site.
+/// one a control turns on, so together they are one site.
 pub fn named<'a>(fns: &'a [FnSpan], function: &str) -> Result<Vec<&'a FnSpan>, String> {
     let found: Vec<&FnSpan> = fns.iter().filter(|f| names(function, f)).collect();
     let identity = |f: &FnSpan| f.qualified.clone().unwrap_or_else(|| f.name.clone());
