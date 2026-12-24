@@ -121,7 +121,11 @@ dependencies = [
 
 [[package]]
 name = "cargo-verus-mutants"
+<<<<<<< HEAD
 version = "0.9.2"
+=======
+version = "0.9.1"
+>>>>>>> origin/main
 dependencies = [
  "anyhow",
  "cargo_metadata",

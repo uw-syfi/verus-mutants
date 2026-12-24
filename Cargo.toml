@@ -1,6 +1,10 @@
 [package]
 name = "cargo-verus-mutants"
+<<<<<<< HEAD
 version = "0.9.2"
+=======
+version = "0.9.1"
+>>>>>>> origin/main
 edition = "2021"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"

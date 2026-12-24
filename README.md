@@ -629,7 +629,8 @@ are inserted at once and one verification runs, without a clean baseline first (
 `baseline_command`, `command`; it may scope to the probed functions' modules with
 `{module}`, since callers do not bear on the question: where the crate mounts the
 file, then the inline modules around the function (`pub mod x { .. }`), each named
-once; in the crate root `--verify-module {module}` becomes
+once (a module inside a function's body is not supported: its file's probes get
+no verdict); in the crate root `--verify-module {module}` becomes
 `--verify-root`). Verus checks each
 function on its own, so each probe is judged only by the errors located in
 its own function (the function's span is recorded at discovery): an error in
