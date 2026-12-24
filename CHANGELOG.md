@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.2
+
+- `[verification] vacuity_before_reveals = ["path.rs::name", ..]`: the vacuity probes of these functions go before the
+  body's leading `reveal(..)`s at once. After them such a probe runs into the solver's limit, about 150 s on
+  coral-engine, and only the second try before them decides; the verdict is the same. The finding's `detail` says so. An
+  entry that names no probe with a leading reveal is refused.
+
 ## 0.8.1
 
 - `[verification] exec_command`: the command for an automatic exec mutant, meant to verify only the module of its file

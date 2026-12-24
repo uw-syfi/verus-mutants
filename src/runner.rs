@@ -668,12 +668,11 @@ fn ask_again(
         }
         let mut probe = probe.clone();
         let mut how = "the retry command";
-        if let Some((start, end, replacement)) = probe.before_reveals.take() {
-            let Some(original) = texts[&probe.file].get(start..end) else {
+        if probe.before_reveals.is_some() {
+            let text = &texts[&batch[i].file];
+            if !move_before_reveals(&mut probe, text) {
                 continue;
-            };
-            probe.original = original.to_owned();
-            (probe.start, probe.end, probe.replacement) = (start, end, replacement);
+            }
             how = "before the reveals";
         } else if retry.is_empty() {
             continue;
@@ -1272,6 +1271,49 @@ fn changed_files_since(root: &Path, reference: &str) -> Result<BTreeSet<PathBuf>
     Ok(changed)
 }
 
+/// Moves `probe` before the reveals that lead its function's body, in a file
+/// of text `text`. False when it has no such place.
+fn move_before_reveals(probe: &mut Mutant, text: &str) -> bool {
+    let Some((start, end, replacement)) = probe.before_reveals.take() else {
+        return false;
+    };
+    let Some(original) = text.get(start..end) else {
+        return false;
+    };
+    probe.original = original.to_owned();
+    (probe.start, probe.end, probe.replacement) = (start, end, replacement);
+    true
+}
+
+/// `[verification] vacuity_before_reveals`: the probes of the `listed`
+/// functions go before their reveals, under the same ids. An entry that moves
+/// no probe is an error, so the list names only what needs it.
+fn ask_before_reveals(root: &Path, mutants: &mut [Mutant], listed: &[String]) -> Result<()> {
+    for entry in listed {
+        let mut moved = false;
+        for probe in mutants.iter_mut().filter(|m| m.is_vacuity()) {
+            let named = probe.function.as_deref().is_some_and(|function| {
+                entry.split_once("::") == Some((&*probe.file.to_string_lossy(), function))
+            });
+            if !named {
+                continue;
+            }
+            let text = fs::read_to_string(root.join(&probe.file))
+                .with_context(|| format!("reading {}", probe.file.display()))?;
+            if move_before_reveals(probe, &text) {
+                let said = probe.detail.take().unwrap_or_default();
+                probe.detail = Some(format!("{said}, asked before the reveals"));
+                moved = true;
+            }
+        }
+        anyhow::ensure!(
+            moved,
+            "vacuity_before_reveals: {entry} names no vacuity probe whose function starts with a reveal"
+        );
+    }
+    Ok(())
+}
+
 fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<Vec<Mutant>> {
     let manual_only = selection == Selection::ManualOnly;
     let automatic = matches!(selection, Selection::All | Selection::AutomaticOnly);
@@ -1326,6 +1368,10 @@ fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<V
         for configured in loaded.config.manual_mutants.clone() {
             mutants.push(configured.into_mutant(&loaded.root, &packages)?);
         }
+    }
+    if mutants.iter().any(Mutant::is_vacuity) {
+        let listed = &loaded.config.verification.vacuity_before_reveals;
+        ask_before_reveals(&loaded.root, &mut mutants, listed)?;
     }
     mutants.sort_by(|a, b| a.id.cmp(&b.id));
     let mut ids = BTreeSet::new();
@@ -1786,6 +1832,65 @@ mod tests {
         )
         .unwrap();
         project
+    }
+
+    #[test]
+    fn a_listed_probe_goes_before_the_reveals_and_a_stale_entry_is_refused() {
+        let project = project();
+        let source = "verus! {\nproof fn lemma_r(x: nat)\n    requires p(x),\n{\n    reveal(p);\n    assert(x > 0);\n}\n\
+                      proof fn lemma_n(x: nat)\n    requires p(x),\n{\n    assert(x > 0);\n}\n}\n";
+        fs::write(project.path().join("src/lib.rs"), source).unwrap();
+        let probes = |listed: &[&str]| {
+            let mut loaded = config::load(project.path()).unwrap();
+            loaded.config.operators.vacuous_requires = true;
+            loaded.config.verification.vacuity_before_reveals =
+                listed.iter().map(|entry| (*entry).to_owned()).collect();
+            discover_all(&loaded, super::Selection::AutomaticOnly)
+        };
+        let of = |mutants: Vec<crate::model::Mutant>, name: &str| {
+            let mut found = mutants
+                .into_iter()
+                .filter(|m| m.is_vacuity() && m.function.as_deref() == Some(name));
+            found.next().unwrap()
+        };
+        let applied = |m: &crate::model::Mutant| {
+            assert_eq!(&source[m.start..m.end], m.original);
+            format!(
+                "{}{}{}",
+                &source[..m.start],
+                m.replacement,
+                &source[m.end..]
+            )
+        };
+        let plain = of(probes(&[]).unwrap(), "lemma_r");
+        assert!(applied(&plain).contains("reveal(p); assert(false);"));
+        let listed = probes(&["src/lib.rs::lemma_r"]).unwrap();
+        let moved = of(listed.clone(), "lemma_r");
+        assert!(
+            applied(&moved).contains("{ assert(false);\n    reveal(p);"),
+            "{}",
+            applied(&moved)
+        );
+        assert_eq!(
+            (&moved.id, moved.before_reveals.is_none()),
+            (&plain.id, true)
+        );
+        assert!(moved
+            .detail
+            .unwrap()
+            .ends_with(", asked before the reveals"));
+        assert_eq!(
+            of(listed, "lemma_n").detail,
+            of(probes(&[]).unwrap(), "lemma_n").detail
+        );
+        for stale in [
+            "src/lib.rs::lemma_n",
+            "src/lib.rs::gone",
+            "src/other.rs::lemma_r",
+        ] {
+            let error = probes(&[stale]).unwrap_err().to_string();
+            assert!(error.contains(stale), "{error}");
+        }
     }
 
     #[test]
