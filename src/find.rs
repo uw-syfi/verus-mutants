@@ -294,6 +294,31 @@ fn plain_rust_functions(source: &str, function: &str) -> Option<Vec<crate::disco
     functions(&masked)
 }
 
+/// The byte range of the item of the one function `function` (a name, or `Type::method`) in `source`.
+pub fn function(source: &str, function: &str) -> Result<(usize, usize), String> {
+    match function_ranges(source, function)?.as_slice() {
+        [range] => Ok(*range),
+        ranges => Err(format!("names fn {function}: found {} times", ranges.len())),
+    }
+}
+
+/// The byte ranges of the Rust tokens of `text`, comments left out.
+pub fn token_ranges(text: &str) -> Result<Vec<(usize, usize)>, String> {
+    Ok(tokens(text)?.iter().map(|t| (t.start, t.end)).collect())
+}
+
+/// Whether two texts are the same Rust tokens: whitespace and comments do not count.
+pub fn same_tokens(a: &str, b: &str) -> Result<bool, String> {
+    let texts = |of: &str| -> Result<Vec<String>, String> {
+        let tokens = tokens(of).map_err(|why| format!("has a text that does not lex: {why}"))?;
+        Ok(tokens
+            .iter()
+            .map(|t| of[t.start..t.end].to_owned())
+            .collect())
+    };
+    Ok(texts(a)? == texts(b)?)
+}
+
 /// Where a manual mutant's replace text `find` occurs in `source`: inside the
 /// function `function` when given, else anywhere. Exactly `expected`
 /// occurrences must be found; otherwise the error says how many there are and,

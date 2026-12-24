@@ -15,6 +15,7 @@ use walkdir::WalkDir;
 use crate::cargo::{self, WorkspacePackage};
 use crate::config::PlantedFeaturesConfig;
 use crate::controls::{self, Naming};
+use crate::edits;
 use crate::model::{Campaign, Mutant, OracleKind, OracleSpec};
 use crate::modules;
 use crate::slots::SWITCH;
@@ -54,40 +55,19 @@ pub fn mutants(
         for name in names {
             // Package names cannot contain `.`, so the id is unambiguous.
             let id = format!("PF-{}.{name}", package.name);
-            let entry = config.expect.get(&id);
-            let expected_pattern = entry.map(|e| e.site().to_owned());
-            let refused_by = entry.map(|e| e.by());
-            found.push(Mutant {
-                id,
-                campaign: Campaign::Planted,
-                operator: OPERATOR.into(),
-                package: package.name.clone(),
-                file: file.clone(),
-                function: None,
-                start: 0,
-                end: 0,
-                original: String::new(),
-                replacement: name,
-                expected_occurrences: 1,
-                detail: None,
-                scope: None,
-                before_reveals: None,
-                needs_package: false,
-                inline: Vec::new(),
-                oracle: OracleSpec {
-                    kind: OracleKind::Verus,
-                    package: None,
-                    command: config.command.clone(),
-                    // For a planted control: its expected refusal site,
-                    // `path::function` (see `crate::site`).
-                    expected_pattern,
-                    refused_by,
-                    invalid_pattern: None,
-                    required_test_count: None,
-                    site_module: None,
-                },
-            });
+            if config
+                .expect
+                .get(&id)
+                .is_some_and(|e| !e.edits().is_empty())
+            {
+                problems.push(format!(
+                    "control {id} is behind the cfg in the source, and its expect entry holds edits: one of the two"
+                ));
+                continue;
+            }
+            found.push(control(id, name, &package.name, &file, config));
         }
+        outside(root, package, prefix, config, &mut found, &mut problems)?;
     }
     anyhow::ensure!(
         problems.is_empty(),
@@ -97,6 +77,108 @@ pub fn mutants(
     );
     found.sort_by(|a, b| (&a.package, &a.replacement).cmp(&(&b.package, &b.replacement)));
     Ok(found)
+}
+
+/// The control `id` of `package`, whose manifest is `file`.
+fn control(
+    id: String,
+    name: String,
+    package: &str,
+    file: &Path,
+    config: &PlantedFeaturesConfig,
+) -> Mutant {
+    let entry = config.expect.get(&id);
+    Mutant {
+        campaign: Campaign::Planted,
+        operator: OPERATOR.into(),
+        package: package.to_owned(),
+        file: file.to_path_buf(),
+        function: None,
+        start: 0,
+        end: 0,
+        original: String::new(),
+        replacement: name,
+        expected_occurrences: 1,
+        detail: None,
+        scope: None,
+        before_reveals: None,
+        needs_package: false,
+        inline: Vec::new(),
+        edits: entry.map(|e| e.edits().to_vec()).unwrap_or_default(),
+        oracle: OracleSpec {
+            kind: OracleKind::Verus,
+            package: None,
+            command: config.command.clone(),
+            // For a planted control: its expected refusal site,
+            // `path::function` (see `crate::site`).
+            expected_pattern: entry.map(|e| e.site().to_owned()),
+            refused_by: entry.map(|e| e.by()),
+            invalid_pattern: None,
+            required_test_count: None,
+            site_module: None,
+        },
+        id,
+    }
+}
+
+/// The controls of `package` that are kept outside its source: the expect entries with edits. Each edit changes a file of
+/// the package's library (no control run compiles another file), and every place is found now, before any build.
+fn outside(
+    root: &Path,
+    package: &WorkspacePackage,
+    prefix: &str,
+    config: &PlantedFeaturesConfig,
+    found: &mut Vec<Mutant>,
+    problems: &mut Vec<String>,
+) -> Result<()> {
+    let start = format!("PF-{}.", package.name);
+    let manifest = relative(root, &package.root.join("Cargo.toml"));
+    let mut library = None;
+    for (id, entry) in &config.expect {
+        let Some(name) = id
+            .strip_prefix(&start)
+            .filter(|_| !entry.edits().is_empty())
+        else {
+            continue;
+        };
+        if !controls::is_name(name, prefix) {
+            problems.push(format!(
+                "expect entry {id}: a control's name is `{prefix}` and then [a-z0-9-]+"
+            ));
+            continue;
+        }
+        let library = library.get_or_insert_with(|| {
+            let file = package.library.as_deref();
+            file.map(modules::library).unwrap_or_default()
+        });
+        for edit in entry.edits() {
+            let real = root.join(&edit.file).canonicalize();
+            if real.as_ref().map_or(true, |file| !library.contains(file)) {
+                problems.push(format!(
+                    "expect entry {id}: {} is no file of the library of {}",
+                    edit.file.display(),
+                    package.name
+                ));
+            }
+        }
+        if let Err(why) = edits::plant(entry.edits(), |file| read(root, file)) {
+            problems.push(format!("control {id}: {why}"));
+        }
+        found.push(control(
+            id.clone(),
+            name.to_owned(),
+            &package.name,
+            &manifest,
+            config,
+        ));
+    }
+    Ok(())
+}
+
+/// The text of the workspace-relative `file`.
+pub fn read(root: &Path, file: &Path) -> Result<String, String> {
+    fs::read_to_string(root.join(file))
+        .map_err(|error| format!("cannot read {}: {error}", file.display()))
 }
 
 /// The controls in the library sources of `package`. Whatever makes one of
@@ -166,7 +248,7 @@ fn names(
 /// The `.rs` files of the package at `package` whose text holds `key`, by real
 /// path. A directory with a manifest of its own is another package's; one with
 /// Cargo's `CACHEDIR.TAG` holds build output.
-fn sources(package: &Path, key: &str) -> Result<BTreeMap<PathBuf, String>> {
+pub fn sources(package: &Path, key: &str) -> Result<BTreeMap<PathBuf, String>> {
     let mut found = BTreeMap::new();
     let walk = WalkDir::new(package).into_iter().filter_entry(|entry| {
         let path = entry.path();
@@ -216,7 +298,14 @@ pub fn check_sites(
                 "expect entry {id} = {site:?} is not `path.rs::function`"
             )),
             Some(parsed) => {
-                if let Err(problem) = parsed.check(root) {
+                // A control may plant the very function that must refuse, so its site is looked up in the planted text.
+                let planted =
+                    edits::plant(entry.edits(), |file| read(root, file)).unwrap_or_default();
+                let checked = match planted.get(Path::new(&parsed.file)) {
+                    Some(text) => parsed.check_in(text),
+                    None => parsed.check(root),
+                };
+                if let Err(problem) = checked {
                     problems.push(format!("expect entry {id}: {problem}"));
                 }
             }

@@ -3,7 +3,9 @@ mod baseline;
 mod cargo;
 mod config;
 mod controls;
+mod convert;
 mod discover;
+mod edits;
 mod find;
 mod gate;
 mod materialize;
@@ -43,8 +45,50 @@ enum Command {
     List(CommonArgs),
     /// Execute mutants. This is the default command.
     Run(Box<RunArgs>),
+    /// Move planted controls from the source into their expect entries, as edits. Nothing is written unless the clean
+    /// source and every planted source stay the same, token by token.
+    ConvertPlanted(ConvertArgs),
+    /// Check that every planted control of an earlier commit is still there with its site, and that one that left the
+    /// source since plants what it planted.
+    Kept(KeptArgs),
     /// Edit code outside `verus!` in the files `[plain_code]` names, and report which edits no test notices.
     Plain(PlainArgs),
+}
+
+#[derive(Debug, clap::Args)]
+#[command(group = clap::ArgGroup::new("which").required(true).multiple(true))]
+struct ConvertArgs {
+    /// Workspace directory, Cargo.toml, or .verus-mutants.toml.
+    #[arg(long, default_value = ".")]
+    manifest_path: PathBuf,
+    /// Every control of this package.
+    #[arg(short = 'p', long = "package", value_name = "NAME", group = "which")]
+    packages: Vec<String>,
+    /// Every control in this workspace-relative source file.
+    #[arg(long = "file", value_name = "PATH", group = "which")]
+    files: Vec<PathBuf>,
+    /// This control.
+    #[arg(long = "mutant", value_name = "ID", group = "which")]
+    mutants: Vec<String>,
+    /// The controls this file names, one id a line; empty lines and lines that start with `#` do not count.
+    #[arg(long, value_name = "FILE", group = "which")]
+    ids: Option<PathBuf>,
+    /// Compare and say what would leave, and write nothing.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Debug, clap::Args)]
+struct KeptArgs {
+    /// Workspace directory, Cargo.toml, or .verus-mutants.toml.
+    #[arg(long, default_value = ".")]
+    manifest_path: PathBuf,
+    /// The earlier commit.
+    #[arg(long, value_name = "REF")]
+    since: String,
+    /// A text (a pull request's) whose lines `control-retired: <id>, <reason>` name controls that may be gone.
+    #[arg(long, value_name = "FILE")]
+    retired: Option<PathBuf>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -224,6 +268,28 @@ fn main() -> Result<()> {
                 runner::Selection::All
             },
         ),
+        Command::ConvertPlanted(args) => {
+            let mut ids: std::collections::BTreeSet<String> = args.mutants.into_iter().collect();
+            if let Some(file) = &args.ids {
+                let text = std::fs::read_to_string(file)
+                    .map_err(|error| anyhow::anyhow!("reading {}: {error}", file.display()))?;
+                let lines = text.lines().map(str::trim);
+                ids.extend(
+                    lines
+                        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                        .map(str::to_owned),
+                );
+            }
+            let choice = convert::Choice {
+                packages: &args.packages,
+                files: &args.files,
+                ids,
+            };
+            convert::convert_planted(&args.manifest_path, &choice, args.dry_run)
+        }
+        Command::Kept(args) => {
+            convert::kept(&args.manifest_path, &args.since, args.retired.as_deref())
+        }
         Command::Plain(args) => runner::plain(runner::PlainOptions {
             manifest: &args.manifest_path,
             list: args.list,

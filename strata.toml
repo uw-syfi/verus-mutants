@@ -105,7 +105,17 @@ depends_on = []
 # through `site`.
 [[crate.module]]
 path = "planted"
-depends_on = ["cargo", "config", "controls", "model", "modules", "site", "slots"]
+depends_on = ["cargo", "config", "controls", "edits", "model", "modules", "site", "slots"]
+
+# The edits of a control kept outside the source: texts in, texts out.
+[[crate.module]]
+path = "edits"
+depends_on = ["find", "model"]
+
+# Moves controls from the source into their expect entries, and says which ones a change lost. It runs only `git show`.
+[[crate.module]]
+path = "convert"
+depends_on = ["cargo", "config", "discover", "edits", "find", "model", "planted"]
 
 [[crate.module]]
 path = "materialize"
@@ -123,7 +133,7 @@ depends_on = ["model"]
 # The orchestrator. It reaches Verus output only through `oracle`.
 [[crate.module]]
 path = "runner"
-depends_on = ["baseline", "cargo", "config", "discover", "materialize", "model", "oracle", "plain", "planted", "report", "rust", "site", "slots", "suites"]
+depends_on = ["baseline", "cargo", "config", "discover", "edits", "materialize", "model", "oracle", "plain", "planted", "report", "rust", "site", "slots", "suites"]
 
 # Source syntax: one `verus_syn` release parses every supported Verus release,
 # and only discovery, the reader of `mod` declarations and the reader of `cfg`s may use it.

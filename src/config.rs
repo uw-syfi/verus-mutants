@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use crate::cargo::WorkspacePackage;
 use crate::find;
-use crate::model::{Campaign, Mutant, OracleKind, OracleSpec, RefusedBy};
+use crate::model::{Campaign, Edit, Mutant, OracleKind, OracleSpec, RefusedBy};
 use crate::modules;
 use crate::site::Site;
 
@@ -353,6 +353,9 @@ pub struct ExpectFull {
     pub site: String,
     #[serde(default)]
     pub by: RefusedBy,
+    /// The edits that plant the control, when it is kept outside the source (`crate::edits`).
+    #[serde(default, rename = "edit")]
+    pub edits: Vec<Edit>,
 }
 
 impl ExpectEntry {
@@ -368,6 +371,14 @@ impl ExpectEntry {
         match self {
             ExpectEntry::Site(_) => RefusedBy::Proof,
             ExpectEntry::Full(full) => full.by,
+        }
+    }
+
+    /// The edits that plant the control; none: the source holds it behind the cfg.
+    pub fn edits(&self) -> &[Edit] {
+        match self {
+            ExpectEntry::Site(_) => &[],
+            ExpectEntry::Full(full) => &full.edits,
         }
     }
 }
@@ -595,6 +606,12 @@ struct IncludedPlanted {
     expect: BTreeMap<String, ExpectEntry>,
 }
 
+/// The entries of the text of an included file.
+pub fn included(text: &str) -> Result<BTreeMap<String, ExpectEntry>> {
+    let file: IncludedFile = toml::from_str(text)?;
+    Ok(file.planted_features.expect)
+}
+
 /// Reads every `*.toml` file of each `include` directory, in name order, into
 /// `planted_features.expect`. One file holds one control, named after it: the
 /// entry for `PF-pkg.mut-x` lives in `PF-pkg.mut-x.toml`, so adding a control
@@ -630,13 +647,12 @@ fn merge_includes(config: &mut Config, config_path: &Path) -> Result<()> {
         for file in files {
             let text =
                 fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-            let included: IncludedFile = toml::from_str(&text).with_context(|| {
+            let entries = included(&text).with_context(|| {
                 format!(
                     "parsing {} (an included file holds only [planted_features.expect])",
                     file.display()
                 )
             })?;
-            let entries = included.planted_features.expect;
             let stem = file
                 .file_stem()
                 .and_then(|stem| stem.to_str())
@@ -764,6 +780,7 @@ impl ManualMutantConfig {
             before_reveals: None,
             needs_package: false,
             inline: Vec::new(),
+            edits: Vec::new(),
             oracle: OracleSpec {
                 kind: oracle.kind,
                 package: oracle_package,

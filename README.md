@@ -457,6 +457,37 @@ A control edits no file, so these run one at a time in place: in the project's o
 `--jobs` applies to the source-editing campaigns. Each package is first built once with `baseline_command`: the switch
 on, no control. It must succeed.
 
+#### Controls kept outside the source
+
+A control needs no code in the source: its `expect` entry can hold the edits that plant it.
+
+```toml
+[planted_features.expect."PF-my-crate.mut-skip-bounds"]
+site = "crates/my-crate/src/checks.rs::in_bounds"
+[[planted_features.expect."PF-my-crate.mut-skip-bounds".edit]]
+file = "crates/my-crate/src/checks.rs"
+fn = "in_bounds"                      # optional: look inside this function only (`name` or `Type::method`)
+replace = 'let r = i < n;'            # matched as Rust tokens; must occur exactly once
+with = 'let r = true;'                # empty: the text is taken out
+```
+
+Instead of `replace` (and `fn`), `before = "f"` or `after = "f"` puts `with` next to the item of the function `f`: a planted function,
+which may be the expected site itself. An entry may hold several `edit` tables; all places are found in the clean text. A place that is
+gone, or found twice, is an error with the control's name in `list` and `run`: a change of the source never makes a control do nothing.
+
+The control's commands are the same as those of a control behind the cfg, `--cfg` included (it then names the control in the command and
+turns nothing on), and run in a private copy of the project under the target directory. The copy keeps every file's modification time and
+builds into the project's own target directory, so Cargo finds the dependencies built. The project's own tree is never written.
+
+`cargo verus-mutants convert-planted` moves controls there: `-p PACKAGE`, `--file PATH`, `--mutant ID`, or `--ids FILE` with one id a line;
+`--dry-run` only compares. It writes nothing unless, by Rust tokens, the source without the controls is the same as before with none of them
+on, and for each control the same source with its edits is what the old source was with it on. A comment above a block that speaks of the
+control moves to the control's file.
+
+`cargo verus-mutants kept --since REF` is the check for such a change: every control of REF's `include` directories is there with the same
+site and the same `by`, or `--retired FILE` names it in a line `control-retired: <id>, <reason>`; and a control that left the source since
+REF plants the source that it planted there.
+
 #### Which build a result belongs to
 
 All controls of a package share one of Cargo's fingerprint slots, since Cargo hashes the feature but not what comes after

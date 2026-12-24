@@ -42,8 +42,13 @@ impl Site {
     pub fn check(&self, root: &Path) -> Result<(), String> {
         let source = std::fs::read_to_string(root.join(&self.file))
             .map_err(|error| format!("{}: cannot read {}: {error}", self, self.file))?;
+        self.check_in(&source)
+    }
+
+    /// The same check in `source`, the text of the site's file.
+    pub fn check_in(&self, source: &str) -> Result<(), String> {
         let fns =
-            functions(&source).ok_or_else(|| format!("{self}: {} does not parse", self.file))?;
+            functions(source).ok_or_else(|| format!("{self}: {} does not parse", self.file))?;
         named(&fns, &self.function)
             .map(|_| ())
             .map_err(|why| format!("{self}: {why}"))
