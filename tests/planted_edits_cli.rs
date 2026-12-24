@@ -294,3 +294,86 @@ fn kept_refuses_a_lost_a_moved_and_a_weakened_control() {
     );
     assert!(ok && text.contains("1 retired"), "{text}");
 }
+
+#[test]
+fn kept_judges_a_control_whose_file_changed_otherwise_too() {
+    let dir = inline_project();
+    let root = dir.path();
+    assert!(tool(root, &["convert-planted", "-p", "app"]).0);
+    let lib = root.join("app/src/lib.rs");
+    let more = fs::read_to_string(&lib).unwrap() + "pub const MORE: u64 = 1;\n";
+    fs::write(&lib, more).unwrap();
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(ok && text.contains("2 left the source"), "{text}");
+    let file = root.join("controls.d/PF-app.mut-all.toml");
+    let entry = fs::read_to_string(&file).unwrap();
+    fs::write(&file, entry.replace("let r = true;", "let r = nothing();")).unwrap();
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(
+        !ok && text.contains("PF-app.mut-all") && !text.contains("PF-app.mut-own"),
+        "{text}"
+    );
+    write(
+        root,
+        "body",
+        "control-changed: PF-app.mut-all, a stronger mistake\n",
+    );
+    let body = root.join("body");
+    let named = [
+        "kept",
+        "--since",
+        "HEAD",
+        "--retired",
+        body.to_str().unwrap(),
+    ];
+    let (ok, text) = tool(root, &named);
+    assert!(
+        ok && text.contains("plant something else, as said: PF-app.mut-all"),
+        "{text}"
+    );
+}
+
+#[test]
+fn kept_reads_the_earlier_commits_own_config() {
+    let dir = inline_project();
+    let root = dir.path();
+    // The folder has another name now, and one control was lost on the way.
+    fs::rename(root.join("controls.d"), root.join("plants.d")).unwrap();
+    fs::remove_file(root.join("plants.d/PF-app.mut-own.toml")).unwrap();
+    let config = root.join(".verus-mutants.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, text.replace("controls.d", "plants.d")).unwrap();
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(
+        !ok && text.contains("control PF-app.mut-own is gone") && !text.contains("mut-all"),
+        "{text}"
+    );
+    // A commit without any control has nothing to compare with.
+    git(root, &["rm", "-rq", "--cached", "controls.d"]);
+    git(root, &["commit", "-qm", "none"]);
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(
+        !ok && text.contains("names no planted control there"),
+        "{text}"
+    );
+}
+
+#[test]
+fn kept_names_the_controls_outside_the_source_whose_edits_changed() {
+    let dir = project(CLEAN, &[("mut-all", TAKES_ALL), ("mut-own", OWN)]);
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "outside"]);
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(ok && !text.contains("edits changed"), "{text}");
+    let file = root.join("controls.d/PF-app.mut-all.toml");
+    let entry = fs::read_to_string(&file).unwrap();
+    fs::write(&file, entry.replace("let r = true;", "let r = n > 3;")).unwrap();
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(
+        ok && text
+            .contains("1 were outside the source before, and their edits changed: PF-app.mut-all"),
+        "{text}"
+    );
+}

@@ -90,7 +90,8 @@ struct KeptArgs {
     /// The earlier commit.
     #[arg(long, value_name = "REF")]
     since: String,
-    /// A text (a pull request's) whose lines `control-retired: <id>, <reason>` name controls that may be gone.
+    /// A text (a pull request's) whose lines `control-retired: <id>, <reason>` name controls that may be gone, and whose
+    /// lines `control-changed: <id>, <reason>` name controls that may plant something else than the source held.
     #[arg(long, value_name = "FILE")]
     retired: Option<PathBuf>,
 }

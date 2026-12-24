@@ -486,7 +486,9 @@ control moves to the control's file.
 
 `cargo verus-mutants kept --since REF` is the check for such a change: every control of REF's `include` directories is there with the same
 site and the same `by`, or `--retired FILE` names it in a line `control-retired: <id>, <reason>`; and a control that left the source since
-REF plants the source that it planted there.
+REF plants what it planted there: its edits, made in REF's source, give REF's source with the control on, by Rust tokens. If something else
+is meant, a line `control-changed: <id>, <reason>` in the same file says so. Where the controls are at REF is read from REF's own config.
+Controls that were outside the source at REF already are listed by name when their edits changed.
 
 `cargo verus-mutants compile [-p PACKAGE] [--mutant ID]` builds the planted code of these controls with plain cargo, without Verus (a
 package's library, `--profile check`). An edit can find its place and still plant code that names a function the project has renamed; `run`
