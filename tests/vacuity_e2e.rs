@@ -161,3 +161,104 @@ fn a_probe_is_judged_however_its_module_is_declared() {
     }
     assert_eq!(probes, expected);
 }
+
+/// Functions a `cfg` leaves out of the build are not judged, whether their requires hold or not: one item, an inline module and a file. Beside
+/// them the same contradiction in the build is found, also under a `cfg` that is on when Verus runs. A planted control in code that is not in
+/// the build survives, which fails its run.
+#[test]
+#[ignore = "needs a Verus toolchain (VERUS_FIXTURE_VERIFY)"]
+fn a_function_a_cfg_leaves_out_is_not_judged() {
+    let project = common::fixture_project("vacuity");
+    let config = project.path().join(".verus-mutants.toml");
+    let verify = std::env::var("VERUS_FIXTURE_VERIFY").unwrap();
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        text + &format!(
+            "vacuity_command = [{verify:?}, \"-p\", \"{{package}}\", \"--\", \"--verify-module\", \"{{module}}\"]\n\
+             [planted_features]\nprefix = \"mut-\"\n\
+             command = [{verify:?}, \"-p\", \"{{package}}\", \"--features\", \"mutant\", \"--\", \"--cfg\", 'verus_mutant=\"{{control}}\"']\n\
+             baseline_command = [{verify:?}, \"-p\", \"{{package}}\", \"--features\", \"mutant\"]\n"
+        ),
+    )
+    .unwrap();
+    let manifest = project.path().join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text + "\n[features]\nmutant = []\n").unwrap();
+    let pair = |name: &str, cfg: &str| {
+        format!(
+            "{cfg}\nproof fn {name}_bad(x: nat)\n    requires x < 3, x > 5,\n{{\n}}\n\
+             {cfg}\npub fn {name}_ok(x: u32)\n    requires x < 3,\n{{\n}}\n"
+        )
+    };
+    let prelude = "#[allow(unused_imports)]\nuse vstd::prelude::*;\n";
+    let code = |body: String| format!("{prelude}verus! {{\n{body}}}\n");
+    let source = project.path().join("src");
+    let lib = [
+        "mod items;\n#[cfg(not_set)]\nmod left_out;\n",
+        &code(
+            [("there", ""), ("gone", "#[cfg(not_set)]\n")]
+                .map(|(name, cfg)| {
+                    let on = format!("all(feature = \"mutant\", verus_mutant = \"mut-{name}\")");
+                    format!(
+                        "{cfg}mod {name} {{\nuse super::*;\n\
+                         #[cfg(not({on}))]\nfn one() -> (r: u32)\n    ensures r == 1,\n{{\n    1\n}}\n\
+                         #[cfg({on})]\nfn one() -> (r: u32)\n    ensures r == 1,\n{{\n    2\n}}\n}}\n"
+                    )
+                })
+                .concat(),
+        ),
+    ]
+    .concat();
+    let items = pair("plain", "")
+        + &pair("ghost", "#[cfg(verus_keep_ghost)]")
+        + &pair("item", "#[cfg(not_set)]")
+        + &format!(
+            "#[cfg(not_set)]\nmod inside {{\nuse super::*;\n{}}}\n",
+            pair("inline", "")
+        );
+    for (name, text) in [
+        ("lib.rs", lib),
+        ("items.rs", code(items)),
+        ("left_out.rs", code(pair("file", ""))),
+    ] {
+        std::fs::write(source.join(name), text).unwrap();
+    }
+    let (success, results) = common::run(
+        project.path(),
+        &["--automatic-only", "--operator", "vacuous-requires"],
+    );
+    assert!(!success, "{results:?}");
+    let probes: Vec<_> = results
+        .iter()
+        .map(|(function, _, _, outcome)| (function.as_str(), outcome.as_str()))
+        .collect();
+    assert_eq!(
+        probes,
+        [
+            ("file_bad", "not-in-build"),
+            ("file_ok", "not-in-build"),
+            ("ghost_bad", "vacuous"),
+            ("ghost_ok", "killed-by-proof"),
+            ("inline_bad", "not-in-build"),
+            ("inline_ok", "not-in-build"),
+            ("item_bad", "not-in-build"),
+            ("item_ok", "not-in-build"),
+            ("plain_bad", "vacuous"),
+            ("plain_ok", "killed-by-proof"),
+        ]
+    );
+    let (success, results) = common::run(project.path(), &["--planted-only"]);
+    assert!(!success, "{results:?}");
+    let controls: Vec<_> = results
+        .iter()
+        .map(|(_, _, label, outcome)| (label.as_str(), outcome.as_str()))
+        .collect();
+    assert_eq!(controls.len(), 2, "{controls:?}");
+    let outcomes: std::collections::BTreeSet<_> = controls.iter().map(|c| c.1).collect();
+    assert_eq!(
+        outcomes,
+        ["killed-by-proof", "survived"].into(),
+        "mut-there is refused, mut-gone changes nothing"
+    );
+}

@@ -789,14 +789,39 @@ fn execute_vacuity_batch(
         }
         return Ok(results);
     }
-    ask_again(
-        worker,
-        &batch,
-        &texts,
-        &mut executions,
-        verification,
-        |probes, command| run(probes, command),
-    )?;
+    // One module that a `cfg` leaves out makes Verus refuse the whole run. The probes in the others are asked again without it.
+    let mut asked: Vec<usize> = (0..batch.len()).collect();
+    loop {
+        let probes: Vec<_> = asked.iter().map(|&i| batch[i].clone()).collect();
+        let mut said: Vec<_> = asked.iter().map(|&i| executions[i].clone()).collect();
+        ask_again(
+            worker,
+            &probes,
+            &texts,
+            &mut said,
+            verification,
+            |probes, command| run(probes, command),
+        )?;
+        confirm_in_build(worker, &probes, &texts, &mut said, |probes| {
+            run(probes, template)
+        })?;
+        for (&i, execution) in asked.iter().zip(said) {
+            executions[i] = execution;
+        }
+        let left: Vec<usize> = asked
+            .iter()
+            .copied()
+            .filter(|&i| oracle::module_unknown(&executions[i]))
+            .collect();
+        if left.is_empty() || left.len() == asked.len() {
+            break;
+        }
+        let probes: Vec<_> = left.iter().map(|&i| batch[i].clone()).collect();
+        for (&i, execution) in left.iter().zip(run(&probes, template)?) {
+            executions[i] = execution;
+        }
+        asked = left;
+    }
     let mut results: Vec<MutantResult> = Vec::new();
     let mut probes_in: BTreeMap<PathBuf, usize> = BTreeMap::new();
     for probe in &batch {
@@ -879,6 +904,47 @@ fn ask_again(
     );
     for ((i, how), second) in again.into_iter().zip(run(&probes, command)?) {
         executions[i] = oracle::asked_again(executions[i].clone(), second, how);
+    }
+    Ok(())
+}
+
+/// Before a probe is called vacuous, or its module unknown: is its function in
+/// the build at all? One a `cfg` leaves out refuses nothing either. So each such
+/// probe gets a call of a function that does not exist for its assertion. Refused
+/// there: the first answer stands. Compiled: the function is not in the build.
+fn confirm_in_build(
+    worker: usize,
+    batch: &[Mutant],
+    texts: &BTreeMap<PathBuf, String>,
+    executions: &mut [oracle::Execution],
+    run: impl Fn(&[Mutant]) -> Result<Vec<oracle::Execution>>,
+) -> Result<()> {
+    let mut open: Vec<usize> = (0..batch.len())
+        .filter(|&i| oracle::maybe_not_in_build(&executions[i]))
+        .collect();
+    while !open.is_empty() {
+        eprintln!(
+            "worker {worker}   {} probe(s) refused nothing: are they in the build?",
+            open.len()
+        );
+        let probes: Vec<_> = open
+            .iter()
+            .map(|&i| oracle::uncompilable(&batch[i]))
+            .collect();
+        let output = run(&probes)?.swap_remove(0).output;
+        let before = open.len();
+        open.retain(|&i| match oracle::in_build(texts, &batch[i], &output) {
+            Some(true) => false,
+            Some(false) => {
+                executions[i] = oracle::not_in_build(&batch[i], &executions[i]);
+                false
+            }
+            None => true,
+        });
+        // A refused call stops the build, so the others are asked without it. No answer for any: what was said stands.
+        if open.len() == before {
+            break;
+        }
     }
     Ok(())
 }
@@ -1867,10 +1933,14 @@ mod tests {
         for f in ["src/a.rs", "src/b.rs"] {
             std::fs::write(dir.path().join(f), "fn{ }\n\n").unwrap();
         }
+        // The compiler reads `b`, so its verdict stands after one more run.
+        const KNOWS: &str = "if grep -q verus_mutants_no_such_function src/b.rs; then \
+             echo 'error[E0425]: cannot find function `verus_mutants_no_such_function` in this scope'; \
+             echo ' --> src/b.rs:1:4'; exit 1; fi;";
         // `a` is refused at its assertion and `b` is not. With `both`, a run of both modules reports nothing.
         let outcomes = |both: &str| {
             let script = format!(
-                "echo \"$*\" >> runs; case \"$*\" in *a*b*) {both} ;; esac; case \"$*\" in *a*) \
+                "echo \"$*\" >> runs; {KNOWS} case \"$*\" in *a*b*) {both} ;; esac; case \"$*\" in *a*) \
                  printf 'error: assertion failed\\n --> src/a.rs:1:3\\n';; esac; \
                  echo 'verification results:: 1 verified, 1 errors'"
             );
@@ -1903,8 +1973,8 @@ mod tests {
             (outcomes, runs.lines().count())
         };
         use crate::model::Outcome::{KilledByProof, Vacuous};
-        assert_eq!(outcomes(":"), (vec![KilledByProof, Vacuous], 1));
-        assert_eq!(outcomes("exit 1"), (vec![KilledByProof, Vacuous], 3));
+        assert_eq!(outcomes(":"), (vec![KilledByProof, Vacuous], 2));
+        assert_eq!(outcomes("exit 1"), (vec![KilledByProof, Vacuous], 4));
 
         // `a` is over the limit with the first command: the retry command is asked for it alone.
         let words = |script: &str| {
@@ -1913,9 +1983,9 @@ mod tests {
                 .to_vec()
         };
         let verification = crate::config::VerificationConfig {
-            vacuity_command: words(
-                "printf 'error: Resource limit (rlimit) exceeded\\n --> src/a.rs:1:1\\nverification results:: 1 verified, 1 errors\\n'",
-            ),
+            vacuity_command: words(&format!(
+                "{KNOWS} printf 'error: Resource limit (rlimit) exceeded\\n --> src/a.rs:1:1\\nverification results:: 1 verified, 1 errors\\n'",
+            )),
             vacuity_retry_command: words(
                 "echo \"$*\" > retry; printf 'error: assertion failed\\n --> src/a.rs:1:3\\nverification results:: 0 verified, 1 errors\\n'",
             ),
@@ -1965,6 +2035,92 @@ mod tests {
             .as_ref()
             .unwrap()
             .contains("before the reveals"));
+    }
+
+    /// Planted: a stub for a build that leaves functions out. `src/a.rs` is in the build and `src/b.rs` is not, whatever
+    /// their requires say; and a module the crate does not know.
+    #[test]
+    fn a_probe_whose_function_is_not_in_the_build_is_not_judged() {
+        use crate::model::Outcome::{InfrastructureFailure, NotInBuild, Vacuous};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::create_dir_all(dir.path().join("target/verus-mutants/logs")).unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), "mod a;\nmod b;\n").unwrap();
+        for f in ["src/a.rs", "src/b.rs"] {
+            std::fs::write(dir.path().join(f), "fn{ }\n\n").unwrap();
+        }
+        let batch: Vec<_> = ["a", "b"]
+            .map(|name| {
+                let mut m = probe(name, crate::model::VACUITY_OPERATOR, (2, 3));
+                m.file = format!("src/{name}.rs").into();
+                m.scope = Some((0, 5));
+                m
+            })
+            .to_vec();
+        let run = |script: &str, batch: &[crate::model::Mutant]| {
+            let verification = crate::config::VerificationConfig {
+                vacuity_command: ["sh", "-c", script, "x", "--verify-module", "{module}"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                ..crate::config::VerificationConfig::default()
+            };
+            super::execute_vacuity_batch(
+                0,
+                dir.path(),
+                dir.path(),
+                &dir.path().join("t"),
+                batch.to_vec(),
+                &verification,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|r| r.outcome)
+            .collect::<Vec<_>>()
+        };
+        let reads = |file: &str| {
+            format!(
+                "if grep -q verus_mutants_no_such_function {file}; then \
+                 echo 'error[E0425]: cannot find function `verus_mutants_no_such_function` in this scope'; \
+                 echo ' --> {file}:1:4'; exit 1; fi; "
+            )
+        };
+        let verified = "echo 'verification results:: 1 verified, 0 errors'";
+        let unknown = "echo 'error: could not find module b specified by --verify-module or --verify-only-module'";
+        let reads_a = reads("src/a.rs");
+        assert_eq!(
+            run(&format!("{reads_a}{verified}"), &batch),
+            [Vacuous, NotInBuild]
+        );
+        assert_eq!(run(verified, &batch), [NotInBuild, NotInBuild]);
+        assert_eq!(run(unknown, &batch[1..]), [NotInBuild]);
+        // The function is there and its module is not known: that is a fault of the tool, and it stays one.
+        assert_eq!(
+            run(&format!("{}{unknown}", reads("src/b.rs")), &batch[1..]),
+            [InfrastructureFailure]
+        );
+        // One file, a function in it and one in a module the build does not have: the first is still judged, once it is asked alone.
+        let mut both = vec![batch[0].clone(), batch[0].clone()];
+        both[1].id = "in_b".into();
+        both[1].inline = vec!["gone".into()];
+        std::fs::write(dir.path().join("src/a.rs"), "fn{ }\n\nfn{ }\n").unwrap();
+        (both[1].start, both[1].end, both[1].scope) = (9, 10, Some((7, 12)));
+        let first_line = "if head -1 src/a.rs | grep -q verus_mutants_no_such_function; then \
+             echo 'error[E0425]: cannot find function `verus_mutants_no_such_function` in this scope'; \
+             echo ' --> src/a.rs:1:4'; exit 1; fi; \
+             case \"$*\" in *gone*) echo 'error: could not find module a::gone specified by --verify-module'; exit 1;; esac; \
+             printf 'error: assertion failed\\n --> src/a.rs:1:4\\nverification results:: 0 verified, 1 errors\\n'";
+        assert_eq!(
+            run(first_line, &both),
+            [crate::model::Outcome::KilledByProof, NotInBuild]
+        );
+        // Nothing is known from a run that ends otherwise: the first answer stands.
+        let dies =
+            "if grep -q verus_mutants_no_such_function src/b.rs; then echo killed; exit 9; fi; ";
+        assert_eq!(run(&format!("{dies}{verified}"), &batch[1..]), [Vacuous]);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("src/b.rs")).unwrap(),
+            "fn{ }\n\n"
+        );
     }
 
     #[test]
