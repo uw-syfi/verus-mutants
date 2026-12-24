@@ -22,7 +22,7 @@ const CARGO: &str = r#"#!/bin/sh
 sub=$2 features=clean module=whole control=none verify=yes prev=
 for a in "$@"; do
   case "$prev" in
-    --cfg) control=${a#coral_mut=\"}; control=${control%\"} ;;
+    --cfg) control=${a#verus_mutant=\"}; control=${control%\"} ;;
     --verify-module) module=$a ;;
     --features) features=$a ;;
   esac
@@ -59,10 +59,10 @@ end 0
 const CONFIG: &str = r#"[planted_features]
 prefix = "mut-"
 require_sites = true
-command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "mutant", "--", "--cfg", 'coral_mut="{control}"']
+command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "mutant", "--", "--cfg", 'verus_mutant="{control}"']
 baseline_command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "mutant"]
 scoped_command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "mutant", "--", "--cfg",
-  'coral_mut="{control}"', "--verify-module", "{site_module}"]
+  'verus_mutant="{control}"', "--verify-module", "{site_module}"]
 [planted_features.profiles.verified]
 baseline_command = ["echo", "{package}: verified before"]
 [planted_features.profiles.built]
@@ -116,7 +116,7 @@ fn workspace(at: &Path, controls: &[&str]) {
     let mut config = CONFIG.to_owned();
     for control in controls {
         library.push_str(&format!(
-            "#[cfg(all(feature = \"mutant\", coral_mut = \"{control}\"))]\nconst C: () = ();\n"
+            "#[cfg(all(feature = \"mutant\", verus_mutant = \"{control}\"))]\nconst C: () = ();\n"
         ));
         let site = if *control == "mut-trait" {
             "app/src/b.rs::fb"

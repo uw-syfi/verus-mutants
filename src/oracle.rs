@@ -1474,7 +1474,7 @@ mod tests {
                 "mutant",
                 "--",
                 "--cfg",
-                "coral_mut=\"mut-skip\""
+                "verus_mutant=\"mut-skip\""
             ]
         );
         // Other mutants expand it to nothing.
