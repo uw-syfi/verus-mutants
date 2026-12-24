@@ -1,0 +1,296 @@
+//! Planted controls kept outside the source, through the real binary with shell commands standing in for Verus: they run in
+//! a private copy that builds into the project's target directory, a place that is gone is an error with the control's
+//! name, and `convert-planted` and `kept` move controls there without changing what they plant.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+const CLEAN: &str =
+    "pub fn guard(n: u64) -> bool {\n    let r = n > 4;\n    r\n}\n\npub fn last() {}\n";
+
+/// The stand-in refuses a source that takes everything, or holds the planted function, at its line; it writes down where it
+/// ran and the time of a file that no control changes.
+const VERIFY: &str = "pwd >> $CARGO_TARGET_DIR/ran; stat -c %Y app/src/other.rs >> $CARGO_TARGET_DIR/times; \
+     n=$(grep -n -e 'let r = true' -e 'assert(false)' app/src/lib.rs | head -1 | cut -d: -f1); \
+     if [ -n \"$n\" ]; then echo 'error: postcondition not satisfied'; echo \" --> app/src/lib.rs:$n:5\"; exit 1; fi; \
+     d=$CARGO_TARGET_DIR/debug/.fingerprint/app-0123456789abcdef; mkdir -p $d; \
+     printf '%s' '{\"features\":\"[\\\"mutant\\\"]\"}' > $d/lib-app.json; echo 'verification results:: 3 verified, 0 errors'";
+
+fn write(root: &Path, file: &str, text: &str) {
+    let path = root.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn project(source: &str, controls: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
+    );
+    write(
+        root,
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nmutant = []\n",
+    );
+    write(root, "app/src/lib.rs", &format!("mod other;\n{source}"));
+    write(root, "app/src/other.rs", "pub fn o() {}\n");
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let other = fs::File::options()
+        .append(true)
+        .open(root.join("app/src/other.rs"));
+    other.unwrap().set_modified(old).unwrap();
+    write(
+        root,
+        ".verus-mutants.toml",
+        &format!(
+            "include = [\"controls.d\"]\n[planted_features]\nprefix = \"mut-\"\nrequire_sites = true\n\
+             command = [\"sh\", \"-c\", {}]\nbaseline_command = [\"true\"]\n",
+            toml::Value::String(VERIFY.to_owned())
+        ),
+    );
+    fs::create_dir(root.join("controls.d")).unwrap();
+    for (name, entry) in controls {
+        write(
+            root,
+            &format!("controls.d/PF-app.{name}.toml"),
+            &format!("[planted_features.expect.\"PF-app.{name}\"]\n{entry}"),
+        );
+    }
+    dir
+}
+
+fn tool(root: &Path, args: &[&str]) -> (bool, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_cargo-verus-mutants"))
+        .arg("verus-mutants")
+        .args(args)
+        .arg("--manifest-path")
+        .arg(root)
+        .env("CARGO_TARGET_DIR", root.join("build"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    (
+        output.status.success(),
+        text + &String::from_utf8_lossy(&output.stderr),
+    )
+}
+
+fn outcomes(root: &Path) -> Vec<(String, String)> {
+    let text = fs::read_to_string(root.join("target/verus-mutants/summary.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let text = |v: &serde_json::Value| v.as_str().unwrap().to_owned();
+    let results = json["results"].as_array().unwrap().iter();
+    results
+        .map(|r| (text(&r["mutant"]["replacement"]), text(&r["outcome"])))
+        .collect()
+}
+
+const TAKES_ALL: &str = "site = \"app/src/lib.rs::guard\"\n[[planted_features.expect.\"PF-app.mut-all\".edit]]\n\
+     file = \"app/src/lib.rs\"\nfn = \"guard\"\nreplace = \"let r = n > 4;\"\nwith = \"let r = true;\"\n";
+const OWN: &str = "site = \"app/src/lib.rs::control_own\"\n[[planted_features.expect.\"PF-app.mut-own\".edit]]\n\
+     file = \"app/src/lib.rs\"\nafter = \"guard\"\nwith = '''\nproof fn control_own() {\n    assert(false);\n}\n'''\n";
+
+#[test]
+fn edits_run_in_a_private_copy_that_goes_again() {
+    let dir = project(CLEAN, &[("mut-all", TAKES_ALL), ("mut-own", OWN)]);
+    let root = dir.path();
+    fs::create_dir(root.join("build")).unwrap();
+    let before = fs::read_to_string(root.join("app/src/lib.rs")).unwrap();
+    let (ok, text) = tool(root, &["run", "--planted-only"]);
+    assert!(ok, "{text}");
+    let killed = |name: &str| (name.to_owned(), "killed-by-proof".to_owned());
+    assert_eq!(outcomes(root), [killed("mut-all"), killed("mut-own")]);
+    assert_eq!(
+        fs::read_to_string(root.join("app/src/lib.rs")).unwrap(),
+        before
+    );
+    let ran = fs::read_to_string(root.join("build/ran")).unwrap();
+    assert!(
+        ran.lines().count() == 2
+            && ran
+                .lines()
+                .all(|l| l.contains("build/verus-mutants-sources/")),
+        "{ran}"
+    );
+    let times = fs::read_to_string(root.join("build/times")).unwrap();
+    assert!(
+        times.lines().all(|l| l == "1700000000"),
+        "the copy keeps each file's time: {times}"
+    );
+    let left = fs::read_dir(root.join("build/verus-mutants-sources"))
+        .unwrap()
+        .count();
+    assert_eq!(left, 0, "nothing of the copy is left");
+}
+
+#[test]
+fn a_place_that_moved_is_red_by_the_controls_name_before_any_build() {
+    let dir = project(&CLEAN.replace("n > 4", "n > 5"), &[("mut-all", TAKES_ALL)]);
+    for command in [["list", "--planted-only"], ["run", "--planted-only"]] {
+        let (ok, text) = tool(dir.path(), &command);
+        assert!(
+            !ok && text.contains("control PF-app.mut-all") && text.contains("found 0"),
+            "{text}"
+        );
+    }
+    let gone = project("pub fn other_guard() {}\n", &[("mut-all", TAKES_ALL)]);
+    let (ok, text) = tool(gone.path(), &["list", "--planted-only"]);
+    assert!(!ok && text.contains("no function `guard`"), "{text}");
+}
+
+#[test]
+fn a_control_whose_plant_passes_survives_and_one_refused_elsewhere_fails() {
+    let weak = TAKES_ALL.replace("let r = true;", "let r = n > 3;");
+    let dir = project(CLEAN, &[("mut-all", &weak)]);
+    let (ok, text) = tool(dir.path(), &["run", "--planted-only"]);
+    assert!(!ok, "{text}");
+    assert_eq!(outcomes(dir.path())[0].1, "survived");
+    let elsewhere = TAKES_ALL.replacen("lib.rs::guard", "lib.rs::last", 1);
+    let dir = project(CLEAN, &[("mut-all", &elsewhere)]);
+    let (ok, text) = tool(dir.path(), &["run", "--planted-only"]);
+    assert!(!ok, "{text}");
+    assert_eq!(outcomes(dir.path())[0].1, "killed-elsewhere");
+}
+
+#[test]
+fn edits_in_no_library_file_or_of_a_control_in_the_source_too_are_refused() {
+    let outside = TAKES_ALL.replace("file = \"app/src/lib.rs\"", "file = \"app/Cargo.toml\"");
+    let dir = project(CLEAN, &[("mut-all", &outside)]);
+    let (ok, text) = tool(dir.path(), &["list", "--planted-only"]);
+    assert!(!ok && text.contains("no file of the library"), "{text}");
+    let both = format!(
+        "{CLEAN}#[cfg(all(feature = \"mutant\", verus_mutant = \"mut-all\"))]\nfn p() {{}}\n"
+    );
+    let dir = project(&both, &[("mut-all", TAKES_ALL)]);
+    let (ok, text) = tool(dir.path(), &["list", "--planted-only"]);
+    assert!(!ok && text.contains("one of the two"), "{text}");
+}
+
+/// A source with both controls behind the cfg.
+const INLINE: &str = "pub fn guard(n: u64) -> bool {\n    // Planted control `mut-all`: takes everything.\n    \
+     #[cfg(not(all(feature = \"mutant\", verus_mutant = \"mut-all\")))]\n    let r = n > 4;\n    \
+     #[cfg(all(feature = \"mutant\", verus_mutant = \"mut-all\"))]\n    let r = true;\n    r\n}\n\n\
+     #[cfg(all(feature = \"mutant\", verus_mutant = \"mut-own\"))]\nproof fn control_own() {\n    assert(false);\n}\n\npub fn last() {}\n";
+
+fn git(root: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output();
+    let output = output.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn inline_project() -> tempfile::TempDir {
+    let site = |f: &str| format!("site = \"app/src/lib.rs::{f}\"\n");
+    let dir = project(
+        INLINE,
+        &[
+            ("mut-all", &site("guard")),
+            ("mut-own", &site("control_own")),
+        ],
+    );
+    git(dir.path(), &["init", "-q"]);
+    git(dir.path(), &["add", "-A"]);
+    git(dir.path(), &["commit", "-qm", "inline"]);
+    dir
+}
+
+#[test]
+fn convert_planted_moves_the_controls_and_kept_finds_them() {
+    let dir = inline_project();
+    let root = dir.path();
+    let (ok, text) = tool(root, &["convert-planted", "-p", "app", "--dry-run"]);
+    assert!(
+        ok && text.contains("2 controls (2 edits) would leave 1 source files"),
+        "{text}"
+    );
+    assert!(fs::read_to_string(root.join("app/src/lib.rs"))
+        .unwrap()
+        .contains("verus_mutant"));
+    write(root, "ids", "# one\nPF-app.mut-all\n\n");
+    let ids = root.join("ids");
+    let (ok, text) = tool(root, &["convert-planted", "--ids", ids.to_str().unwrap()]);
+    assert!(ok, "{text}");
+    let half = fs::read_to_string(root.join("app/src/lib.rs")).unwrap();
+    assert!(
+        !half.contains("mut-all") && half.contains("mut-own"),
+        "{half}"
+    );
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(
+        ok && text.contains("2 controls kept") && text.contains("1 left the source"),
+        "{text}"
+    );
+    let (ok, text) = tool(root, &["convert-planted", "-p", "app"]);
+    assert!(ok, "{text}");
+    assert_eq!(
+        fs::read_to_string(root.join("app/src/lib.rs")).unwrap(),
+        format!("mod other;\n{CLEAN}")
+    );
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(ok && text.contains("2 left the source"), "{text}");
+    let entry = fs::read_to_string(root.join("controls.d/PF-app.mut-all.toml")).unwrap();
+    assert!(
+        entry.starts_with("# Planted control `mut-all`: takes everything.\n"),
+        "{entry}"
+    );
+    let (ok, text) = tool(root, &["run", "--planted-only"]);
+    assert!(ok, "{text}");
+    assert!(outcomes(root).iter().all(|(_, o)| o == "killed-by-proof"));
+}
+
+#[test]
+fn kept_refuses_a_lost_a_moved_and_a_weakened_control() {
+    let dir = inline_project();
+    let root = dir.path();
+    assert!(tool(root, &["convert-planted", "-p", "app"]).0);
+    let file = root.join("controls.d/PF-app.mut-all.toml");
+    let entry = fs::read_to_string(&file).unwrap();
+    fs::write(&file, entry.replace("let r = true;", "let r = n > 3;")).unwrap();
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(
+        !ok && text.contains("PF-app.mut-all")
+            && text.contains("do not plant what the source held"),
+        "{text}"
+    );
+    fs::write(&file, entry.replace("lib.rs::guard", "lib.rs::last")).unwrap();
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(
+        !ok && text.contains("lib.rs::guard") && text.contains("now at app/src/lib.rs::last"),
+        "{text}"
+    );
+    fs::remove_file(&file).unwrap();
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(
+        !ok && text.contains("control PF-app.mut-all is gone"),
+        "{text}"
+    );
+    write(
+        root,
+        "body",
+        "Some text.\ncontrol-retired: PF-app.mut-all, its guard is gone\n",
+    );
+    let body = root.join("body");
+    let (ok, text) = tool(
+        root,
+        &[
+            "kept",
+            "--since",
+            "HEAD",
+            "--retired",
+            body.to_str().unwrap(),
+        ],
+    );
+    assert!(ok && text.contains("1 retired"), "{text}");
+}

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.0
+
+- A planted control can be kept outside the source: its `[planted_features.expect]` entry holds the edits that plant it (`edit`:
+  `file`, and `replace` with or without `fn`, or `before` or `after` a function; `with`). Such a control runs in a private copy of the
+  project that keeps every file's time and builds into the same target directory, so what is built stays built. Its id, site, commands,
+  scoped run and slot are those of a control behind the cfg, and a package may have both kinds. An edit whose place is not found exactly
+  once is an error with the control's name in `list` and `run`, before any build. The expected site may lie in the planted text.
+- `convert-planted` moves controls out of the source (by package, file, id or a file of ids). It writes nothing unless the clean source
+  and every planted source are the same as before, by Rust tokens.
+- `kept --since REF` refuses a control that is gone or has another site than at REF, and one that left the source since and plants
+  something else.
+
 ## 0.9.4
 
 - A vacuity probe whose function a `cfg` leaves out of the build is `not-in-build`: not judged, printed by name, neither a finding nor a
