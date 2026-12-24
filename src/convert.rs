@@ -141,7 +141,7 @@ struct Attribute {
     predicate: Predicate,
 }
 
-/// A piece of source under such attributes; its range starts at its first attribute.
+/// A piece of source under such attributes; its range starts at its first attribute or doc comment.
 struct Node {
     start: usize,
     end: usize,
@@ -186,7 +186,8 @@ fn nodes(source: &str, key: &str) -> Result<Vec<Node>, String> {
         let mut attributes = Vec::new();
         for (from, to) in leading_attributes(&tokens, source, start) {
             let text = &source[from..to];
-            if !text.contains(key) || placed.contains(&from) {
+            // The text of a doc comment is a node of its own, with nothing of what follows in it.
+            if to > end || !text.contains(key) || placed.contains(&from) {
                 continue;
             }
             let stream: TokenStream = text.parse().map_err(|e| format!("{text}: {e}"))?;
@@ -210,7 +211,7 @@ fn nodes(source: &str, key: &str) -> Result<Vec<Node>, String> {
         }
         if !attributes.is_empty() {
             nodes.push(Node {
-                start: attributes[0].start.min(first_token(&tokens, start)),
+                start,
                 end,
                 attributes,
             });
@@ -367,6 +368,7 @@ fn comment_above(source: &str, line: usize) -> (usize, Option<String>) {
     let text: Vec<&str> = source[first..line]
         .lines()
         .map(|l| l.trim().trim_start_matches('/').trim())
+        .filter(|l| !l.starts_with("----"))
         .collect();
     (first, Some(text.join("\n")))
 }
@@ -1102,6 +1104,25 @@ mod tests {
             moving.edits["mut-g"]
         );
         assert_eq!(moving.edits["mut-a"][0].with, "");
+    }
+
+    #[test]
+    fn a_doc_comment_goes_with_the_planted_function_under_it() {
+        let source = format!(
+            "//! The file.\n{}\nuse a::b;\n\n/// What `keep` is.\nfn keep() {{}}\n\n/// Planted: takes all.\n{}\nfn planted() {{}}\n",
+            on("mut-u"),
+            on("mut-d")
+        );
+        let moving = convert(&source, &["mut-d", "mut-u"]);
+        assert_eq!(
+            moving.new,
+            "//! The file.\n\n/// What `keep` is.\nfn keep() {}\n\n"
+        );
+        assert_eq!(
+            moving.edits["mut-d"][0].with,
+            "/// Planted: takes all.\n\nfn planted() {}"
+        );
+        assert_eq!(moving.edits["mut-u"][0].with, "use a::b;");
     }
 
     #[test]
