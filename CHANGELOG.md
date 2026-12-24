@@ -7,6 +7,8 @@
   a probe is called `vacuous`, and when Verus does not know its module, the tool puts a call of a function that does not exist into the
   function and runs once more: refused there, the verdict stands; compiled, the function is not in the build. `killed-by-proof` never needed
   that: it takes an error at the probe's own line.
+- A vacuity run prints how many functions with a `requires` it does not probe because no Verus build has them: under
+  `cfg(test)`, and under a Cargo feature.
 
 ## 0.9.3
 

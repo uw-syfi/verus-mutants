@@ -55,6 +55,7 @@ fn mutants_in(
     let excludes = build_globs(&config.project.exclude_globs)?;
     let excluded_functions = build_globs(&config.project.exclude_functions)?;
     let mut mutants = Vec::new();
+    let mut left_out = LeftOut::default();
     let mut visited = BTreeSet::new();
     for package in packages {
         if !config.project.include_packages.is_empty()
@@ -96,9 +97,16 @@ fn mutants_in(
                     &config.operator_oracles,
                     &excluded_functions,
                     &mut mutants,
+                    &mut left_out,
                 )?;
             }
         }
+    }
+    if operators.vacuous_requires && only.is_none() {
+        eprintln!(
+            "vacuity: not probed, since no Verus build has them: {} function(s) with a requires under cfg(test), {} under a Cargo feature",
+            left_out.test, left_out.feature
+        );
     }
     mutants.sort_by(|a, b| a.id.cmp(&b.id));
     mutants.dedup_by(|a, b| a.id == b.id);
@@ -128,6 +136,7 @@ fn discover_file(
     operator_oracles: &std::collections::BTreeMap<String, ManualOracleConfig>,
     excluded_functions: &GlobSet,
     mutants: &mut Vec<Mutant>,
+    left_out: &mut LeftOut,
 ) -> Result<()> {
     let source = fs::read_to_string(root.join(relative))?;
     let syntax = match verus_syn::parse_file(&source) {
@@ -137,6 +146,9 @@ fn discover_file(
             return Ok(());
         }
     };
+    if operators.vacuous_requires && source.contains("requires") && source.contains("cfg(") {
+        left_out.visit_file(&syntax);
+    }
     let mut macros = VerusMacroVisitor {
         root,
         package,
@@ -1220,12 +1232,91 @@ fn may_derive_a_spec(attributes: &[verus_syn::Attribute]) -> bool {
 /// survive vacuously. `not(..)` is treated as ungated and `any(..)` is gated
 /// only when every alternative is.
 fn is_cfg_gated(attributes: &[verus_syn::Attribute]) -> bool {
-    attributes.iter().any(|attribute| {
+    gating(attributes).is_some()
+}
+
+/// The first `cfg` of `attributes` that `is_cfg_gated` goes by.
+fn gating(attributes: &[verus_syn::Attribute]) -> Option<&verus_syn::Attribute> {
+    attributes.iter().find(|attribute| {
         attribute.path().is_ident("cfg")
             && attribute
                 .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
                 .is_ok_and(|args| args.iter().any(meta_requires_test_or_feature))
     })
+}
+
+/// How many functions with a `requires` discovery leaves out, by the outermost
+/// `cfg` over them: one that names a Cargo feature, else `cfg(test)`.
+#[derive(Default)]
+struct LeftOut {
+    under: Option<bool>,
+    test: usize,
+    feature: usize,
+}
+
+impl LeftOut {
+    fn within(&mut self, attributes: &[verus_syn::Attribute], visit: impl FnOnce(&mut Self)) {
+        let outer = self.under;
+        if let (None, Some(cfg)) = (outer, gating(attributes)) {
+            let names_feature = matches!(&cfg.meta, Meta::List(list) if words(&list.tokens).any(|word| word == "feature"));
+            self.under = Some(names_feature);
+        }
+        visit(self);
+        self.under = outer;
+    }
+
+    fn count(&mut self, sig: &verus_syn::Signature) {
+        if sig.spec.requires.is_some() {
+            match self.under {
+                Some(true) => self.feature += 1,
+                Some(false) => self.test += 1,
+                None => {}
+            }
+        }
+    }
+}
+
+/// The identifiers in `tokens`, in groups too.
+fn words(tokens: &proc_macro2::TokenStream) -> impl Iterator<Item = String> {
+    let mut found = Vec::new();
+    let mut open = vec![tokens.clone()];
+    while let Some(tokens) = open.pop() {
+        for tree in tokens {
+            match tree {
+                proc_macro2::TokenTree::Ident(word) => found.push(word.to_string()),
+                proc_macro2::TokenTree::Group(group) => open.push(group.stream()),
+                _ => {}
+            }
+        }
+    }
+    found.into_iter()
+}
+
+impl<'ast> Visit<'ast> for LeftOut {
+    fn visit_item_mod(&mut self, node: &'ast ItemMod) {
+        self.within(&node.attrs, |s| visit::visit_item_mod(s, node));
+    }
+
+    fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
+        self.within(&node.attrs, |s| visit::visit_item_impl(s, node));
+    }
+
+    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        self.within(&node.attrs, |s| s.count(&node.sig));
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
+        self.within(&node.attrs, |s| s.count(&node.sig));
+    }
+
+    fn visit_item_macro(&mut self, node: &'ast ItemMacro) {
+        let name = node.mac.path.segments.last();
+        if name.is_some_and(|segment| segment.ident == "verus") {
+            if let Ok(file) = verus_syn::parse2::<verus_syn::File>(node.mac.tokens.clone()) {
+                self.within(&node.attrs, |s| s.visit_file(&file));
+            }
+        }
+    }
 }
 
 fn meta_requires_test_or_feature(meta: &Meta) -> bool {
@@ -1567,6 +1658,7 @@ fn check(x: i32) -> bool
             &Default::default(),
             &build_globs(&[]).unwrap(),
             &mut mutants,
+            &mut super::LeftOut::default(),
         )
         .unwrap();
         assert!(!mutants.is_empty());
@@ -1667,6 +1759,7 @@ fn check(x: i32) -> bool
             &Default::default(),
             &build_globs(&[]).unwrap(),
             &mut mutants,
+            &mut super::LeftOut::default(),
         )
         .unwrap();
         mutants
@@ -2110,6 +2203,27 @@ verus! { fn after() -> bool { true } }
                 "in_outer_inline_mod"
             ])
         );
+    }
+
+    #[test]
+    fn functions_no_build_has_are_counted_by_what_leaves_them_out() {
+        let source = r#"
+verus! {
+fn plain() requires true {}
+#[cfg(test)] fn one() requires true {}
+#[cfg(test)] fn without() {}
+#[cfg(not(test))] fn kept() requires true {}
+#[cfg(verus_keep_ghost)] fn ghost() requires true {}
+#[cfg(all(feature = "mutant", planted = "mut-x"))] fn two() requires true {}
+#[cfg(feature = "f")] impl S { fn three() requires true {} #[cfg(test)] fn four() requires true {} }
+#[cfg(any(test, custom))] fn maybe() requires true {}
+}
+#[cfg(test)] mod tests { verus! { mod deep { fn five() requires true {} } } }
+#[cfg(test)] verus! { fn six() requires true {} }
+"#;
+        let mut left_out = super::LeftOut::default();
+        super::Visit::visit_file(&mut left_out, &verus_syn::parse_file(source).unwrap());
+        assert_eq!((left_out.test, left_out.feature), (3, 3));
     }
 
     #[test]
