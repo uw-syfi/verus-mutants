@@ -44,15 +44,19 @@ impl Copy {
             source: own,
             _lock: lock,
         };
-        copy_project(root, &copy.source)?;
-        for entry in WalkDir::new(root)
-            .into_iter()
-            .filter_entry(|entry| !excluded(root, entry.path()))
-        {
+        // The target directory may lie in the project under any name; the copy lies in it.
+        let target = target.canonicalize()?;
+        let kept = |entry: &walkdir::DirEntry| {
+            !excluded(root, entry.path())
+                && !(entry.file_type().is_dir()
+                    && entry.path().canonicalize().is_ok_and(|path| path == target))
+        };
+        for entry in WalkDir::new(root).into_iter().filter_entry(kept) {
             let entry = entry?;
+            let own = copy.source.join(entry.path().strip_prefix(root)?);
+            copy_entry(&entry, &own)?;
             if entry.file_type().is_file() {
-                let time = entry.metadata()?.modified()?;
-                set_time(&copy.source.join(entry.path().strip_prefix(root)?), time)?;
+                set_time(&own, entry.metadata()?.modified()?)?;
             }
         }
         Ok(copy)
@@ -103,18 +107,24 @@ pub fn copy_project(source: &Path, destination: &Path) -> Result<()> {
     {
         let entry = entry?;
         let relative = entry.path().strip_prefix(source)?;
-        let target = destination.join(relative);
-        if entry.file_type().is_dir() {
-            fs::create_dir_all(&target)?;
-        } else if entry.file_type().is_symlink() {
-            let link = fs::read_link(entry.path())?;
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(link, target)?;
-            #[cfg(not(unix))]
-            anyhow::bail!("symlinked project inputs are not supported on this platform");
-        } else {
-            fs::copy(entry.path(), &target)?;
-        }
+        copy_entry(&entry, &destination.join(relative))?;
+    }
+    Ok(())
+}
+
+/// Copies one directory (itself alone), link or file to `target`.
+fn copy_entry(entry: &walkdir::DirEntry, target: &Path) -> Result<()> {
+    if entry.file_type().is_dir() {
+        fs::create_dir_all(target)?;
+    } else if entry.file_type().is_symlink() {
+        let link = fs::read_link(entry.path())?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(link, target)?;
+        #[cfg(not(unix))]
+        anyhow::bail!("symlinked project inputs are not supported on this platform");
+    } else {
+        fs::copy(entry.path(), target)
+            .with_context(|| format!("copying {}", entry.path().display()))?;
     }
     Ok(())
 }

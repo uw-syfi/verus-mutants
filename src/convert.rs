@@ -327,6 +327,12 @@ fn tidy(source: &str, cuts: &[Cut]) -> (Vec<Cut>, Vec<(usize, String)>) {
                 comments.push((cut.end, text));
                 cut.start = from;
             }
+            // Between two empty lines, or after an opening line, one empty line goes too.
+            let before = &source[..cut.start];
+            let opens = before.ends_with("{\n") || before.ends_with("\n\n");
+            if opens && source[cut.end..].starts_with('\n') {
+                cut.end += 1;
+            }
         } else if alone {
             // Code follows on the attribute's own line.
             cut.end += rest.len() - rest.trim_start().len();
