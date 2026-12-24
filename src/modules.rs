@@ -79,6 +79,17 @@ pub fn sources(package: &Path) -> Sources {
     sources
 }
 
+/// The files the library with the crate root `root` mounts, whatever their `cfg`: the root, and every file its `mod`
+/// declarations reach. Real paths, as `Path::canonicalize` gives them.
+pub fn library(root: &Path) -> BTreeSet<PathBuf> {
+    let mut files = BTreeSet::new();
+    walk(root, false, |real, _| {
+        files.insert(real.to_path_buf());
+        true
+    });
+    files
+}
+
 /// Calls `visit` with each file mounted from the crate root `root` and its module path, until it returns false.
 /// `built`: leave out the modules whose `cfg` is false (`gate::left_out`).
 fn walk(root: &Path, built: bool, mut visit: impl FnMut(&Path, &[String]) -> bool) {
@@ -258,6 +269,7 @@ mod tests {
         assert!(has(&sources.built, "src/theorem/compose_ranks.rs"));
         assert!(!has(&sources.built, "src/a/tests.rs") && has(&sources.mounted, "src/a/tests.rs"));
         assert!(!has(&sources.mounted, "src/stray.rs"));
+        assert_eq!(library(&dir.path().join("src/lib.rs")), sources.mounted);
         assert_eq!(at("src/stray.rs"), None);
         assert_eq!(at("src/missing.rs"), None);
     }

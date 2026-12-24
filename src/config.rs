@@ -372,26 +372,32 @@ impl ExpectEntry {
     }
 }
 
-/// Planted negative controls: Cargo features whose name starts with `prefix`.
-/// Building a package with one of its planted features must fail.
+/// Planted negative controls: values of the compiler cfg `cfg_key` in a
+/// package's source, behind its Cargo feature `mutant` (`crate::controls`).
+/// Building the package with one of them on must fail.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct PlantedFeaturesConfig {
-    /// Feature-name prefix that marks a planted control (for example `mut-`).
-    /// Unset (and no `--feature-prefix`): the campaign is off.
+    /// What every control's name starts with (for example `mut-`). Unset (and
+    /// no `--feature-prefix`): the campaign is off.
     pub prefix: Option<String>,
-    /// Builds `{package}` with `{feature}` enabled; it must fail.
+    /// The compiler cfg whose value names the control. `{cfg_key}` in a
+    /// command stands for it.
+    pub cfg_key: String,
+    /// Builds `{package}` with the feature `mutant` and the control
+    /// `{control}` on; it must fail.
     pub command: Vec<String>,
-    /// Builds `{package}` without the feature; it must succeed, once per
-    /// package, before its planted features run.
+    /// Builds `{package}` with the feature `mutant` and no control; it must
+    /// succeed, once per package, before its controls run. A command other than
+    /// `cargo` only has to exit 0: the package was verified elsewhere.
     pub baseline_command: Vec<String>,
     /// Where and how each control must be refused, keyed by control id
-    /// (`PF-<package>.<feature>`): `path::function`, a workspace-relative
+    /// (`PF-<package>.<control>`): `path::function`, a workspace-relative
     /// source file and the function around the rejecting error, refused by
     /// verification; or `{ site = "path::function", by = "compiler" }` for a
     /// control the compiler must refuse. A control refused elsewhere or by the
     /// other check is `killed-elsewhere`, a failure.
-    pub expect: std::collections::BTreeMap<String, ExpectEntry>,
+    pub expect: BTreeMap<String, ExpectEntry>,
     /// Every planted control must have an `expect` entry; discovery fails on
     /// a control without one, and on an entry that names no control.
     pub require_sites: bool,
@@ -401,13 +407,9 @@ pub struct PlantedFeaturesConfig {
     /// this first; only a refusal at the site counts, and any other result
     /// runs `command` on the whole package, whose verdict stands. Empty: off.
     pub scoped_command: Vec<String>,
-    /// Give the package's crate root (`src/lib.rs`, else `src/main.rs`) a
-    /// new modification time, content unchanged, before its baseline, so
-    /// Cargo rebuilds it. Needed when `baseline_command` can find the package
-    /// fresh from a build that did not verify it (`cargo verus focus` builds
-    /// dependencies unverified, and that build is then fresh for a later
-    /// focus on the package itself).
-    pub rebuild_baseline: bool,
+    /// The included file each entry of `expect` is in, by control id.
+    #[serde(skip)]
+    pub expect_files: BTreeMap<String, PathBuf>,
     /// Named sets of the commands above, chosen with `--planted-profile NAME`;
     /// each field a profile sets replaces the top-level one.
     pub profiles: BTreeMap<String, PlantedProfile>,
@@ -421,7 +423,6 @@ pub struct PlantedProfile {
     pub command: Option<Vec<String>>,
     pub baseline_command: Option<Vec<String>>,
     pub scoped_command: Option<Vec<String>>,
-    pub rebuild_baseline: Option<bool>,
 }
 
 impl PlantedFeaturesConfig {
@@ -443,30 +444,70 @@ impl PlantedFeaturesConfig {
         if let Some(command) = profile.scoped_command {
             self.scoped_command = command;
         }
-        if let Some(rebuild) = profile.rebuild_baseline {
-            self.rebuild_baseline = rebuild;
-        }
         Ok(())
+    }
+
+    /// Puts the cfg's name into every command. A command of the older form,
+    /// with one Cargo feature per control, is an error.
+    pub fn keyed(mut self) -> Result<Self> {
+        let key = self.cfg_key.clone();
+        let mut letters = key.bytes();
+        let identifier = letters
+            .next()
+            .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
+            && letters.all(|b| b == b'_' || b.is_ascii_alphanumeric());
+        anyhow::ensure!(
+            identifier,
+            "[planted_features] cfg_key = {key:?} is not the name of a cfg"
+        );
+        let profiles = self.profiles.values_mut().flat_map(|profile| {
+            [
+                &mut profile.command,
+                &mut profile.baseline_command,
+                &mut profile.scoped_command,
+            ]
+            .into_iter()
+            .flatten()
+        });
+        let commands = [
+            &mut self.command,
+            &mut self.baseline_command,
+            &mut self.scoped_command,
+        ];
+        for command in commands.into_iter().chain(profiles) {
+            for part in command {
+                anyhow::ensure!(
+                    !part.contains("{feature}"),
+                    "[planted_features]: a control is no Cargo feature: write \"--features\", \"mutant\", \"--\", \
+                     \"--cfg\", '{key}=\"{{control}}\"' in place of {{feature}}"
+                );
+                *part = part.replace("{cfg_key}", &key);
+            }
+        }
+        Ok(self)
     }
 }
 
 impl Default for PlantedFeaturesConfig {
     fn default() -> Self {
         let cargo = |extra: &[&str]| -> Vec<String> {
+            let switch = ["--features", crate::slots::SWITCH];
             ["cargo", "verus", "build", "-p", "{package}"]
                 .iter()
+                .chain(&switch)
                 .chain(extra)
                 .map(|part| (*part).to_owned())
                 .collect()
         };
         Self {
             prefix: None,
-            command: cargo(&["--features", "{feature}"]),
+            cfg_key: "coral_mut".into(),
+            command: cargo(&["--", "--cfg", "{cfg_key}=\"{control}\""]),
             baseline_command: cargo(&[]),
-            expect: std::collections::BTreeMap::new(),
+            expect: BTreeMap::new(),
             require_sites: false,
             scoped_command: Vec::new(),
-            rebuild_baseline: false,
+            expect_files: BTreeMap::new(),
             profiles: BTreeMap::new(),
         }
     }
@@ -506,15 +547,18 @@ pub fn load(path: &Path) -> Result<LoadedConfig> {
             (root, absolute)
         };
     if !config_path.is_file() {
-        return Ok(LoadedConfig {
-            root,
-            config: Config::default(),
-        });
+        let mut config = Config::default();
+        config.planted_features = config.planted_features.keyed()?;
+        return Ok(LoadedConfig { root, config });
     }
     let text = fs::read_to_string(&config_path)
         .with_context(|| format!("reading {}", config_path.display()))?;
     let mut config: Config =
         toml::from_str(&text).with_context(|| format!("parsing {}", config_path.display()))?;
+    config.planted_features = config
+        .planted_features
+        .keyed()
+        .with_context(|| format!("reading {}", config_path.display()))?;
     merge_includes(&mut config, &config_path)?;
     let elsewhere = config
         .operator_oracles
@@ -617,6 +661,8 @@ fn merge_includes(config: &mut Config, config_path: &Path) -> Result<()> {
                     );
                 }
                 defined_in.insert(id.clone(), file.clone());
+                let files = &mut config.planted_features.expect_files;
+                files.insert(id.clone(), file.clone());
                 config.planted_features.expect.insert(id, site);
             }
         }

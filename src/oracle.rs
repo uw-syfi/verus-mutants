@@ -20,14 +20,14 @@ pub struct Execution {
     pub kill: Option<KillLocation>,
 }
 
-/// Expands `{package}`, `{module}`, `{function}`, `{feature}` and `{worker}`
+/// Expands `{package}`, `{module}`, `{function}`, `{control}` and `{worker}`
 /// in a command template for one mutant on one worker.
 ///
 /// `{module}` is the Verus module path of the mutated file, derived from its
 /// path below `src/` (`src/a/b.rs` and `src/a/b/mod.rs` give `a::b`). For
 /// `lib.rs` and `main.rs` it is the package's crate name. `{function}` is the
-/// mutated function, empty for a manual mutant without `fn`. `{feature}` is a
-/// planted mutant's Cargo feature, empty for the others. `{site_module}` is
+/// mutated function, empty for a manual mutant without `fn`. `{control}` is a
+/// planted control's name, empty for the others. `{site_module}` is
 /// the module of the expected site (see [`site_module`]).
 pub fn expand(template: &[String], mutant: &Mutant, worker: usize) -> Vec<String> {
     let package = mutant.oracle.package.as_deref().unwrap_or(&mutant.package);
@@ -40,7 +40,7 @@ pub fn expand(template: &[String], mutant: &Mutant, worker: usize) -> Vec<String
             part.replace("{package}", package)
                 .replace("{module}", &module)
                 .replace("{function}", function)
-                .replace("{feature}", mutant.feature())
+                .replace("{control}", mutant.control())
                 .replace("{worker}", &worker)
                 .replace(
                     "{site_module}",
@@ -354,10 +354,31 @@ pub fn shares_a_run(verification: &VerificationConfig, file: &std::path::Path) -
 
 /// A probe's run answered: it reported results, whatever they say of the probe.
 pub fn judged(execution: &Execution) -> bool {
-    execution
-        .output
+    reported(&execution.output)
+}
+
+fn reported(output: &str) -> bool {
+    output
         .lines()
         .any(|line| line.starts_with("verification results:: "))
+}
+
+/// Whether `command` runs Cargo itself, not a script or a message.
+pub fn runs_cargo(command: &[String]) -> bool {
+    command
+        .first()
+        .and_then(|program| std::path::Path::new(program).file_stem())
+        .is_some_and(|name| name == "cargo")
+}
+
+/// Whether `command`, a planted control's or its baseline's, verified nothing although it exited 0: a `cargo verus`
+/// run without `--no-verify` that printed no `verification results::` line. Cargo then replayed an earlier build.
+pub fn verified_nothing(command: &[String], output: &str) -> bool {
+    let subcommand = command.iter().skip(1).find(|part| !part.starts_with('+'));
+    runs_cargo(command)
+        && subcommand.is_some_and(|name| name == "verus")
+        && !command.iter().any(|part| part == "--no-verify")
+        && !reported(output)
 }
 
 /// Runs one batch of vacuity probes (`vacuous-requires`): every probe of one
@@ -509,10 +530,7 @@ fn classify_vacuity(
             )),
         );
     }
-    let reported = output
-        .lines()
-        .any(|line| line.starts_with("verification results:: "));
-    if reported {
+    if reported(output) {
         return (
             Outcome::Vacuous,
             Some(format!(
@@ -742,13 +760,12 @@ fn classify(
     }
 }
 
-/// A planted feature is killed only by a recognized rejection of the program:
+/// A planted control is killed only by a recognized rejection of the program:
 /// a failed Verus obligation, or a compiler error located in a Rust source
 /// file (rustc's type, borrow and ownership checks, and Verus's own mode and
 /// visibility checks, which run before verification). Anything else, such as
-/// an unknown feature, a manifest error or a missing tool, is an
-/// infrastructure failure, never a kill: a typo in a feature name must not
-/// pass as a working control. With an `expected` site, a kill counts only when
+/// a package without the `mutant` feature, a manifest error or a missing tool,
+/// is an infrastructure failure, never a kill. With an `expected` site, a kill counts only when
 /// it is by the expected check (verification, or the compiler for a control
 /// that forges a capability) and a rejecting error lies in that function;
 /// otherwise it is `KilledElsewhere`. A compile error is never evidence for a
@@ -1075,7 +1092,7 @@ mod tests {
         m.file = PathBuf::from("app/Cargo.toml");
         m.original = String::new();
         m.replacement = "mut-skip".into();
-        m.oracle.command = PlantedFeaturesConfig::default().command;
+        m.oracle.command = PlantedFeaturesConfig::default().keyed().unwrap().command;
         m
     }
 
@@ -1392,7 +1409,31 @@ mod tests {
     }
 
     #[test]
-    fn the_feature_placeholder_names_the_planted_feature() {
+    fn a_cargo_verus_run_without_a_results_line_verified_nothing() {
+        let run = |command: &str, output: &str| {
+            let command: Vec<String> = command.split(' ').map(str::to_owned).collect();
+            super::verified_nothing(&command, output)
+        };
+        let results = "    Finished\nverification results:: 0 verified, 0 errors\n";
+        for command in [
+            "cargo verus focus -p app --features mutant",
+            "/usr/bin/cargo +1.96.0 verus build -p app -- --cfg x",
+        ] {
+            assert!(run(command, "    Finished `dev` profile\n"), "{command}");
+            assert!(
+                run(command, "note: verification results:: 1 verified"),
+                "{command}"
+            );
+            assert!(!run(command, results), "{command}");
+        }
+        // Commands that are not asked to verify.
+        assert!(!run("cargo verus focus -p app -- --no-verify", ""));
+        assert!(!run("cargo check -p verus", ""));
+        assert!(!run("echo verus", ""));
+    }
+
+    #[test]
+    fn the_control_placeholder_names_the_planted_control() {
         let m = planted();
         assert_eq!(
             expand(&m.oracle.command, &m, 0),
@@ -1403,12 +1444,15 @@ mod tests {
                 "-p",
                 "app",
                 "--features",
-                "mut-skip"
+                "mutant",
+                "--",
+                "--cfg",
+                "coral_mut=\"mut-skip\""
             ]
         );
         // Other mutants expand it to nothing.
         let other = mutant(OracleKind::Verus);
-        assert_eq!(expand(&["f={feature}".to_owned()], &other, 0), ["f="]);
+        assert_eq!(expand(&["f={control}".to_owned()], &other, 0), ["f="]);
     }
 
     #[test]

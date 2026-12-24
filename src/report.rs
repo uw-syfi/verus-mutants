@@ -62,11 +62,11 @@ pub fn publish(root: &Path, summary: &RunSummary, json_stdout: bool) -> Result<(
         println!("  {} killed by tests", count(Outcome::KilledByTest));
         println!("  {} killed by policy", count(Outcome::KilledByPolicy));
         println!(
-            "  {} killed by the compiler (planted features)",
+            "  {} killed by the compiler (planted controls)",
             count(Outcome::KilledByCompiler)
         );
         println!(
-            "  {} refused away from their expected site (planted features)",
+            "  {} refused away from their expected site (planted controls)",
             count(Outcome::KilledElsewhere)
         );
         println!("  {} survived", count(Outcome::Survived));
@@ -118,7 +118,7 @@ pub fn publish(root: &Path, summary: &RunSummary, json_stdout: bool) -> Result<(
 fn subject_name(mutant: &Mutant) -> &str {
     match (&mutant.function, mutant.is_planted()) {
         (Some(function), _) => function,
-        (None, true) => mutant.feature(),
+        (None, true) => mutant.control(),
         (None, false) => "<manual>",
     }
 }
@@ -138,7 +138,7 @@ fn print_section(title: &str, summary: &RunSummary, outcome: Outcome) {
     for result in rows {
         let mutant = &result.mutant;
         let subject = if mutant.is_planted() {
-            format!("cargo feature `{}` of {}", mutant.feature(), mutant.package)
+            format!("control `{}` of {}", mutant.control(), mutant.package)
         } else {
             mutant
                 .detail

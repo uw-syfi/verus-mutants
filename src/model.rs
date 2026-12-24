@@ -8,8 +8,8 @@ pub enum Campaign {
     Exec,
     Rust,
     Manual,
-    /// A Cargo feature the project planted as a negative control: building the
-    /// package with it must fail. Nothing is edited.
+    /// A defect the project planted behind a compiler cfg as a negative control:
+    /// building the package with it on must fail. Nothing is edited.
     Planted,
 }
 
@@ -30,7 +30,7 @@ pub struct OracleSpec {
     pub command: Vec<String>,
     #[serde(default)]
     pub expected_pattern: Option<String>,
-    /// For a planted feature with an expected site: how it must be refused.
+    /// For a planted control with an expected site: how it must be refused.
     #[serde(default)]
     pub refused_by: Option<RefusedBy>,
     #[serde(default)]
@@ -46,8 +46,8 @@ pub struct OracleSpec {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Mutant {
     pub id: String,
-    /// For a planted mutant: `original` is empty, `replacement` is the Cargo
-    /// feature, and `file` is the package's `Cargo.toml`.
+    /// For a planted mutant: `original` is empty, `replacement` is the
+    /// control's name, and `file` is the package's `Cargo.toml`.
     pub campaign: Campaign,
     pub operator: String,
     pub package: String,
@@ -98,13 +98,13 @@ impl Mutant {
         self.operator == VACUITY_OPERATOR
     }
 
-    /// A planted Cargo feature: it runs in place, with no source edit.
+    /// A planted control: it runs in place, with no source edit.
     pub fn is_planted(&self) -> bool {
         self.campaign == Campaign::Planted
     }
 
-    /// The Cargo feature a planted mutant enables, empty for the others.
-    pub fn feature(&self) -> &str {
+    /// The name of a planted control, empty for the others.
+    pub fn control(&self) -> &str {
         if self.is_planted() {
             &self.replacement
         } else {
@@ -131,11 +131,11 @@ pub enum Outcome {
     KilledByProof,
     KilledByTest,
     KilledByPolicy,
-    /// The compiler rejected a planted feature with an error located in a
+    /// The compiler rejected a planted control with an error located in a
     /// source file: rustc's type, borrow or ownership checks, or Verus's mode
     /// and visibility checks before verification.
     KilledByCompiler,
-    /// A planted feature whose build was refused, but not at the site its
+    /// A planted control whose build was refused, but not at the site its
     /// `[planted_features.expect]` entry names, or not by the check it names
     /// (a compile error where a proof refusal is expected, or the reverse):
     /// the check it targets may be dead. A failure.

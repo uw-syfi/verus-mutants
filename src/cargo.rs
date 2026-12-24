@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -13,18 +13,32 @@ pub struct WorkspacePackage {
     pub is_verus: bool,
     /// Workspace members this package depends on (normal and build edges).
     pub dependencies: Vec<String>,
-    /// The package's Cargo features, sorted.
-    pub features: Vec<String>,
+    /// The package's Cargo features and what each turns on.
+    pub features: BTreeMap<String, Vec<String>>,
+    /// The root file of its library.
+    pub library: Option<PathBuf>,
 }
 
-pub fn workspace_packages(root: &Path) -> Result<Vec<WorkspacePackage>> {
+/// Where Cargo builds the workspace at `root`: `CARGO_TARGET_DIR`, a Cargo config file's `build.target-dir`, or
+/// `target/` in the workspace.
+pub fn target_directory(root: &Path) -> Result<PathBuf> {
+    let metadata = metadata(root).no_deps().exec();
+    let metadata = metadata.context("asking cargo metadata for the target directory")?;
+    Ok(metadata.target_directory.into_std_path_buf())
+}
+
+fn metadata(root: &Path) -> MetadataCommand {
     let manifest = root.join("Cargo.toml");
     let mut command = MetadataCommand::new();
     command.current_dir(root);
     if manifest.is_file() {
         command.manifest_path(&manifest);
     }
-    let metadata = command.exec().context("running cargo metadata")?;
+    command
+}
+
+pub fn workspace_packages(root: &Path) -> Result<Vec<WorkspacePackage>> {
+    let metadata = metadata(root).exec().context("running cargo metadata")?;
     let workspace_members: BTreeSet<_> = metadata.workspace_members.iter().collect();
     let workspace_names: BTreeSet<&str> = metadata
         .packages
@@ -67,7 +81,18 @@ pub fn workspace_packages(root: &Path) -> Result<Vec<WorkspacePackage>> {
                 })
                 .map(|dependency| dependency.name.clone())
                 .collect(),
-            features: package.features.keys().cloned().collect(),
+            features: package.features.clone(),
+            library: package
+                .targets
+                .iter()
+                .find(|target| {
+                    let kind = |kind: &cargo_metadata::TargetKind| {
+                        let kind = kind.to_string();
+                        kind == "proc-macro" || kind.ends_with("lib")
+                    };
+                    target.kind.iter().any(kind)
+                })
+                .map(|target| target.src_path.clone().into_std_path_buf()),
         });
     }
     Ok(packages)
@@ -176,7 +201,8 @@ mod tests {
             source_roots: Vec::new(),
             is_verus,
             dependencies: dependencies.iter().map(|d| d.to_string()).collect(),
-            features: Vec::new(),
+            features: Default::default(),
+            library: None,
         };
         let packages = [
             package("base", &[], true),
