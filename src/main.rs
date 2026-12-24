@@ -9,6 +9,7 @@ mod discover;
 mod edits;
 mod find;
 mod gate;
+mod inside;
 mod materialize;
 mod model;
 mod modules;
@@ -43,7 +44,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Discover mutants without executing their oracles.
-    List(CommonArgs),
+    List(ListArgs),
     /// Execute mutants. This is the default command.
     Run(Box<RunArgs>),
     /// Move planted controls from the source into their expect entries, as edits. Nothing is written unless the clean
@@ -173,6 +174,15 @@ struct CommonArgs {
 }
 
 #[derive(Debug, clap::Args)]
+struct ListArgs {
+    #[command(flatten)]
+    common: CommonArgs,
+    /// Refuse a planted control in the source that was not there at the merge base with REF: a new one stands outside it.
+    #[arg(long, value_name = "REF", requires = "planted_only")]
+    none_new_inside: Option<String>,
+}
+
+#[derive(Debug, clap::Args)]
 struct RunArgs {
     #[command(flatten)]
     common: CommonArgs,
@@ -272,20 +282,27 @@ fn main() -> Result<()> {
             worker_root: None,
         }))
     }) {
-        Command::List(args) => runner::list(
-            &args.manifest_path,
-            args.json,
-            args.redundancy,
-            args.feature_prefix.as_deref(),
-            &args.packages,
-            if args.planted_only {
-                runner::Selection::PlantedOnly
-            } else if args.manual_only {
-                runner::Selection::ManualOnly
-            } else {
-                runner::Selection::All
-            },
-        ),
+        Command::List(args) => {
+            let ListArgs {
+                common,
+                none_new_inside,
+            } = args;
+            runner::list(
+                &common.manifest_path,
+                common.json,
+                common.redundancy,
+                common.feature_prefix.as_deref(),
+                &common.packages,
+                if common.planted_only {
+                    runner::Selection::PlantedOnly
+                } else if common.manual_only {
+                    runner::Selection::ManualOnly
+                } else {
+                    runner::Selection::All
+                },
+                none_new_inside.as_deref(),
+            )
+        }
         Command::ConvertPlanted(args) => {
             let mut ids: std::collections::BTreeSet<String> = args.mutants.into_iter().collect();
             if let Some(file) = &args.ids {

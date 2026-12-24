@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.0
+
+- `list --planted-only --none-new-inside REF` refuses a planted control in the source that was not there at the merge base with REF, with an
+  example of one kept outside and the command that converts it. It counts the places that name a control, so a second place under an old name
+  is refused too. A control that moved, or was renamed with the same planted code, passes; one that left the source makes no room for another.
+  No list of the old ones is kept.
+
 ## 0.11.1
 
 - `kept` looks at every file that named a control at REF. One that held a part of the control and has no edit now is an error; before, only

@@ -15,10 +15,12 @@ pub struct Naming<'a> {
     pub prefix: &'a str,
 }
 
-/// What one file says: each control named in it, and each use of the cfg in another form, by line.
+/// What one file says: each control named in it, and each use of the cfg in another form, by line. `code` has, for each of
+/// `names`, the tokens that it switches, with the control's own name left out: the same text says that it is the same place.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Found {
     pub names: Vec<(usize, String)>,
+    pub code: Vec<String>,
     pub faults: Vec<(usize, String)>,
 }
 
@@ -70,6 +72,10 @@ impl Reader<'_> {
                     } else {
                         self.code(&inner);
                     }
+                    let new = &self.found.names[self.found.code.len()..];
+                    let code = switched(&tokens[at + 1..]);
+                    let code: Vec<_> = new.iter().map(|(_, name)| unnamed(code, name)).collect();
+                    self.found.code.extend(code);
                 }
                 _ if self.is_key(token) => self.fault(
                     tokens,
@@ -193,6 +199,88 @@ impl Reader<'_> {
     }
 }
 
+/// Of the tokens behind a cfg, those of the one item, statement, arm, field or expression that it switches. A block ends it
+/// unless an operator, another block or `else` follows; a comma does unless it is an item, whose clauses have commas too.
+fn switched(tokens: &[TokenTree]) -> &[TokenTree] {
+    const ITEMS: [&str; 8] = [
+        "fn",
+        "impl",
+        "trait",
+        "mod",
+        "struct",
+        "enum",
+        "union",
+        "macro_rules",
+    ];
+    let mut item = false;
+    for (at, token) in tokens.iter().enumerate() {
+        let ends = match token {
+            TokenTree::Ident(name) => {
+                item |= ITEMS.iter().any(|word| name == word);
+                false
+            }
+            TokenTree::Punct(punct) => punct.as_char() == ';' || punct.as_char() == ',' && !item,
+            TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => {
+                match tokens.get(at + 1) {
+                    Some(TokenTree::Punct(next)) => next.as_char() == '#',
+                    Some(TokenTree::Group(next)) => next.delimiter() != Delimiter::Brace,
+                    Some(next) => !is_ident(next, "else"),
+                    None => true,
+                }
+            }
+            _ => false,
+        };
+        if ends {
+            return &tokens[..=at];
+        }
+    }
+    tokens
+}
+
+/// The text of `tokens` without the control's `name`: its string and, in an identifier, its words (`mut-a-b`: `a_b`).
+fn unnamed(tokens: &[TokenTree], name: &str) -> String {
+    let words = name.split_once('-').map_or(name, |(_, own)| own);
+    let words = words.replace('-', "_");
+    let mut text = String::new();
+    write_unnamed(
+        tokens.iter().cloned(),
+        &format!("\"{name}\""),
+        &words,
+        &mut text,
+    );
+    text
+}
+
+fn write_unnamed(
+    tokens: impl Iterator<Item = TokenTree>,
+    name: &str,
+    words: &str,
+    text: &mut String,
+) {
+    for token in tokens {
+        match &token {
+            TokenTree::Group(group) => {
+                let (open, close) = match group.delimiter() {
+                    Delimiter::Parenthesis => ("(", ")"),
+                    Delimiter::Brace => ("{", "}"),
+                    Delimiter::Bracket => ("[", "]"),
+                    Delimiter::None => ("", ""),
+                };
+                text.push_str(open);
+                write_unnamed(group.stream().into_iter(), name, words, text);
+                text.push_str(close);
+            }
+            TokenTree::Ident(ident) => {
+                let all = format!("_{ident}_").replace(&format!("_{words}_"), "_-_");
+                text.push_str(&all);
+            }
+            TokenTree::Literal(literal) if literal.to_string() == name => text.push('_'),
+            token => text.push_str(&token.to_string()),
+        }
+        text.push(' ');
+    }
+}
+
 fn trees(tokens: TokenStream) -> Vec<TokenTree> {
     tokens.into_iter().collect()
 }
@@ -252,6 +340,43 @@ mod tests {
             "#[cfg({X})]\nfn f() {{}}\n#[cfg(not({X}))]\nfn f() {{}}"
         ));
         assert_eq!(two.names, [(1, "mut-x".into()), (3, "mut-x".into())]);
+    }
+
+    #[test]
+    fn the_code_of_a_place_is_what_the_cfg_switches_without_its_name() {
+        let code = |text: &str| found(&text.replace('X', X)).code;
+        let same = |a: &str, b: &str| assert_eq!(code(a)[0], code(b)[0], "{a} / {b}");
+        // The rest of the block, layout and comments do not count.
+        same(
+            "fn f() { #[cfg(X)] let r = true; go(); }",
+            "fn g() { // why\n #[cfg(X)]\nlet  r = true;\n}",
+        );
+        same(
+            "fn f(#[cfg(X)] a: u8, b: u8) {}",
+            "fn f(#[cfg(X)] a: u8, c: u8) {}",
+        );
+        same(
+            "#[cfg(X)] fn f() { a() } fn g() {}",
+            "#[cfg(X)] fn f() { a() } #[test] fn h() {}",
+        );
+        // A renamed control's own names do not count either.
+        let renamed = X.replace("mut-x", "mut-long-one");
+        assert_eq!(
+            code("#[cfg(X)] fn control_x() {}"),
+            found(&format!("#[cfg({renamed})] fn control_long_one() {{}}")).code
+        );
+        let other = |a: &str, b: &str| assert_ne!(code(a)[0], code(b)[0], "{a} / {b}");
+        other("#[cfg(X)] let r = true;", "#[cfg(X)] let r = false;");
+        // Clauses end with commas; a block in one does not end the item.
+        other(
+            "#[cfg(X)] fn f() requires a, ensures match b { _ => c }, { one() }",
+            "#[cfg(X)] fn f() requires a, ensures match b { _ => c }, { two() }",
+        );
+        other(
+            "#[cfg(X)] if a { b } else { c }",
+            "#[cfg(X)] if a { b } else { d }",
+        );
+        assert_eq!(code("#[cfg(X)] fn f() { #[cfg(X)] a(); }").len(), 2);
     }
 
     #[test]
@@ -363,6 +488,7 @@ mod tests {
         ] {
             let found = found(text);
             assert_eq!(found.names, [], "{text}");
+            assert_eq!(found.code, [""; 0], "{text}");
             assert_eq!(found.faults.len(), 1, "{text}: {found:?}");
             assert!(found.faults[0].1.contains(why), "{text}: {found:?}");
         }
