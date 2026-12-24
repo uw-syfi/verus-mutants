@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.1
+
+- `kept` looks at every file that named a control at REF. One that held a part of the control and has no edit now is an error; before, only
+  the files that the edits name were compared.
+- The README says what `compile` does not look at: text planted in ghost code.
+
 ## 0.11.0
 
 - `compile` builds the libraries with the planted controls that are kept outside the source, by plain cargo and without Verus. A control

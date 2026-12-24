@@ -334,6 +334,31 @@ fn kept_judges_a_control_whose_file_changed_otherwise_too() {
 }
 
 #[test]
+fn kept_refuses_a_control_that_lost_the_part_it_had_in_another_file() {
+    let dir = inline_project();
+    let root = dir.path();
+    let switched = "pub fn o() {}\n#[cfg(all(feature = \"mutant\", verus_mutant = \"mut-all\"))]\npub fn more() {}\n";
+    write(root, "app/src/other.rs", switched);
+    git(root, &["commit", "-qam", "in two files"]);
+    let (ok, text) = tool(root, &["convert-planted", "-p", "app"]);
+    assert!(ok && text.contains("(3 edits)"), "{text}");
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(ok && text.contains("2 left the source"), "{text}");
+    // The edits of the first file alone.
+    write(
+        root,
+        "controls.d/PF-app.mut-all.toml",
+        &format!("[planted_features.expect.\"PF-app.mut-all\"]\n{TAKES_ALL}"),
+    );
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(
+        !ok && text.contains("PF-app.mut-all")
+            && text.contains("app/src/other.rs held a part of it"),
+        "{text}"
+    );
+}
+
+#[test]
 fn kept_reads_the_earlier_commits_own_config() {
     let dir = inline_project();
     let root = dir.path();

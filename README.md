@@ -494,8 +494,11 @@ Controls that were outside the source at REF already are listed by name when the
 package's library, `--profile check`). An edit can find its place and still plant code that names a function the project has renamed; `run`
 says so too, but later. A control that a proof must refuse has to compile. One with `by = "compiler"` has to fail inside its expected site,
 or compile, since Verus's own mode and visibility checks refuse more than rustc does; in a package with `verify = false` it has to fail. Lints
-do not count. The controls of a package are planted together, and halved when that build fails, so each broken one is named alone. One that
-compiles only beside another one passes here, and is caught by `run`.
+do not count. The controls of a package are planted together, and halved when that build fails, so each broken
+one is named alone. One that compiles only beside another one passes here, and is caught by `run`.
+
+This check does not look at everything. Plain cargo erases ghost code, so what is planted inside a proof, a `proof` block or a contract is not
+compiled here: a lemma that was renamed there is seen by `run` alone.
 
 #### Which build a result belongs to
 
