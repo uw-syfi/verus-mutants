@@ -140,10 +140,13 @@ fn edits_of_two_controls_that_overlap_are_no_finding() {
         "low(n)",
         "n > 3 || low(n)",
     );
-    let dir = project("", &[ALL, other]);
+    let dir = project("", &[ALL, LAST, other]);
     let (ok, text) = compile(dir.path(), &[]);
     assert!(
-        ok && text.contains("split") && text.contains("2 build(s)"),
+        ok && text.contains("app: 2 controls compile together")
+            && text.contains("ok      PF-app.mut-other")
+            && !text.contains("split")
+            && text.contains("2 build(s)"),
         "{text}"
     );
 }

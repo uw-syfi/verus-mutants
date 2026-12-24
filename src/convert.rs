@@ -908,19 +908,32 @@ fn text_at(root: &Path, at: &str, file: &Path) -> Result<Option<String>> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
 }
 
-/// The ids that lines `<word>: <id>, <reason>` of `text` name.
-fn named<'a>(text: &'a str, word: &str) -> BTreeSet<&'a str> {
-    let lines = text.lines().map(str::trim);
-    let after = lines.filter_map(|line| line.strip_prefix(word)?.strip_prefix(':'));
-    after
-        .filter_map(|line| line.split_once(','))
-        .filter(|(_, reason)| !reason.trim().is_empty())
-        .map(|(id, _)| id.trim())
-        .collect()
+/// What the lines `<word>: <id>, <reason>` of `text` name; a `*` in the control's name stands for any text. The package is
+/// written out: `PF-app*` would speak for `PF-app-extra` too.
+fn named(text: &str, word: &str) -> Result<globset::GlobSet> {
+    let mut ids = globset::GlobSetBuilder::new();
+    for line in text.lines() {
+        let line = line.trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c));
+        let after = line.strip_prefix(word).and_then(|l| l.strip_prefix(':'));
+        let Some((id, reason)) = after.and_then(|l| l.split_once(',')) else {
+            continue;
+        };
+        if reason.trim().trim_matches('`').is_empty() {
+            continue;
+        }
+        let id = id.trim().trim_matches('`');
+        let package = id.split_once('.').map_or(id, |(package, _)| package);
+        anyhow::ensure!(
+            !package.contains(['*', '?', '[', '{']),
+            "line `{word}: {id}, ..`: a pattern stands behind the package's dot only (`PF-<package>.*`)"
+        );
+        ids.add(globset::Glob::new(id).with_context(|| format!("line `{word}: {id}, ..`"))?);
+    }
+    Ok(ids.build()?)
 }
 
-/// `kept`: every control of the commit `since` is there with its site, and one that left the source since then plants what it
-/// planted there. The commit's own config says where its controls are and which cfg names them.
+/// `kept`: every control of the commit `since` is there with its site, its judge and its edits, and one that left the source
+/// since then plants what it planted there; or a line of `body` names it. The commit's own config says where its controls are and which cfg names them.
 pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
     let LoadedConfig { root, config } = config::load(manifest)?;
     let body = body
@@ -930,16 +943,18 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
         .transpose()?
         .unwrap_or_default();
     let (retired, changed) = (
-        named(&body, "control-retired"),
-        named(&body, "control-changed"),
+        named(&body, "control-retired")?,
+        named(&body, "control-changed")?,
     );
-    let earlier = controls_at(&root, since, &config_name(manifest))?;
-    let (mut problems, mut moved, mut gone, mut excused, mut other) =
-        (Vec::new(), 0, 0, Vec::new(), Vec::new());
+    let now = &config.planted_features.expect;
+    let earlier = controls_at(&root, since, &config_name(manifest), now)?;
+    let holding = holding(&root, since, earlier.prefix.as_deref().unwrap_or_default())?;
+    let (mut problems, mut moved, mut gone, mut other) = (Vec::new(), 0, Vec::new(), Vec::new());
+    let mut followed = Vec::new();
     for (id, old) in &earlier.expect {
-        let Some(new) = config.planted_features.expect.get(id) else {
-            if retired.contains(id.as_str()) {
-                gone += 1;
+        let Some(new) = now.get(id) else {
+            if retired.is_match(id) {
+                gone.push(id.as_str());
             } else {
                 problems.push(format!(
                     "control {id} is gone, and no line `control-retired: {id}, <reason>` says so"
@@ -947,31 +962,40 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
             }
             continue;
         };
+        let mut differs = Vec::new();
         if (old.site(), old.by()) != (new.site(), new.by()) {
-            problems.push(format!(
-                "control {id}: refused at {} by {:?} before, now at {} by {:?}",
+            differs.push(format!(
+                "refused at {} by {:?} before, now at {} by {:?}",
                 old.site(),
                 old.by(),
                 new.site(),
                 new.by()
             ));
         }
-        if !old.edits().is_empty() {
-            if old.edits() != new.edits() {
-                other.push(id.as_str());
+        if old.edits() == new.edits() {
+            // Nothing, or the source holds it at both.
+        } else if followed_its_code(&root, old.edits(), new.edits()) {
+            followed.push(id.as_str());
+        } else if !old.edits().is_empty() {
+            differs.push("its edits are not those it had".to_owned());
+        } else {
+            let name = id.split_once('.').map_or(id.as_str(), |(_, name)| name);
+            let files = holding.get(id).map_or(&[][..], Vec::as_slice);
+            match same_plant(&root, since, name, new.edits(), files, &earlier.cfg_key) {
+                Ok(()) => moved += 1,
+                Err(why) => differs.push(why),
             }
+        }
+        if differs.is_empty() {
             continue;
         }
-        if new.edits().is_empty() {
-            continue;
-        }
-        let name = id.split_once('.').map_or(id.as_str(), |(_, name)| name);
-        match same_plant(&root, since, name, new.edits(), &earlier.cfg_key) {
-            Ok(()) => moved += 1,
-            Err(_) if changed.contains(id.as_str()) => excused.push(id.as_str()),
-            Err(why) => problems.push(format!(
-                "control {id}: {why}; if it is meant, a line `control-changed: {id}, <reason>` says so"
-            )),
+        let differs = differs.join("; ");
+        if changed.is_match(id) {
+            other.push(format!("{id}: {differs}"));
+        } else {
+            problems.push(format!(
+                "control {id}: {differs}; if it is meant, a line `control-changed: {id}, <reason>` says so"
+            ));
         }
     }
     anyhow::ensure!(
@@ -980,24 +1004,76 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
         problems.join("\n  ")
     );
     println!(
-        "since {since}: {} controls kept with their sites, {gone} retired; {moved} left the source and plant what they planted",
-        earlier.expect.len() - gone
+        "since {since}: {} controls kept, {} retired, {} changed as said; {moved} left the source and plant what they planted",
+        earlier.expect.len() - gone.len(),
+        gone.len(),
+        other.len()
     );
-    if !excused.is_empty() {
-        println!(
-            "{} left the source and plant something else, as said: {}",
-            excused.len(),
-            excused.join(", ")
-        );
+    for id in followed {
+        println!("  edits another text now, and plants the same: {id}");
     }
-    if !other.is_empty() {
-        println!(
-            "{} were outside the source before, and their edits changed: {}",
-            other.len(),
-            other.join(", ")
-        );
+    for id in gone {
+        println!("  retired {id}");
+    }
+    for what in other {
+        println!("  changed {what}");
     }
     Ok(())
+}
+
+/// Whether a control only followed its code: its edits plant the same texts at the same functions, and each one that takes
+/// the place of another text now had to, since its old text is not in today's source. An edit that only takes a text out
+/// never follows: that text is all it plants.
+fn followed_its_code(root: &Path, old: &[Edit], new: &[Edit]) -> bool {
+    let rest = |edit: &Edit| Edit {
+        replace: edit.replace.as_ref().map(|_| String::new()),
+        ..edit.clone()
+    };
+    let gone = |edit: &Edit| {
+        edits::places(std::slice::from_ref(edit), |file| planted::read(root, file)).is_err()
+    };
+    old.len() == new.len()
+        && !old.is_empty()
+        && old.iter().zip(new).all(|(old, new)| {
+            old == new || (rest(old) == rest(new) && !new.with.trim().is_empty() && gone(old))
+        })
+}
+
+/// The source files of the commit `since` that name each control, by its id: the package around the file, then the name.
+fn holding(root: &Path, since: &str, prefix: &str) -> Result<BTreeMap<String, Vec<PathBuf>>> {
+    let packages = cargo::workspace_packages(root)?;
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["grep", "-z", "-o", "--no-color", "-E"])
+        .args([&format!("\"{prefix}[a-z0-9-]+\""), since, "--", "*.rs"])
+        .output()
+        .context("running git grep")?;
+    // Exit 1: nothing matches.
+    anyhow::ensure!(
+        output.status.code().is_some_and(|code| code < 2),
+        "git grep at {since}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut files: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let named = line
+            .split_once('\0')
+            .and_then(|(file, name)| Some((file.strip_prefix(since)?.strip_prefix(':')?, name)));
+        let (file, name) = named.with_context(|| format!("git grep printed {line:?}"))?;
+        let own = packages
+            .iter()
+            .filter(|package| root.join(file).starts_with(&package.root))
+            .max_by_key(|package| package.root.components().count());
+        if let Some(package) = own {
+            let id = format!("PF-{}.{}", package.name, name.trim_matches('"'));
+            files.entry(id).or_default().insert(file.into());
+        }
+    }
+    Ok(files
+        .into_iter()
+        .map(|(id, files)| (id, files.into_iter().collect()))
+        .collect())
 }
 
 /// The config file that `config::load` reads for `manifest`, beside the workspace's `Cargo.toml`.
@@ -1009,7 +1085,13 @@ fn config_name(manifest: &Path) -> PathBuf {
 }
 
 /// The planted controls of the commit `since`, by its own config `name`. None at all is an error: nothing would be compared.
-fn controls_at(root: &Path, since: &str, name: &Path) -> Result<config::PlantedFeaturesConfig> {
+/// A control's file that is the same now is not read from there: its entry is the one in `now`.
+fn controls_at(
+    root: &Path,
+    since: &str,
+    name: &Path,
+    now: &BTreeMap<String, ExpectEntry>,
+) -> Result<config::PlantedFeaturesConfig> {
     let git = |args: &[&str]| {
         let mut command = Command::new("git");
         command.arg("-C").arg(root).args(args);
@@ -1034,7 +1116,32 @@ fn controls_at(root: &Path, since: &str, name: &Path) -> Result<config::PlantedF
             String::from_utf8_lossy(&output.stderr)
         );
         let files = String::from_utf8_lossy(&output.stdout).into_owned();
+        let changed = git(&[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--relative",
+            since,
+            "--",
+            &within,
+        ])?;
+        anyhow::ensure!(
+            changed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&changed.stderr)
+        );
+        let changed = String::from_utf8_lossy(&changed.stdout).into_owned();
+        let changed: BTreeSet<&str> = changed.lines().collect();
         for file in files.lines().filter(|f| f.ends_with(".toml")) {
+            // A control's file is named after its id.
+            let id = Path::new(file).file_stem().and_then(|id| id.to_str());
+            if let Some((id, entry)) = id
+                .filter(|_| !changed.contains(file))
+                .and_then(|id| now.get_key_value(id))
+            {
+                planted.expect.insert(id.clone(), entry.clone());
+                continue;
+            }
             let text = text_at(root, since, Path::new(file))?
                 .with_context(|| format!("reading {since}:{file}"))?;
             planted
@@ -1052,15 +1159,18 @@ fn controls_at(root: &Path, since: &str, name: &Path) -> Result<config::PlantedF
 
 /// `Err`: why the edits of `name` are not known to plant what the source held at `since`. They are made in the source of
 /// that time, without the controls that left it since, so nothing else that changed in the file counts for or against them.
+/// `holding`: the files that named the control then; where it planted something, an edit has to do so too.
 fn same_plant(
     root: &Path,
     since: &str,
     name: &str,
     edits: &[Edit],
+    holding: &[PathBuf],
     key: &str,
 ) -> Result<(), String> {
     let (mut clean, mut held) = (BTreeMap::new(), BTreeMap::new());
-    for file in edits.iter().map(|edit| &edit.file).collect::<BTreeSet<_>>() {
+    let edited = edits.iter().map(|edit| &edit.file);
+    for file in edited.chain(holding).collect::<BTreeSet<_>>() {
         let old = text_at(root, since, file).map_err(|e| e.to_string())?;
         let old = old.ok_or(format!("{} was not there", file.display()))?;
         let nodes = nodes(&old, key)?;
@@ -1069,7 +1179,7 @@ fn same_plant(
             attribute.predicate.controls(&mut all);
         }
         // What stands in the source now decides which controls left it: only those are off.
-        let now = planted::read(root, file)?;
+        let now = planted::read(root, file).unwrap_or_default();
         let left: BTreeSet<&str> = all
             .into_iter()
             .filter(|c| *c == name || !now.contains(&format!("\"{c}\"")))
@@ -1080,6 +1190,14 @@ fn same_plant(
     }
     let planted = edits::plant(edits, |file| Ok(clean[file].clone()))
         .map_err(|why| format!("in the source of {since}: {why}"))?;
+    for file in clean.keys().filter(|file| !planted.contains_key(*file)) {
+        if !find::same_tokens(&clean[file], &held[file])? {
+            return Err(format!(
+                "{} held a part of it at {since}, and no edit is there",
+                file.display()
+            ));
+        }
+    }
     for (file, text) in planted {
         if !find::same_tokens(&held[&file], &text)? {
             return Err(format!(
