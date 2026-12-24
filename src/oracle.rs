@@ -855,14 +855,20 @@ fn solver_limit_at(
     })
 }
 
-/// Whether every located error of `output` is the solver's limit, and there is
-/// one: the run refused nothing.
+/// Whether every error of `output` is the solver's limit, and there is one: the
+/// run refused nothing. Read from the headers, since the limit may be printed
+/// without a location; cargo's and rustc's closing lines name no error.
 fn only_solver_limits(output: &str) -> bool {
-    let errors = crate::site::error_spans(output);
-    !errors.is_empty()
-        && errors
-            .iter()
-            .all(|(header, _, _)| adapters::is_solver_limit(header))
+    let mut errors = output
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with("error:") || line.starts_with("error["))
+        .filter(|line| {
+            !line.starts_with("error: could not compile")
+                && !line.starts_with("error: aborting due to")
+        })
+        .peekable();
+    errors.peek().is_some() && errors.all(adapters::is_solver_limit)
 }
 
 /// The site a manual Verus mutant must fail at (`expect`), if it has one.
@@ -1378,6 +1384,11 @@ mod tests {
             "no expected site: any rejection counts, as before"
         );
         assert_eq!(run(&m, rlimit).0, Outcome::Timeout, "but a limit is none");
+        // Printed without a location, and followed by cargo's closing line.
+        let bare = "error: function body check: Resource limit (rlimit) exceeded\nverification results:: 3 verified, 1 errors\nerror: could not compile `app` (lib) due to 1 previous error\n";
+        assert_eq!(run(&m, bare).0, Outcome::Timeout);
+        let beside = format!("error: assertion failed\n{bare}");
+        assert_eq!(run(&m, &beside).0, Outcome::KilledByProof);
     }
 
     #[test]
