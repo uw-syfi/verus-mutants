@@ -50,8 +50,10 @@ fn project(entries: &[(&str, &str)], planted: &str) -> tempfile::TempDir {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nmutant = []\n";
     let mut library = String::from(LIB);
     let mut expect = String::from("[planted_features.expect]\n");
-    for (feature, site) in entries {
-        manifest.push_str(&format!("{control} = []\n"));
+    for (control, site) in entries {
+        library.push_str(&format!(
+            "#[cfg(all(feature = \"mutant\", coral_mut = \"{control}\"))]\nconst C: () = ();\n"
+        ));
         expect.push_str(&format!("\"PF-app.{control}\" = \"{site}\"\n"));
     }
     fs::write(root.join("app/Cargo.toml"), manifest).unwrap();

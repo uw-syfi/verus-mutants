@@ -1,0 +1,296 @@
+//! Planted controls on real `cargo verus`: the slots the runner forgets are Cargo's own. Needs `cargo verus` on PATH and
+//! `VERUS_FIXTURE_VSTD`, the `vstd` dependency of that release as a TOML value; ignored without them.
+//!
+//! `crate-a` has three controls, `crate-b` and `crate-a-more` depend on it. `crate-a-more` has the longer name a careless
+//! search would take for a slot of `crate-a`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+const LIB_A: &str = r#"use vstd::prelude::*;
+#[cfg(all(feature = "mutant", not(verus_keep_ghost)))]
+::core::compile_error!("mut-* features are planted Verus negative controls");
+pub mod imp;
+pub mod site;
+verus! {
+/// No proof reads it, so its control survives.
+#[cfg(not(all(feature = "mutant", coral_mut = "mut-k")))]
+pub const K: u8 = 1;
+#[cfg(all(feature = "mutant", coral_mut = "mut-k"))]
+pub const K: u8 = 2;
+
+#[cfg(not(all(feature = "mutant", coral_mut = "mut-inc")))]
+pub fn inc(x: u8) -> (r: u8) requires x < 255, ensures r == x + 1 { x + 1 }
+#[cfg(all(feature = "mutant", coral_mut = "mut-inc"))]
+pub fn inc(x: u8) -> (r: u8) requires x < 255, ensures r == x + 1 { x }
+}
+"#;
+
+/// The site of `mut-trait`: its module alone verifies, the impl in `imp` is refused here.
+const SITE: &str = r#"use vstd::prelude::*;
+verus! {
+pub trait T {
+    fn two(&self) -> (r: u8) ensures r == 2;
+}
+pub proof fn here() ensures 1 + 1 == 2 {}
+}
+"#;
+
+const IMP: &str = r#"use vstd::prelude::*;
+verus! {
+pub struct S;
+impl crate::site::T for S {
+    fn two(&self) -> (r: u8) {
+        #[cfg(not(all(feature = "mutant", coral_mut = "mut-trait")))]
+        let r = 2u8;
+        #[cfg(all(feature = "mutant", coral_mut = "mut-trait"))]
+        let r = 3u8;
+        r
+    }
+}
+}
+"#;
+
+const DEPENDENT: &str = r#"use vstd::prelude::*;
+const _: () = ::core::assert!(crate_a::K == 1);
+verus! {
+pub proof fn one() ensures 1 + 1 == 2 {}
+}
+"#;
+
+const FOCUS: &str = r#"
+command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "mutant", "--", "--cfg", 'coral_mut="{control}"']
+baseline_command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "mutant"]
+scoped_command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "mutant", "--", "--cfg",
+  'coral_mut="{control}"', "--verify-module", "{site_module}"]
+[planted_features.profiles.verified]
+baseline_command = ["echo", "{package}: verified before"]
+"#;
+
+const PACKAGES: [&str; 3] = ["crate-a", "crate-b", "crate-a-more"];
+
+fn workspace(root: &Path, commands: &str) {
+    let vstd = std::env::var("VERUS_FIXTURE_VSTD").expect("VERUS_FIXTURE_VSTD");
+    let manifest = |name: &str| {
+        let on_a = if name == "crate-a" {
+            ""
+        } else {
+            "crate-a = { path = \"../crate-a\" }\n"
+        };
+        let switch = if name == "crate-a" {
+            "[features]\nmutant = []\n"
+        } else {
+            ""
+        };
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [dependencies]\nvstd = {vstd}\n{on_a}{switch}[package.metadata.verus]\nverify = true\n\
+             [lints.rust]\nunexpected_cfgs = {{ level = \"warn\", check-cfg = [\"cfg(verus_keep_ghost)\", \
+             \"cfg(verus_keep_ghost_body)\", \"cfg(coral_mut, values(any()))\"] }}\n"
+        )
+    };
+    let config = format!(
+        "[planted_features]\nprefix = \"mut-\"\nrequire_sites = true\n{commands}[planted_features.expect]\n\
+         \"PF-crate-a.mut-inc\" = \"crate-a/src/lib.rs::inc\"\n\
+         \"PF-crate-a.mut-k\" = \"crate-a/src/lib.rs::inc\"\n\
+         \"PF-crate-a.mut-trait\" = \"crate-a/src/site.rs::two\"\n"
+    );
+    let mut files = vec![
+        (
+            "Cargo.toml".to_owned(),
+            "[workspace]\nmembers = [\"crate-*\"]\nresolver = \"2\"\n".to_owned(),
+        ),
+        (".verus-mutants.toml".into(), config),
+        ("crate-a/src/lib.rs".into(), LIB_A.into()),
+        ("crate-a/src/site.rs".into(), SITE.into()),
+        ("crate-a/src/imp.rs".into(), IMP.into()),
+        ("crate-b/src/lib.rs".into(), DEPENDENT.into()),
+        ("crate-a-more/src/lib.rs".into(), DEPENDENT.into()),
+    ];
+    for name in PACKAGES {
+        files.push((format!("{name}/Cargo.toml"), manifest(name)));
+    }
+    for (file, text) in files {
+        let file = root.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+}
+
+fn text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
+}
+
+/// `cargo ARGS` on the fixture; it must succeed.
+fn cargo(root: &Path, target: &Path, args: &[&str]) -> String {
+    let output = Command::new("cargo")
+        .args(args)
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", target)
+        .env("CARGO_TERM_COLOR", "never")
+        .output()
+        .unwrap();
+    let text = text(&output);
+    assert!(output.status.success(), "cargo {args:?}: {text}");
+    text
+}
+
+/// The tool on the controls `selected` of the fixture.
+fn tool(root: &Path, target: &Path, selected: &[&str], args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-verus-mutants"));
+    command
+        .args(["verus-mutants", "run", "--planted-only"])
+        .args(args)
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", target);
+    for control in selected {
+        command.args(["--mutant", &format!("PF-crate-a.{control}")]);
+    }
+    command
+}
+
+/// Each control's outcome in the summary of the run whose output is `output`.
+fn outcomes(root: &Path, output: &Output) -> Vec<(String, String)> {
+    let summary = fs::read(root.join("target/verus-mutants/summary.json"))
+        .unwrap_or_else(|error| panic!("{error}: {}", text(output)));
+    let summary: serde_json::Value = serde_json::from_slice(&summary).unwrap();
+    let results = summary["results"].as_array().unwrap();
+    let field = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
+    results
+        .iter()
+        .map(|r| (field(&r["mutant"]["replacement"]), field(&r["outcome"])))
+        .collect()
+}
+
+fn pairs(outcomes: &[(String, String)]) -> Vec<(&str, &str)> {
+    outcomes
+        .iter()
+        .map(|(control, outcome)| (control.as_str(), outcome.as_str()))
+        .collect()
+}
+
+const INC: (&str, &str) = ("mut-inc", "killed-by-proof");
+const K: (&str, &str) = ("mut-k", "survived");
+const TRAIT: (&str, &str) = ("mut-trait", "killed-by-proof");
+
+fn mutant_slots(target: &Path) -> Vec<PathBuf> {
+    let prints = target.join("verus-partial/debug/.fingerprint");
+    let slots = fs::read_dir(prints).unwrap().map(|e| e.unwrap().path());
+    let mutant = |slot: &PathBuf| {
+        fs::read_to_string(slot.join("lib-crate_a.json"))
+            .is_ok_and(|record| record.contains(r#"[\"mutant\"]"#))
+    };
+    slots.filter(mutant).collect()
+}
+
+#[test]
+#[ignore = "needs cargo verus and VERUS_FIXTURE_VSTD"]
+fn controls_run_and_clean_builds_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, target) = (dir.path().join("w"), dir.path().join("target"));
+    workspace(&root, FOCUS);
+    // crate-b first: it builds crate-a as a dependency, unverified, which a baseline in the clean slot would replay.
+    for name in ["crate-b", "crate-a", "crate-a-more"] {
+        cargo(&root, &target, &["verus", "focus", "-p", name]);
+    }
+    cargo(&root, &target, &["check", "-p", "crate-b"]);
+
+    // A survivor and a clean scoped run, each with a command after it.
+    let output = tool(&root, &target, &[], &[]).output().unwrap();
+    let log = text(&output);
+    assert_eq!(pairs(&outcomes(&root, &output)), [INC, K, TRAIT], "{log}");
+    assert!(!output.status.success(), "mut-k survived");
+    assert!(log.contains("module site alone: Survived"), "{log}");
+    let output = tool(&root, &target, &["mut-inc", "mut-trait"], &[])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(pairs(&outcomes(&root, &output)), [INC, TRAIT]);
+
+    // Every clean build is still a cache hit.
+    for name in PACKAGES {
+        let said = cargo(&root, &target, &["verus", "focus", "-p", name]);
+        let rebuilt = said.contains("Checking ") || said.contains("Compiling ");
+        assert!(!rebuilt && !said.contains("verification results"), "{said}");
+    }
+    let said = cargo(&root, &target, &["check", "-v", "-p", "crate-b"]);
+    assert!(
+        said.contains("Fresh crate-a ") && said.contains("Fresh crate-b "),
+        "{said}"
+    );
+
+    // The leftover of a killed run: a control's build that nobody forgot. By hand the next control replays it.
+    let by_hand = |control: &str| {
+        let cfg = format!("coral_mut=\"{control}\"");
+        let focus = ["verus", "focus", "-p", "crate-a", "--features", "mutant"];
+        cargo(
+            &root,
+            &target,
+            &[&focus[..], &["--", "--cfg", &cfg]].concat(),
+        )
+    };
+    assert_eq!(mutant_slots(&target), Vec::<PathBuf>::new());
+    assert!(by_hand("mut-k").contains("verification results:: "));
+    assert_eq!(mutant_slots(&target).len(), 1);
+    assert!(!by_hand("mut-inc").contains("verification results:: "));
+    let verified = ["--planted-profile", "verified"];
+    let output = tool(&root, &target, &["mut-inc"], &verified)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(pairs(&outcomes(&root, &output)), [INC]);
+
+    // The build directory is elsewhere, so the slot is not found: no verdict.
+    let output = tool(&root, &target, &["mut-k"], &verified)
+        .env("CARGO_BUILD_BUILD_DIR", dir.path().join("elsewhere"))
+        .output()
+        .unwrap();
+    assert!(
+        text(&output).contains("left 0 slots of crate-a"),
+        "{}",
+        text(&output)
+    );
+    assert_eq!(
+        pairs(&outcomes(&root, &output)),
+        [("mut-k", "infrastructure-failure")]
+    );
+
+    // Two runs of the package at the same time, from two checkouts on one target directory, as CI's shards are.
+    let other = dir.path().join("w2");
+    workspace(&other, FOCUS);
+    let start = |root: &Path, selected: &[&str]| {
+        tool(root, &target, selected, &[])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = start(&root, &["mut-k", "mut-trait"]);
+    let second = start(&other, &["mut-inc", "mut-k"]);
+    let (first, second) = (
+        first.wait_with_output().unwrap(),
+        second.wait_with_output().unwrap(),
+    );
+    let logs = text(&first) + &text(&second);
+    assert_eq!(pairs(&outcomes(&root, &first)), [K, TRAIT], "{logs}");
+    assert_eq!(pairs(&outcomes(&other, &second)), [INC, K], "{logs}");
+    assert!(
+        logs.contains("waiting for another run's control of crate-a"),
+        "{logs}"
+    );
+    assert_eq!(mutant_slots(&target), Vec::<PathBuf>::new());
+}
+
+/// The built-in commands, `cargo verus build`, whose slots are below `debug/`.
+#[test]
+#[ignore = "needs cargo verus and VERUS_FIXTURE_VSTD"]
+fn the_built_in_commands_find_their_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, target) = (dir.path().join("w"), dir.path().join("target"));
+    workspace(&root, "");
+    let output = tool(&root, &target, &[], &[]).output().unwrap();
+    let log = text(&output);
+    assert_eq!(pairs(&outcomes(&root, &output)), [INC, K, TRAIT], "{log}");
+    assert!(log.contains("planted baseline: cargo verus build -p crate-a --features mutant\n"));
+}
