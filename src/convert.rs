@@ -317,7 +317,7 @@ fn tidy(source: &str, cuts: &[Cut]) -> (Vec<Cut>, Vec<(usize, String)>) {
         let mut cut = cut.clone();
         let line = source[..cut.start].rfind('\n').map_or(0, |n| n + 1);
         let rest = &source[cut.end..];
-        let after = rest.find('\n').map_or(rest.len(), |n| n);
+        let after = rest.find('\n').unwrap_or(rest.len());
         let alone = source[line..cut.start].trim().is_empty() && cut.text.is_empty();
         if alone && rest[..after].trim().is_empty() {
             cut.start = line;
