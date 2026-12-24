@@ -107,25 +107,27 @@ pub fn check(
 /// `group` in as few parts as this finds, no two edits of a part in one place. A control whose places are not found joins
 /// the first part, and is named when that fails.
 fn apart<'m>(root: &Path, group: Vec<&'m Mutant>) -> Vec<Vec<&'m Mutant>> {
-    let mut parts: Vec<(Vec<&Mutant>, Vec<(&Path, usize, usize)>)> = Vec::new();
+    let mut parts: Vec<Vec<&Mutant>> = Vec::new();
+    let mut taken: Vec<Vec<edits::Place<'_>>> = Vec::new();
     for control in group {
         let places =
             edits::places(&control.edits, |file| planted::read(root, file)).unwrap_or_default();
-        let free = parts.iter().position(|(_, taken)| {
+        let free = taken.iter().position(|taken| {
             places.iter().all(|(file, start, end)| {
                 taken
                     .iter()
                     .all(|(other, from, to)| file != other || end <= from || to <= start)
             })
         });
-        let at = free.unwrap_or_else(|| {
-            parts.push(Default::default());
-            parts.len() - 1
-        });
-        parts[at].0.push(control);
-        parts[at].1.extend(places);
+        let at = free.unwrap_or(parts.len());
+        if at == parts.len() {
+            parts.push(Vec::new());
+            taken.push(Vec::new());
+        }
+        parts[at].push(control);
+        taken[at].extend(places);
     }
-    parts.into_iter().map(|(controls, _)| controls).collect()
+    parts
 }
 
 fn by_compiler(control: &Mutant) -> bool {

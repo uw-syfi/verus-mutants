@@ -48,11 +48,14 @@ fn place<'a>(edit: &'a Edit, source: &str) -> Result<Placed<'a>, String> {
     }
 }
 
+/// A file, and the bytes of its clean text that an edit takes the place of.
+pub type Place<'e> = (&'e Path, usize, usize);
+
 /// Where `edits` change their files: each file, and the bytes of its clean text that go (none, for text put between).
-pub fn places<'a>(
-    edits: &'a [Edit],
+pub fn places(
+    edits: &[Edit],
     mut read: impl FnMut(&Path) -> Result<String, String>,
-) -> Result<Vec<(&'a Path, usize, usize)>, String> {
+) -> Result<Vec<Place<'_>>, String> {
     edits
         .iter()
         .map(|edit| {
