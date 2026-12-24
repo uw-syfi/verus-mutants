@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+
+- `compile` builds the libraries with the planted controls that are kept outside the source, by plain cargo and without Verus. A control
+  whose planted text no longer compiles after a change is refused by name in seconds. One that a proof must refuse has to compile; one that
+  the compiler must refuse has to fail inside its expected site, or compile where Verus checks more than rustc does. A package's controls
+  are built together, and halved when that fails.
+
 ## 0.10.0
 
 - A planted control can be kept outside the source: its `[planted_features.expect]` entry holds the edits that plant it (`edit`:

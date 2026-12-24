@@ -11,6 +11,7 @@ use walkdir::WalkDir;
 
 use crate::baseline;
 use crate::cargo;
+use crate::compiled;
 use crate::config;
 use crate::discover;
 use crate::edits;
@@ -101,6 +102,49 @@ fn retain_packages(mutants: &mut Vec<Mutant>, root: &Path, selected: &[String]) 
         .collect();
     anyhow::ensure!(unknown.is_empty(), "not workspace packages: {unknown:?}");
     mutants.retain(|mutant| selected.contains(&mutant.package));
+    Ok(())
+}
+
+/// `compile`: the controls kept outside the source, of `selected` packages (all when empty) and `ids` (all when empty).
+pub fn compile(manifest: &Path, selected: &[String], ids: &[String]) -> Result<()> {
+    let started = Instant::now();
+    let mut loaded = config::load(manifest)?;
+    set_feature_prefix(&mut loaded, None, Selection::PlantedOnly)?;
+    let mut controls = discover_all(&loaded, Selection::PlantedOnly)?;
+    let outside: BTreeSet<&String> = controls
+        .iter()
+        .filter(|c| !c.edits.is_empty())
+        .map(|c| &c.id)
+        .collect();
+    let wrong: Vec<_> = ids.iter().filter(|id| !outside.contains(id)).collect();
+    anyhow::ensure!(
+        wrong.is_empty(),
+        "no controls kept outside the source: {wrong:?}"
+    );
+    controls.retain(|c| !c.edits.is_empty() && (ids.is_empty() || ids.contains(&c.id)));
+    retain_packages(&mut controls, &loaded.root, selected)?;
+    let target = cargo::target_directory(&loaded.root)?;
+    let unverified = cargo::unverified(&loaded.root)?;
+    let timeout = loaded.config.verification.timeout_seconds;
+    let report = compiled::check(&loaded.root, &target, &controls, &unverified, timeout)?;
+    for (id, why) in &report.broken {
+        println!("\n{id}: {why}");
+    }
+    println!(
+        "\nplain cargo: {} of {} control(s) kept outside the source broken ({} refused by the compiler, {} package(s), \
+         {} build(s), {:.1} s)",
+        report.broken.len(),
+        report.controls,
+        report.by_compiler,
+        report.packages,
+        report.runs,
+        started.elapsed().as_secs_f64()
+    );
+    anyhow::ensure!(
+        report.broken.is_empty(),
+        "{} control(s) are broken under plain cargo",
+        report.broken.len()
+    );
     Ok(())
 }
 

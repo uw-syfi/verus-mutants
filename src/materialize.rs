@@ -84,6 +84,20 @@ impl Copy {
     }
 }
 
+/// Waits until no other run on `target` holds `name`, and holds it until the file is dropped.
+pub fn turn(target: &Path, name: &str) -> Result<fs::File> {
+    fs::create_dir_all(target).with_context(|| format!("creating {}", target.display()))?;
+    let path = target.join(format!(".verus-mutants-{name}.lock"));
+    let locking = || format!("locking {}", path.display());
+    let file = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(locking)?;
+    file.lock().with_context(locking)?;
+    Ok(file)
+}
+
 impl Drop for Copy {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.source);

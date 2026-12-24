@@ -488,6 +488,13 @@ control moves to the control's file.
 site and the same `by`, or `--retired FILE` names it in a line `control-retired: <id>, <reason>`; and a control that left the source since
 REF plants the source that it planted there.
 
+`cargo verus-mutants compile [-p PACKAGE] [--mutant ID]` builds the planted code of these controls with plain cargo, without Verus (a
+package's library, `--profile check`). An edit can find its place and still plant code that names a function the project has renamed; `run`
+says so too, but later. A control that a proof must refuse has to compile. One with `by = "compiler"` has to fail inside its expected site,
+or compile, since Verus's own mode and visibility checks refuse more than rustc does; in a package with `verify = false` it has to fail. Lints
+do not count. The controls of a package are planted together, and halved when that build fails, so each broken one is named alone. One that
+compiles only beside another one passes here, and is caught by `run`.
+
 #### Which build a result belongs to
 
 All controls of a package share one of Cargo's fingerprint slots, since Cargo hashes the feature but not what comes after
