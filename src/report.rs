@@ -180,9 +180,6 @@ pub fn plain(summary: &PlainSummary) -> String {
             .iter()
             .filter(|result| &result.edit.group == group)
             .collect();
-        if of.is_empty() {
-            continue;
-        }
         let count = |verdict| of.iter().filter(|result| result.verdict == verdict).count();
         text += &format!(
             "| {group} | {} | {} | {} | {} | {} | {} | {possible} |\n",
@@ -233,6 +230,18 @@ pub fn plain_files(summary: &PlainSummary) -> String {
         text += &format!(
             "\nNo edit possible in {}: it holds no such code outside `verus!`.\n",
             file.display()
+        );
+    }
+    if !summary.left_out.is_empty() {
+        let names: Vec<_> = summary
+            .left_out
+            .iter()
+            .map(|file| file.display().to_string())
+            .collect();
+        text += &format!(
+            "\nLeft out, test code or not in the build the tests run ({}): {}.\n",
+            names.len(),
+            names.join(", ")
         );
     }
     text

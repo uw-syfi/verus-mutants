@@ -154,7 +154,13 @@ fn failed_test(output: &str) -> Option<String> {
     })
 }
 
-/// A test process that a signal ended after it had started its tests and before it reported on them.
+/// The signals a program raises by its own fault. Any other comes from outside (SIGKILL: out of memory; SIGTERM: the
+/// job was stopped), so it says nothing of the edit.
+const OWN_FAULT: &[&str] = &[
+    "SIGABRT", "SIGBUS", "SIGFPE", "SIGILL", "SIGSEGV", "SIGSYS", "SIGTRAP",
+];
+
+/// A test process that ended by a fault of its own after it had started its tests and before it reported on them.
 fn died_testing(output: &str) -> Option<String> {
     let started = output.rfind("\nrunning ")?;
     let rest = &output[started + 1..];
@@ -163,10 +169,9 @@ fn died_testing(output: &str) -> Option<String> {
     }
     let from = rest.find("(signal: ")?;
     let end = rest[from..].find(')')?;
-    Some(format!(
-        "a test process ended by {}",
-        &rest[from + 1..from + end]
-    ))
+    let signal = &rest[from + 1..from + end];
+    let own = OWN_FAULT.iter().any(|name| signal.contains(name));
+    own.then(|| format!("a test process ended by {signal}"))
 }
 
 #[cfg(test)]
@@ -198,6 +203,12 @@ mod tests {
         );
         let fewer = format!("{RUNNING}test result: ok. 1 passed; 0 failed\n");
         assert_eq!(say(true, &fewer), Some(Verdict::NotRun));
+        // Ended from outside while its tests ran: out of memory, or somebody stopped it.
+        for signal in ["9, SIGKILL: kill", "15, SIGTERM: termination signal"] {
+            let ended = died.replace("6, SIGABRT: process abort signal", signal);
+            assert_ne!(ended, died);
+            assert_eq!(say(false, &ended), Some(Verdict::NotRun), "{signal}");
+        }
         // A process killed after its tests reported, as a limit in a script does.
         let late = format!("{passed}Terminated (signal: 15, SIGTERM)\n");
         assert_eq!(say(false, &late), Some(Verdict::NotRun));

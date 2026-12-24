@@ -24,6 +24,8 @@ pub struct Plan {
     pub unnamed: Vec<PathBuf>,
     /// Inventory files no crate mounts: nothing compiles them, so nothing can test them.
     pub unmounted: Vec<PathBuf>,
+    /// Files left out because the tests' build does not hold their code, or they are test code themselves.
+    pub left_out: Vec<PathBuf>,
     /// Files a group names one by one that hold nothing to edit outside `verus!`.
     pub empty: Vec<PathBuf>,
 }
@@ -99,6 +101,7 @@ pub fn plan(
         groups: Vec::new(),
         unnamed: Vec::new(),
         unmounted: Vec::new(),
+        left_out: Vec::new(),
         empty: Vec::new(),
     };
     let singly: BTreeSet<&str> = config
@@ -115,7 +118,8 @@ pub fn plan(
         let package = package_of(root, packages, file)?;
         let own = file.strip_prefix(relative(root, &package.root)?)?;
         if !own.starts_with("src") {
-            continue; // a build script, or an integration test: no code of the crate itself
+            plan.left_out.push(file.clone()); // a build script or an integration test
+            continue;
         }
         let sources = sources
             .entry(package.name.clone())
@@ -126,7 +130,8 @@ pub fn plan(
             continue;
         }
         if !sources.built.contains(&real) {
-            continue; // test code
+            plan.left_out.push(file.clone()); // a `#[cfg(test)] mod`, mostly
+            continue;
         }
         let external_bodies = config
             .groups

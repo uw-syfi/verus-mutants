@@ -208,7 +208,7 @@ pub struct PlainEdit {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Verdict {
-    /// A test failed, or a test process died while it ran.
+    /// A test failed, or a test process died of its own fault while it ran.
     Killed,
     /// Every suite of the group ran as many tests as on the clean tree, and all passed.
     Survived,
@@ -245,6 +245,7 @@ pub struct PlainSummary {
     pub possible: std::collections::BTreeMap<String, usize>,
     pub unnamed: Vec<PathBuf>,
     pub unmounted: Vec<PathBuf>,
+    pub left_out: Vec<PathBuf>,
     pub empty: Vec<PathBuf>,
     pub results: Vec<PlainResult>,
 }

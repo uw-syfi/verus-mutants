@@ -502,6 +502,7 @@ pub fn plain(options: PlainOptions<'_>) -> Result<()> {
             .collect(),
         unnamed: plan.unnamed,
         unmounted: plan.unmounted,
+        left_out: plan.left_out,
         empty: plan.empty,
         results: Vec::new(),
     };

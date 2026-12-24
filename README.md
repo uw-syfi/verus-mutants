@@ -382,7 +382,8 @@ that no group and no `unsampled` entry names is reported by name.
 Each suite first runs with no edit: it must pass, and its number of passing tests is what a run on an edit must reach. The
 verdicts:
 
-- `killed`: a test failed, or a signal ended a test process while it ran its tests;
+- `killed`: a test failed, or a test process died of its own fault (`SIGABRT`, `SIGSEGV` and the like) while it ran
+  its tests. One ended from outside (`SIGKILL`, `SIGTERM`: out of memory, a stopped job) is `not-run`;
 - `survived`: every suite of the group ran all its tests and they passed; the report names each with its count;
 - `did-not-compile`, `timed-out`, `not-run`: no answer, counted apart. A suite that fails with no failing test, or runs
   fewer tests than with no edit, is `not-run`.

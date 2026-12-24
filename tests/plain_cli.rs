@@ -159,6 +159,10 @@ fn each_edit_of_plain_code_gets_the_verdict_its_tests_gave() {
         out.contains("No edit possible in a/src/only_proofs.rs"),
         "{out}"
     );
+    assert!(
+        out.contains("not in the build the tests run (1): a/src/tests.rs."),
+        "{out}"
+    );
     // The tree the edits were made in is as it was.
     let kept = fs::read_to_string(project.path().join("a/src/lib.rs")).unwrap();
     assert!(kept.contains("x < 9") && kept.contains("width: u32 = 4"));
@@ -262,6 +266,13 @@ fn the_shards_are_the_run_and_their_reports_merge() {
         ok && out.contains("| a | ") && out.contains("| judge | 1 | 0 | 1 |"),
         "{out}"
     );
+}
+
+#[test]
+fn a_group_whose_share_comes_to_no_edit_says_so() {
+    let project = project();
+    let (ok, out) = plain(project.path(), &["--edits", "1"]);
+    assert!(ok && out.contains("| judge | 0 | 0 | 0 |"), "{out}");
 }
 
 #[test]
