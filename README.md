@@ -468,7 +468,8 @@ dependents stay cache hits.
 It fails closed. An exit 0 is an `infrastructure-failure` when a `cargo verus` command without `--no-verify` printed no
 `verification results::` line, or when it left any other number of slots than one (Cargo's layout changed, or
 `CARGO_BUILD_BUILD_DIR` moves the build directory). A `baseline_command` that is not `cargo`, for example an `echo` that
-says where the package was verified, only has to exit 0.
+says where the package was verified, only has to exit 0; it too starts from an empty slot, so a wrapper around cargo
+cannot replay an old build.
 
 #### What counts as refused
 

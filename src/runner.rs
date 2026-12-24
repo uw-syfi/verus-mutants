@@ -968,8 +968,10 @@ fn execute_planted(
     Ok(results)
 }
 
-/// The baseline of `mutant`'s package. A command that is not `cargo` builds
-/// nothing (it says where the package was verified), so it has no slot.
+/// The baseline of `mutant`'s package. Every baseline starts from an empty
+/// slot, so one that wraps cargo cannot replay an old build either. A command
+/// that is not `cargo` need not have built anything (it may say where the
+/// package was verified), so only its exit status is asked.
 fn planted_baseline(
     root: &Path,
     target: &Path,
@@ -980,9 +982,7 @@ fn planted_baseline(
     let package = &mutant.package;
     let command = oracle::expand(&config.planted_features.baseline_command, mutant, 0);
     eprintln!("planted baseline: {}", command.join(" "));
-    let slot = oracle::runs_cargo(&command)
-        .then(|| Slot::take(target, package))
-        .transpose()?;
+    let slot = Slot::take(target, package)?;
     let log = log_root.join(format!("baseline-planted-{package}.log"));
     let output = oracle::baseline(
         root,
@@ -993,7 +993,7 @@ fn planted_baseline(
         None,
         &log,
     )?;
-    if let Some(slot) = slot {
+    if oracle::runs_cargo(&command) {
         built_here(&slot, &command, &output).map_err(|why| {
             anyhow::anyhow!(
                 "planted baseline of {package}: {why}\nfull output: {}",

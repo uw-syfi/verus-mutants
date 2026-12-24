@@ -15,6 +15,7 @@ use std::time::SystemTime;
 /// - `mut-trait`: refused at the trait's ensures in `b.rs::fb`, but only while the impl in module `a` is verified;
 /// - `mut-gone`: refused nowhere.
 ///
+/// `$BROKEN`: the crate itself is refused, whatever the control.
 /// `$MODE`: `replay` keeps every build fresh whatever is deleted, `elsewhere` builds in another directory, `twice`
 /// leaves two slots.
 const CARGO: &str = r#"#!/bin/sh
@@ -44,6 +45,7 @@ refuse() {
   echo "verification results:: 2 verified, 1 errors"; end 101
 }
 if [ -f "$slot/lib-app.json" ] || [ "$MODE" = replay ]; then record "$slot"; echo "    Finished"; end 0; fi
+[ -z "$BROKEN" ] || refuse a.rs
 case "$control $module" in
   "mut-in-a whole" | "mut-in-a a") refuse a.rs ;;
   "mut-trait whole" | "mut-trait a") refuse b.rs ;;
@@ -65,6 +67,8 @@ scoped_command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "m
 baseline_command = ["echo", "{package}: verified before"]
 [planted_features.profiles.built]
 baseline_command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "mutant", "--", "--no-verify"]
+[planted_features.profiles.wrapped]
+baseline_command = ["env", "cargo", "verus", "focus", "-p", "{package}", "--features", "mutant"]
 [planted_features.expect]
 "#;
 
@@ -273,6 +277,24 @@ fn the_slot_a_killed_run_left_is_forgotten_first() {
         assert!(ran.ok, "{}", ran.text);
         assert_eq!(ran.pairs(), [("mut-in-a", "killed-by-proof")]);
     }
+}
+
+/// Negative control: a baseline that wraps cargo builds too, so a broken crate does not pass on an old build.
+#[test]
+fn a_wrapped_baseline_does_not_replay_an_old_build() {
+    let wrapped = ["--planted-profile", "wrapped"];
+    let project = Project::new(&["mut-in-a"]);
+    project.slot(MUTANT_SLOT, "[\"mutant\"]");
+    let ran = project.run(&wrapped, &[("BROKEN", "1")]);
+    assert!(!ran.ok && ran.results.is_empty(), "{}", ran.text);
+    assert!(
+        ran.text.contains("baseline failed: env cargo"),
+        "{}",
+        ran.text
+    );
+    let ran = project.run(&wrapped, &[]);
+    assert!(ran.ok, "{}", ran.text);
+    assert_eq!(ran.pairs(), [("mut-in-a", "killed-by-proof")]);
 }
 
 /// Negative control: an exit 0 that verified nothing is no verdict, for a baseline and for a control. The control's
