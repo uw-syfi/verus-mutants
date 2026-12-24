@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
@@ -13,11 +14,13 @@ use crate::cargo;
 use crate::config;
 use crate::discover;
 use crate::materialize;
-use crate::model::{Mutant, MutantResult, Outcome, RunSummary};
+use crate::model::{Mutant, MutantResult, Outcome, PlainResult, PlainSummary, RunSummary, Verdict};
 use crate::oracle;
+use crate::plain;
 use crate::planted;
 use crate::report;
 use crate::rust;
+use crate::suites::Suites;
 
 /// Turns on the redundancy operators named by `--redundancy` or `--operator`.
 fn enable_redundancy(loaded: &mut config::LoadedConfig, all: bool, selected: &[String]) {
@@ -441,6 +444,166 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         anyhow::bail!("one or more mutants survived");
     }
     Ok(())
+}
+
+pub struct PlainOptions<'a> {
+    pub manifest: &'a Path,
+    /// Print the plan as JSON and run nothing.
+    pub list: bool,
+    /// Reports of a run's jobs to print as one; runs nothing.
+    pub merge: &'a [PathBuf],
+    pub seed: &'a str,
+    /// Only this group's edits.
+    pub group: Option<&'a str>,
+    /// The number of edits of the whole run, instead of the config's.
+    pub edits: Option<usize>,
+    pub shard: Option<(usize, usize)>,
+    /// Start no edit that could end later than this many seconds from now.
+    pub deadline_seconds: Option<u64>,
+    pub worker_root: Option<&'a Path>,
+}
+
+/// The `plain` campaign: edits of code outside `verus!`, judged by test suites. A report: a survivor, an edit that did
+/// not compile and one that timed out do not fail it. What fails it is a run that could not judge: a stale config, a
+/// suite that does not pass on the clean tree, or edits none of which had its tests run.
+pub fn plain(options: PlainOptions<'_>) -> Result<()> {
+    let started = Instant::now();
+    if !options.merge.is_empty() {
+        println!("{}", report::plain(&merged(options.merge)?));
+        return Ok(());
+    }
+    let mut loaded = config::load(options.manifest)?;
+    let mut config = loaded
+        .config
+        .plain_code
+        .take()
+        .context("the mutation config has no [plain_code]")?;
+    config.edits = options.edits.unwrap_or(config.edits);
+    let root = &loaded.root;
+    let packages = cargo::workspace_packages(root)?;
+    let mut plan = plain::plan(
+        root,
+        &packages,
+        &config,
+        &loaded.config.operators,
+        options.seed,
+    )?;
+    if let Some(name) = options.group {
+        plan.groups.retain(|group| group.name == name);
+        anyhow::ensure!(!plan.groups.is_empty(), "[plain_code] has no group {name}");
+    }
+    let mut summary = PlainSummary {
+        schema_version: 1,
+        seed: options.seed.to_owned(),
+        possible: plan
+            .groups
+            .iter()
+            .map(|group| (group.name.clone(), group.possible))
+            .collect(),
+        unnamed: plan.unnamed,
+        unmounted: plan.unmounted,
+        empty: plan.empty,
+        results: Vec::new(),
+    };
+    if let Some((shard, of)) = options.shard {
+        for group in &mut plan.groups {
+            group.edits = in_shard(std::mem::take(&mut group.edits), shard, of);
+        }
+    }
+    if options.list {
+        let edits: Vec<_> = plan.groups.iter().flat_map(|group| &group.edits).collect();
+        println!("{}", serde_json::to_string_pretty(&edits)?);
+        eprint!("{}", report::plain_files(&summary));
+        return Ok(());
+    }
+
+    let output = root.join("target/verus-mutants");
+    let logs = output.join("logs");
+    fs::create_dir_all(&logs)?;
+    let sandbox = TempDir::new().context("creating the sandbox")?;
+    let base = options.worker_root.unwrap_or(sandbox.path()).join("plain");
+    let (source, target) = (base.join("source"), base.join("target"));
+    materialize::sync_project(root, &source)?;
+    let until = options
+        .deadline_seconds
+        .map(|seconds| started + Duration::from_secs(seconds));
+    let publish = |summary: &PlainSummary| -> Result<()> {
+        fs::write(
+            output.join("plain.json"),
+            serde_json::to_string_pretty(summary)?,
+        )?;
+        fs::write(output.join("plain.md"), report::plain(summary))?;
+        Ok(())
+    };
+    publish(&summary)?;
+    for group in plan
+        .groups
+        .into_iter()
+        .filter(|group| !group.edits.is_empty())
+    {
+        let suites = Suites::new(&source, &target, &logs, &group.suites, &config.suites)?;
+        let mut longest = Duration::ZERO;
+        for edit in group.edits {
+            let begun = Instant::now();
+            let result = if until.is_some_and(|until| begun + longest >= until) {
+                PlainResult {
+                    edit,
+                    verdict: Verdict::NotRun,
+                    ran: Vec::new(),
+                    why: Some("the run was out of time".into()),
+                }
+            } else {
+                suites.judge(edit, until)?
+            };
+            longest = longest.max(begun.elapsed());
+            eprintln!(
+                "{}:{} {}: {:?} ({:.0} s)",
+                result.edit.mutant.file.display(),
+                result.edit.line,
+                result.edit.mutant.operator,
+                result.verdict,
+                begun.elapsed().as_secs_f64()
+            );
+            summary.results.push(result);
+            // After every edit, so a job that is cut keeps what it learned.
+            publish(&summary)?;
+        }
+    }
+    println!("{}", report::plain(&summary));
+    anyhow::ensure!(
+        summary.results.is_empty()
+            || summary
+                .results
+                .iter()
+                .any(|result| result.verdict != Verdict::NotRun),
+        "no edit had its tests run"
+    );
+    Ok(())
+}
+
+/// The parts of one run as one summary; parts of different seeds are refused.
+fn merged(files: &[PathBuf]) -> Result<PlainSummary> {
+    let mut whole: Option<PlainSummary> = None;
+    for file in files {
+        let text =
+            fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+        let part: PlainSummary =
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", file.display()))?;
+        let Some(whole) = &mut whole else {
+            whole = Some(part);
+            continue;
+        };
+        anyhow::ensure!(
+            whole.seed == part.seed,
+            "{}: seed {}, not {}: a part of another run",
+            file.display(),
+            part.seed,
+            whole.seed
+        );
+        whole.possible.extend(part.possible);
+        whole.results.extend(part.results);
+    }
+    whole.context("no report to merge")
 }
 
 fn report_baseline(verdict: &baseline::Verdict) {

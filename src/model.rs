@@ -195,3 +195,56 @@ pub struct RunSummary {
     pub source_digest: String,
     pub results: Vec<MutantResult>,
 }
+
+/// One edit of the `plain` campaign: `mutant` changes code outside `verus!`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PlainEdit {
+    pub group: String,
+    pub line: usize,
+    pub mutant: Mutant,
+}
+
+/// What the test suites said of an edit. Only `Killed` and `Survived` are answers.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Verdict {
+    /// A test failed, or a test process died while it ran.
+    Killed,
+    /// Every suite of the group ran as many tests as on the clean tree, and all passed.
+    Survived,
+    DidNotCompile,
+    TimedOut,
+    /// A suite failed with no failing test, ran fewer tests than on the clean tree, or the run was out of time.
+    NotRun,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SuiteRun {
+    pub suite: String,
+    /// The tests that passed.
+    pub passed: usize,
+    pub seconds: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PlainResult {
+    pub edit: PlainEdit,
+    pub verdict: Verdict,
+    /// The suites that ran to an end, in order.
+    pub ran: Vec<SuiteRun>,
+    /// The suite that decided and what it said; none for a survivor.
+    pub why: Option<String>,
+}
+
+/// `target/verus-mutants/plain.json`: one job's part of a `plain` run.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PlainSummary {
+    pub schema_version: u32,
+    pub seed: String,
+    /// Per group: how many edits its files offer.
+    pub possible: std::collections::BTreeMap<String, usize>,
+    pub unnamed: Vec<PathBuf>,
+    pub unmounted: Vec<PathBuf>,
+    pub empty: Vec<PathBuf>,
+    pub results: Vec<PlainResult>,
+}

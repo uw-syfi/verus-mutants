@@ -18,6 +18,7 @@ use walkdir::WalkDir;
 
 use crate::cargo::WorkspacePackage;
 use crate::config::{Config, ManualOracleConfig, OperatorsConfig};
+use crate::gate;
 use crate::model::{Campaign, Mutant, OracleKind, OracleSpec};
 
 pub fn automatic_mutants(
@@ -165,6 +166,8 @@ impl<'ast> Visit<'ast> for VerusMacroVisitor<'_> {
                         mutants: self.mutants,
                         function: None,
                         needs_package: self.inline,
+                        code: Code::Verified,
+                        unread: None,
                     };
                     visitor.visit_file(&file);
                 }
@@ -179,6 +182,44 @@ impl<'ast> Visit<'ast> for VerusMacroVisitor<'_> {
     }
 }
 
+/// The edits of one file's code outside `verus!`: the bodies of its functions and the values of its constants,
+/// as far as the build the tests run holds them (`gate::left_out`). `external_bodies`: also the bodies of the exec
+/// functions Verus is told not to read (`#[verifier::external_body]`). A file that does not parse is an error: its
+/// code would otherwise go unsampled in silence.
+pub fn plain_mutants(
+    root: &Path,
+    package: &WorkspacePackage,
+    relative: &Path,
+    operators: &OperatorsConfig,
+    external_bodies: bool,
+) -> Result<Vec<Mutant>> {
+    let source = fs::read_to_string(root.join(relative))
+        .with_context(|| format!("reading {}", relative.display()))?;
+    let syntax = gate::parse(&source)
+        .map_err(|error| anyhow::anyhow!("parsing {}: {error}", relative.display()))?;
+    let mut mutants = Vec::new();
+    let mut visitor = ExecVisitor {
+        package,
+        relative,
+        source: &source,
+        operators,
+        operator_oracles: &std::collections::BTreeMap::new(),
+        excluded_functions: &GlobSet::empty(),
+        mutants: &mut mutants,
+        function: None,
+        needs_package: false,
+        code: Code::Plain { external_bodies },
+        unread: None,
+    };
+    visitor.visit_file(&syntax);
+    if let Some(error) = visitor.unread {
+        anyhow::bail!("parsing verus! in {}: {error}", relative.display());
+    }
+    mutants.sort_by(|a, b| a.id.cmp(&b.id));
+    mutants.dedup_by(|a, b| a.id == b.id);
+    Ok(mutants)
+}
+
 struct ExecVisitor<'a> {
     package: &'a WorkspacePackage,
     relative: &'a Path,
@@ -190,9 +231,55 @@ struct ExecVisitor<'a> {
     function: Option<String>,
     /// `Mutant::needs_package` of the mutants found here.
     needs_package: bool,
+    code: Code,
+    /// Why a `verus!` body met in plain code could not be read.
+    unread: Option<String>,
+}
+
+/// Which code an `ExecVisitor` edits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Code {
+    /// What Verus verifies: inside `verus!`, without the `external_body` functions.
+    Verified,
+    /// What is outside `verus!` (`plain_mutants`).
+    Plain { external_bodies: bool },
+    /// Inside a `verus!` met in plain code: the `external_body` functions alone.
+    ExternalBodies,
 }
 
 impl ExecVisitor<'_> {
+    /// Whether the build that judges the mutants leaves an item with these attributes out.
+    fn gated(&self, attributes: &[verus_syn::Attribute]) -> bool {
+        if self.code == Code::Verified {
+            is_cfg_gated(attributes)
+        } else {
+            gate::left_out(attributes)
+        }
+    }
+
+    fn plain(&self) -> bool {
+        matches!(self.code, Code::Plain { .. })
+    }
+
+    /// Whether the body of a function with these attributes is this visitor's to edit.
+    fn edits_body(&self, attributes: &[verus_syn::Attribute]) -> bool {
+        has_external_body(attributes) == (self.code == Code::ExternalBodies)
+    }
+
+    /// The value of a constant outside `verus!`, under the constant's name.
+    fn constant(
+        &mut self,
+        attributes: &[verus_syn::Attribute],
+        name: &verus_syn::Ident,
+        value: Option<&Expr>,
+    ) {
+        if let (true, false, Some(value)) = (self.plain(), self.gated(attributes), value) {
+            let previous = self.function.replace(name.to_string());
+            self.visit_expr(value);
+            self.function = previous;
+        }
+    }
+
     fn in_exec(mode: &FnMode) -> bool {
         matches!(mode, FnMode::Default | FnMode::Exec(_))
     }
@@ -226,7 +313,10 @@ impl ExecVisitor<'_> {
         if original == replacement {
             return;
         }
-        let function = self.function.clone();
+        let function = self
+            .function
+            .as_ref()
+            .map(|name| gate::name(name).to_owned());
         let identity = format!(
             "{}\0{}\0{}\0{}\0{}\0{}",
             self.package.name,
@@ -499,6 +589,11 @@ impl ExecVisitor<'_> {
     }
 
     fn add_condition(&mut self, expr: &Expr) {
+        // `if let Some(x) = y` with a constant for its condition leaves `x` unbound. Verus code rarely has one and the
+        // `run` campaign counts it as invalid; a draw of few edits judged by slow suites should not spend one on it.
+        if self.code != Code::Verified && has_let(expr) {
+            return;
+        }
         if self.operators.condition_to_true {
             self.add(expr.span(), "condition-to-true", "true".into());
         }
@@ -533,8 +628,25 @@ impl ExecVisitor<'_> {
 }
 
 impl<'ast> Visit<'ast> for ExecVisitor<'_> {
+    fn visit_item_macro(&mut self, node: &'ast ItemMacro) {
+        let external = Code::Plain {
+            external_bodies: true,
+        };
+        if self.code != external || !node.mac.path.is_ident("verus") {
+            return visit::visit_item_macro(self, node);
+        }
+        match verus_syn::parse2::<verus_syn::File>(node.mac.tokens.clone()) {
+            Ok(file) => {
+                self.code = Code::ExternalBodies;
+                self.visit_file(&file);
+                self.code = external;
+            }
+            Err(error) => self.unread = Some(error.to_string()),
+        }
+    }
+
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
-        if !is_cfg_gated(&node.attrs) {
+        if !self.gated(&node.attrs) {
             let outer = std::mem::replace(&mut self.needs_package, true);
             visit::visit_item_mod(self, node);
             self.needs_package = outer;
@@ -542,7 +654,7 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
     }
 
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
-        if !is_cfg_gated(&node.attrs) {
+        if !self.gated(&node.attrs) {
             let outer = self.needs_package;
             self.needs_package |= may_derive_a_spec(&node.attrs);
             visit::visit_item_impl(self, node);
@@ -550,7 +662,34 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
         }
     }
 
+    fn visit_item_const(&mut self, node: &'ast verus_syn::ItemConst) {
+        if self.code != Code::Verified {
+            self.constant(&node.attrs, &node.ident, node.expr.as_deref());
+        } else {
+            visit::visit_item_const(self, node);
+        }
+    }
+
+    fn visit_item_static(&mut self, node: &'ast verus_syn::ItemStatic) {
+        if self.code != Code::Verified {
+            self.constant(&node.attrs, &node.ident, node.expr.as_deref());
+        } else {
+            visit::visit_item_static(self, node);
+        }
+    }
+
+    fn visit_impl_item_const(&mut self, node: &'ast verus_syn::ImplItemConst) {
+        if self.code != Code::Verified {
+            self.constant(&node.attrs, &node.ident, node.expr.as_deref());
+        } else {
+            visit::visit_impl_item_const(self, node);
+        }
+    }
+
     fn visit_local(&mut self, node: &'ast Local) {
+        if self.code != Code::Verified && self.gated(&node.attrs) {
+            return;
+        }
         // `let ghost` / `let tracked` bindings and `Ghost<T>` / `Tracked<T>`
         // values are erased before execution: mutating them tests no
         // executable behavior and is not a meaningful signal.
@@ -575,18 +714,26 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
     }
 
     fn visit_trait_item_fn(&mut self, node: &'ast verus_syn::TraitItemFn) {
-        if !is_cfg_gated(&node.attrs)
-            && !self.excluded_functions.is_match(node.sig.ident.to_string())
+        if !self.gated(&node.attrs) && !self.excluded_functions.is_match(node.sig.ident.to_string())
         {
             let previous = self.function.replace(node.sig.ident.to_string());
             self.discover_contract(&node.sig);
             self.function = previous;
         }
+        if self.code != Code::Verified {
+            // A default body: outside `verus!` it is code like any other.
+            if self.plain() && !self.gated(&node.attrs) {
+                let previous = self.function.replace(node.sig.ident.to_string());
+                visit::visit_trait_item_fn(self, node);
+                self.function = previous;
+            }
+            return;
+        }
         visit::visit_trait_item_fn(self, node);
     }
 
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
-        if is_cfg_gated(&node.attrs) {
+        if self.gated(&node.attrs) {
             return;
         }
         if !self.excluded_functions.is_match(node.sig.ident.to_string()) {
@@ -614,7 +761,7 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
         if self.operators.mutate_contracts {
             visit::visit_signature(self, &node.sig);
         }
-        if !external {
+        if self.edits_body(&node.attrs) {
             let outer = self.needs_package;
             self.needs_package |= node.sig.constness.is_some() || may_derive_a_spec(&node.attrs);
             visit::visit_block(self, &node.block);
@@ -624,7 +771,7 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
-        if is_cfg_gated(&node.attrs) {
+        if self.gated(&node.attrs) {
             return;
         }
         if !self.excluded_functions.is_match(node.sig.ident.to_string()) {
@@ -652,7 +799,7 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
         if self.operators.mutate_contracts {
             visit::visit_signature(self, &node.sig);
         }
-        if !external {
+        if self.edits_body(&node.attrs) {
             let outer = self.needs_package;
             self.needs_package |= node.sig.constness.is_some() || may_derive_a_spec(&node.attrs);
             visit::visit_block(self, &node.block);
@@ -920,6 +1067,15 @@ fn evidently_same_type(left: &Expr, right: &Expr, source: &str) -> bool {
         return a == b;
     }
     matches!((cast_type(left, source), cast_type(right, source)), (Some(a), Some(b)) if a == b)
+}
+
+/// `let` in a condition, alone or in a chain of `&&`.
+fn has_let(condition: &Expr) -> bool {
+    match condition {
+        Expr::Let(_) => true,
+        Expr::Binary(binary) => has_let(&binary.left) || has_let(&binary.right),
+        _ => false,
+    }
 }
 
 /// Names a match pattern binds. Capitalized identifiers are taken for unit

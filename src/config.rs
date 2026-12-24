@@ -24,6 +24,7 @@ pub struct Config {
     pub operator_oracles: BTreeMap<String, ManualOracleConfig>,
     pub rust_mutants: RustMutantsConfig,
     pub planted_features: PlantedFeaturesConfig,
+    pub plain_code: Option<PlainCodeConfig>,
     #[serde(rename = "manual_mutant")]
     pub manual_mutants: Vec<ManualMutantConfig>,
 }
@@ -250,6 +251,59 @@ pub struct RustMutantsConfig {
     pub enabled: bool,
     pub inventory_command: Vec<String>,
     pub oracle: Option<ManualOracleConfig>,
+}
+
+/// `[plain_code]`: the `plain` campaign, edits of code outside `verus!`, which only a test can notice.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlainCodeConfig {
+    /// The TOML file that lists the project's trusted plain code, read at every run, and the dotted path of its table;
+    /// the table's `include` globs minus its `exclude` globs are the files to sample.
+    pub inventory: PathBuf,
+    pub inventory_table: String,
+    /// The number of edits of one whole run (all groups, all shards).
+    pub edits: usize,
+    #[serde(rename = "group")]
+    pub groups: Vec<PlainGroupConfig>,
+    /// Inventory files no group samples, each with its reason. One in neither is reported by name.
+    #[serde(default)]
+    pub unsampled: Vec<PlainUnsampledConfig>,
+    pub suites: BTreeMap<String, PlainSuiteConfig>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlainGroupConfig {
+    pub name: String,
+    /// The group's part of the edits, relative to the other groups' shares.
+    pub share: usize,
+    /// Globs of its files; one that names no file is an error.
+    pub files: Vec<String>,
+    /// The suites that must notice an edit, run in this order until one does.
+    pub suites: Vec<String>,
+    /// Also edit the `external_body` functions inside `verus!`: Verus does not read their bodies either.
+    #[serde(default)]
+    pub external_bodies: bool,
+    /// The group's files are not in the inventory (a project's own judge of its tests, say).
+    #[serde(default)]
+    pub outside_inventory: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlainUnsampledConfig {
+    pub files: Vec<String>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlainSuiteConfig {
+    pub command: Vec<String>,
+    /// Limit for one edit's run, its build included.
+    pub timeout_seconds: u64,
+    /// Limit for the clean run, which builds the worker's dependencies.
+    pub baseline_timeout_seconds: u64,
 }
 
 /// One `[planted_features.expect]` entry: a site refused by verification, or a

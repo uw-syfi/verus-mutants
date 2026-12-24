@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::model::{Mutant, Outcome, RunSummary};
+use crate::model::{Mutant, Outcome, PlainResult, PlainSummary, RunSummary, Verdict};
 
 pub fn print_list(mutants: &[Mutant], json: bool) -> Result<()> {
     if json {
@@ -162,4 +162,111 @@ fn print_section(title: &str, summary: &RunSummary, outcome: Outcome) {
             println!("    re-verified: {}", result.verified_packages.join(", "));
         }
     }
+}
+
+/// The `plain` campaign's report, in Markdown: per group what became of its edits, and every edit that no test noticed or
+/// that got no answer, with the suites that ran on it.
+pub fn plain(summary: &PlainSummary) -> String {
+    let mut text = format!(
+        "## Edits of plain trusted code (seed `{}`)\n\n\
+         A report, no gate. Killed: a test noticed the edit. Survived: every test named beside it ran and passed.\n\n\
+         | group | edits | killed | survived | did not compile | timed out | not run | possible edits |\n\
+         | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+        summary.seed
+    );
+    for (group, possible) in &summary.possible {
+        let of: Vec<_> = summary
+            .results
+            .iter()
+            .filter(|result| &result.edit.group == group)
+            .collect();
+        if of.is_empty() {
+            continue;
+        }
+        let count = |verdict| of.iter().filter(|result| result.verdict == verdict).count();
+        text += &format!(
+            "| {group} | {} | {} | {} | {} | {} | {} | {possible} |\n",
+            of.len(),
+            count(Verdict::Killed),
+            count(Verdict::Survived),
+            count(Verdict::DidNotCompile),
+            count(Verdict::TimedOut),
+            count(Verdict::NotRun),
+        );
+    }
+    let section = |title: &str, verdict: Verdict| {
+        let of: Vec<_> = summary
+            .results
+            .iter()
+            .filter(|result| result.verdict == verdict)
+            .map(plain_line)
+            .collect();
+        if of.is_empty() {
+            return String::new();
+        }
+        format!("\n### {title} ({})\n\n{}", of.len(), of.concat())
+    };
+    text += &section("Survived", Verdict::Survived);
+    text += &section("Timed out", Verdict::TimedOut);
+    text += &section("Not run", Verdict::NotRun);
+    text += &section("Did not compile", Verdict::DidNotCompile);
+    text += &section("Killed", Verdict::Killed);
+    text + &plain_files(summary)
+}
+
+/// The files the campaign cannot sample, by name: a silent gap would read as a clean report.
+pub fn plain_files(summary: &PlainSummary) -> String {
+    let mut text = String::new();
+    for file in &summary.unnamed {
+        text += &format!(
+            "\n**WARNING: inventory file {}: in no group and in no `unsampled` entry, so not sampled.**\n",
+            file.display()
+        );
+    }
+    for file in &summary.unmounted {
+        text += &format!(
+            "\n**WARNING: inventory file {}: mounted by no crate, so no test runs it.**\n",
+            file.display()
+        );
+    }
+    for file in &summary.empty {
+        text += &format!(
+            "\nNo edit possible in {}: it holds no such code outside `verus!`.\n",
+            file.display()
+        );
+    }
+    text
+}
+
+fn plain_line(result: &PlainResult) -> String {
+    let mutant = &result.edit.mutant;
+    let code = |text: &str| {
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let cut: String = line.chars().take(100).collect();
+        let dots = if cut.len() < line.len() { " ..." } else { "" };
+        format!("`` {cut}{dots} ``")
+    };
+    let mut ran: Vec<_> = result
+        .ran
+        .iter()
+        .map(|run| format!("{} ({} tests)", run.suite, run.passed))
+        .collect();
+    if ran.is_empty() {
+        ran.push("no suite to its end".into());
+    }
+    format!(
+        "- `{}:{}` {}: {} becomes {} ({}). Ran and passed: {}.{}\n",
+        mutant.file.display(),
+        result.edit.line,
+        mutant.function.as_deref().unwrap_or("?"),
+        code(&mutant.original),
+        code(&mutant.replacement),
+        mutant.operator,
+        ran.join(", "),
+        result
+            .why
+            .as_ref()
+            .map(|why| format!(" {why}."))
+            .unwrap_or_default()
+    )
 }

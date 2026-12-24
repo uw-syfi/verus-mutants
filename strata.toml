@@ -36,7 +36,22 @@ deny = ["adapters::*"]
 # Where a crate mounts a source file. It reads `mod` declarations only.
 [[crate.module]]
 path = "modules"
+depends_on = ["gate"]
+
+# What the build that runs the tests of plain code holds: its parser and its `cfg`s.
+[[crate.module]]
+path = "gate"
 depends_on = []
+
+# The edits of one `plain` run: files, shares and draw. It never runs anything.
+[[crate.module]]
+path = "plain"
+depends_on = ["cargo", "config", "discover", "model", "modules"]
+
+# Test suites asked about one edit; a command runs only through `oracle`.
+[[crate.module]]
+path = "suites"
+depends_on = ["config", "materialize", "model", "oracle"]
 
 # Where a planted control was refused and the site it must be refused at. It
 # reads source only through discovery's parser.
@@ -52,7 +67,7 @@ depends_on = []
 # Source discovery parses Verus syntax into mutants; it never runs anything.
 [[crate.module]]
 path = "discover"
-depends_on = ["cargo", "config", "model"]
+depends_on = ["cargo", "config", "gate", "model"]
 
 [[crate.module]]
 path = "rust"
@@ -96,14 +111,14 @@ depends_on = ["model"]
 # The orchestrator. It reaches Verus output only through `oracle`.
 [[crate.module]]
 path = "runner"
-depends_on = ["baseline", "cargo", "config", "discover", "materialize", "model", "oracle", "planted", "report", "rust", "site"]
+depends_on = ["baseline", "cargo", "config", "discover", "materialize", "model", "oracle", "plain", "planted", "report", "rust", "site", "suites"]
 
 # Source syntax: one `verus_syn` release parses every supported Verus release,
-# and only discovery and the reader of `mod` declarations may use it.
+# and only discovery, the reader of `mod` declarations and the reader of `cfg`s may use it.
 [[forbid]]
 name = "verus-syntax"
 patterns = ["verus_syn"]
-allow = ["src/discover.rs", "src/modules.rs"]
+allow = ["src/discover.rs", "src/gate.rs", "src/modules.rs"]
 
 # Oracle commands must stop their whole process group on timeout; waiting on a
 # child anywhere else would bring back orphaned verifier processes.
