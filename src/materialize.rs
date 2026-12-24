@@ -51,14 +51,43 @@ impl Copy {
                 && !(entry.file_type().is_dir()
                     && entry.path().canonicalize().is_ok_and(|path| path == target))
         };
+        let started = std::time::Instant::now();
+        let mut files = Vec::new();
         for entry in WalkDir::new(root).into_iter().filter_entry(kept) {
             let entry = entry?;
             let own = copy.source.join(entry.path().strip_prefix(root)?);
-            copy_entry(&entry, &own)?;
             if entry.file_type().is_file() {
-                set_time(&own, entry.metadata()?.modified()?)?;
+                files.push((entry, own));
+            } else {
+                copy_entry(&entry, &own)?;
             }
         }
+        // Many small files: most of the time is waiting, so several are copied at once.
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let share = files.len().div_ceil(threads).max(1);
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = files
+                .chunks(share)
+                .map(|part| {
+                    scope.spawn(move || -> Result<()> {
+                        for (entry, own) in part {
+                            copy_entry(entry, own)?;
+                            set_time(own, entry.metadata()?.modified()?)?;
+                        }
+                        Ok(())
+                    })
+                })
+                .collect();
+            for part in parts {
+                part.join().expect("a copying thread panicked")?;
+            }
+            anyhow::Ok(())
+        })?;
+        eprintln!(
+            "private copy: {} files in {:.1} s",
+            files.len(),
+            started.elapsed().as_secs_f64()
+        );
         Ok(copy)
     }
 
@@ -82,6 +111,20 @@ impl Copy {
         }
         result
     }
+}
+
+/// Waits until no other run on `target` holds `name`, and holds it until the file is dropped.
+pub fn turn(target: &Path, name: &str) -> Result<fs::File> {
+    fs::create_dir_all(target).with_context(|| format!("creating {}", target.display()))?;
+    let path = target.join(format!(".verus-mutants-{name}.lock"));
+    let locking = || format!("locking {}", path.display());
+    let file = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(locking)?;
+    file.lock().with_context(locking)?;
+    Ok(file)
 }
 
 impl Drop for Copy {

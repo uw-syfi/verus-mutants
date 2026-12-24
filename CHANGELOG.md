@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0
+
+- `compile` builds the libraries with the planted controls that are kept outside the source, by plain cargo and without Verus. A control
+  whose planted text no longer compiles after a change is refused by name in seconds. One that a proof must refuse has to compile; one that
+  the compiler must refuse has to fail inside its expected site, or compile where Verus checks more than rustc does. A package's controls
+  are built together, and halved when that fails.
+- `kept` reads the controls of REF by REF's own config: a renamed `include` directory hid every control in it. A REF without controls is an
+  error.
+- `kept` compares a control that left the source by making its edits in REF's source, so another change of the same file neither hides nor
+  faults it. A control that plants something else, or whose place REF's source does not have, is an error unless a line
+  `control-changed: <id>, <reason>` names it; before, one whose file had changed otherwise was only listed. Controls that were outside the
+  source at REF already and whose edits changed are listed by name.
+- The private copy is made by several threads, and its time is printed.
+
 ## 0.10.0
 
 - A planted control can be kept outside the source: its `[planted_features.expect]` entry holds the edits that plant it (`edit`:

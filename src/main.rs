@@ -1,6 +1,7 @@
 mod adapters;
 mod baseline;
 mod cargo;
+mod compiled;
 mod config;
 mod controls;
 mod convert;
@@ -51,6 +52,9 @@ enum Command {
     /// Check that every planted control of an earlier commit is still there with its site, and that one that left the
     /// source since plants what it planted.
     Kept(KeptArgs),
+    /// Check that the planted controls kept outside the source still compile under plain cargo, or are refused by the
+    /// compiler where their entry says so. No Verus runs.
+    Compile(CompileArgs),
     /// Edit code outside `verus!` in the files `[plain_code]` names, and report which edits no test notices.
     Plain(PlainArgs),
 }
@@ -86,9 +90,23 @@ struct KeptArgs {
     /// The earlier commit.
     #[arg(long, value_name = "REF")]
     since: String,
-    /// A text (a pull request's) whose lines `control-retired: <id>, <reason>` name controls that may be gone.
+    /// A text (a pull request's) whose lines `control-retired: <id>, <reason>` name controls that may be gone, and whose
+    /// lines `control-changed: <id>, <reason>` name controls that may plant something else than the source held.
     #[arg(long, value_name = "FILE")]
     retired: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+struct CompileArgs {
+    /// Workspace directory, Cargo.toml, or .verus-mutants.toml.
+    #[arg(long, default_value = ".")]
+    manifest_path: PathBuf,
+    /// Only controls of this workspace package. May be repeated.
+    #[arg(short = 'p', long = "package", value_name = "NAME")]
+    packages: Vec<String>,
+    /// Only this control. May be repeated. One that the source holds behind the cfg is an error.
+    #[arg(long = "mutant", value_name = "ID")]
+    mutants: Vec<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -289,6 +307,9 @@ fn main() -> Result<()> {
         }
         Command::Kept(args) => {
             convert::kept(&args.manifest_path, &args.since, args.retired.as_deref())
+        }
+        Command::Compile(args) => {
+            runner::compile(&args.manifest_path, &args.packages, &args.mutants)
         }
         Command::Plain(args) => runner::plain(runner::PlainOptions {
             manifest: &args.manifest_path,

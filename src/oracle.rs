@@ -215,6 +215,72 @@ pub fn execute_command(
     })
 }
 
+/// What plain cargo says of a package's library.
+pub enum Compiled {
+    Clean,
+    /// Refused with an error in a source file: the output.
+    Refused(String),
+    /// Neither: why nothing is known.
+    Unknown(String),
+}
+
+/// The cfg of a build by [`compile`]. It gives these builds a place of their own in the target directory, so the
+/// planted code never stands where a plain `cargo check` looks for its own result.
+const COMPILE_CFG: &str = "verus_mutants_compile";
+
+/// Checks the library of `package` under `source` with plain cargo. Lints are no refusals: code that only ghost code reads
+/// is unused once that is erased.
+pub fn compile(
+    source: &std::path::Path,
+    target: &std::path::Path,
+    package: &str,
+    timeout_seconds: u64,
+) -> Result<Compiled> {
+    let command: Vec<String> = [
+        "cargo",
+        "rustc",
+        "--profile",
+        "check",
+        "--lib",
+        "-p",
+        package,
+        "--",
+        "--cap-lints",
+        "warn",
+        "--cfg",
+        COMPILE_CFG,
+    ]
+    .map(str::to_owned)
+    .into();
+    let raw = run_process(source, target, &command, timeout_seconds)?;
+    let end = || tail(&raw.output, 4000).to_owned();
+    Ok(match raw.returncode {
+        _ if raw.timed_out => Compiled::Unknown(format!(
+            "`{}` did not end in {timeout_seconds} s",
+            command.join(" ")
+        )),
+        Some(0) if checked_here(&raw.output, package) => Compiled::Clean,
+        Some(0) => Compiled::Unknown(format!(
+            "cargo took an earlier build of {package} for this one:\n{}",
+            end()
+        )),
+        _ if source_error(&raw.output).is_some() => Compiled::Refused(raw.output),
+        _ => Compiled::Unknown(format!(
+            "`{}` failed without an error in a source file:\n{}",
+            command.join(" "),
+            end()
+        )),
+    })
+}
+
+/// Whether cargo says that it built `package` itself, and did not find it built.
+fn checked_here(output: &str, package: &str) -> bool {
+    output.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        matches!(words.next(), Some("Checking" | "Compiling")) && words.next() == Some(package)
+    })
+}
+
 /// Command template for redundancy operators.
 pub fn redundancy_template(verification: &VerificationConfig) -> &[String] {
     if !verification.redundancy_command.is_empty() {
@@ -1093,7 +1159,7 @@ pub(crate) fn first_error(output: &str) -> Option<String> {
 
 /// At most `bytes` of `text` from its first line that starts with `error`,
 /// or its tail when no line does.
-fn error_excerpt(text: &str, bytes: usize) -> &str {
+pub(crate) fn error_excerpt(text: &str, bytes: usize) -> &str {
     let start = text
         .match_indices("error")
         .map(|(i, _)| i)

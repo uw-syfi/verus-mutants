@@ -1,0 +1,199 @@
+//! `compile`: the planted controls kept outside the source, built by the real cargo without Verus. A control that no longer
+//! compiles is broken by name, also when others of its package compile with it.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+const SOURCE: &str = "#![deny(unused_variables)]\npub struct Key(());\nfn low(n: u64) -> bool {\n    n > 4\n}\n\n\
+     pub fn guard(n: u64) -> bool {\n    let r = low(n);\n    r\n}\n\npub fn last() -> u64 {\n    1\n}\n";
+
+fn write(root: &Path, file: &str, text: &str) {
+    let path = root.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// A control of `app`: its expected site, how it is refused, the function it edits, and what is replaced by what.
+type Control<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str, &'a str);
+
+fn project(metadata: &str, controls: &[Control<'_>]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
+    );
+    write(
+        root,
+        "app/Cargo.toml",
+        &format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{metadata}"),
+    );
+    write(root, "app/src/lib.rs", SOURCE);
+    write(
+        root,
+        ".verus-mutants.toml",
+        "include = [\"controls.d\"]\n[planted_features]\nprefix = \"mut-\"\nrequire_sites = true\n",
+    );
+    fs::create_dir(root.join("controls.d")).unwrap();
+    for (name, site, by, function, replace, with) in controls {
+        let table = format!("planted_features.expect.\"PF-app.{name}\"");
+        write(
+            root,
+            &format!("controls.d/PF-app.{name}.toml"),
+            &format!(
+                "[{table}]\nsite = \"app/src/lib.rs::{site}\"\nby = \"{by}\"\n[[{table}.edit]]\n\
+                 file = \"app/src/lib.rs\"\nfn = \"{function}\"\nreplace = '{replace}'\nwith = '{with}'\n"
+            ),
+        );
+    }
+    dir
+}
+
+fn compile(root: &Path, args: &[&str]) -> (bool, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_cargo-verus-mutants"))
+        .args(["verus-mutants", "compile"])
+        .args(args)
+        .arg("--manifest-path")
+        .arg(root)
+        .env("CARGO_TARGET_DIR", root.join("build"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    (
+        output.status.success(),
+        text + &String::from_utf8_lossy(&output.stderr),
+    )
+}
+
+/// Still compiles; the variable it leaves unused is a denied lint, which is no refusal.
+const ALL: Control<'_> = (
+    "mut-all",
+    "guard",
+    "proof",
+    "guard",
+    "let r = low(n);",
+    "let r = true;",
+);
+const LAST: Control<'_> = ("mut-last", "last", "proof", "last", "1", "2");
+/// Uses a function that the source no longer has.
+const STALE: Control<'_> = (
+    "mut-stale",
+    "last",
+    "proof",
+    "last",
+    "1",
+    "renamed_since(1)",
+);
+/// The compiler refuses it inside its site.
+const TYPED: Control<'_> = ("mut-typed", "low", "compiler", "low", "n > 4", "n");
+
+#[test]
+fn controls_of_a_package_compile_together_and_one_the_compiler_refuses_alone() {
+    let dir = project("", &[ALL, LAST, TYPED]);
+    for _ in 0..2 {
+        // The second time cargo has built all of it before, and builds it again.
+        let (ok, text) = compile(dir.path(), &[]);
+        assert!(ok, "{text}");
+        assert!(text.contains("app: 2 controls compile together"), "{text}");
+        assert!(
+            text.contains("0 of 3 control(s)") && text.contains("1 package(s), 2 build(s)"),
+            "{text}"
+        );
+    }
+    let left = fs::read_dir(dir.path().join("build/verus-mutants-sources"));
+    assert_eq!(left.unwrap().count(), 0, "nothing of the copy is left");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("app/src/lib.rs")).unwrap(),
+        SOURCE
+    );
+}
+
+#[test]
+fn a_control_that_no_longer_compiles_is_broken_by_name() {
+    let dir = project("", &[ALL, STALE, TYPED]);
+    let (ok, text) = compile(dir.path(), &[]);
+    assert!(!ok && text.contains("BROKEN  PF-app.mut-stale"), "{text}");
+    assert!(
+        text.contains("renamed_since") && text.contains("1 of 3 control(s)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("ok      PF-app.mut-all") && text.contains("ok      PF-app.mut-typed"),
+        "{text}"
+    );
+    let (ok, text) = compile(
+        dir.path(),
+        &["--mutant", "PF-app.mut-all", "--mutant", "PF-app.mut-typed"],
+    );
+    assert!(ok && text.contains("0 of 2 control(s)"), "{text}");
+}
+
+#[test]
+fn edits_of_two_controls_that_overlap_are_no_finding() {
+    let other = (
+        "mut-other",
+        "guard",
+        "proof",
+        "guard",
+        "low(n)",
+        "n > 3 || low(n)",
+    );
+    let dir = project("", &[ALL, other]);
+    let (ok, text) = compile(dir.path(), &[]);
+    assert!(
+        ok && text.contains("split") && text.contains("2 build(s)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_refusal_by_the_compiler_counts_where_the_entry_says_it_only() {
+    // Refused inside its site, but a proof must refuse it.
+    let (name, site, _, function, replace, with) = TYPED;
+    let dir = project("", &[(name, site, "proof", function, replace, with)]);
+    let (ok, text) = compile(dir.path(), &[]);
+    assert!(!ok && text.contains("where a proof must"), "{text}");
+    // Refused somewhere else.
+    let dir = project("", &[(name, "last", "compiler", function, replace, with)]);
+    let (ok, text) = compile(dir.path(), &[]);
+    assert!(
+        !ok && text.contains("no error lies there") && text.contains("in fn low"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_control_that_compiles_is_refused_by_nobody_where_verus_checks_nothing() {
+    let compiles = ("mut-mode", "last", "compiler", "last", "1", "2");
+    let (ok, text) = compile(project("", &[compiles]).path(), &[]);
+    assert!(ok, "Verus's own checks may refuse it: {text}");
+    let off = "\n[package.metadata.verus]\nverify = false\n";
+    let (ok, text) = compile(project(off, &[compiles]).path(), &[]);
+    assert!(!ok && text.contains("nothing refuses it"), "{text}");
+}
+
+#[test]
+fn a_name_that_is_no_control_outside_the_source_and_a_build_that_says_nothing_are_errors() {
+    let dir = project("", &[ALL]);
+    let (ok, text) = compile(dir.path(), &["--mutant", "PF-app.mut-al"]);
+    assert!(
+        !ok && text.contains("no controls kept outside the source"),
+        "{text}"
+    );
+    let (ok, text) = compile(dir.path(), &["-p", "ap"]);
+    assert!(!ok && text.contains("not workspace packages"), "{text}");
+    // Cargo fails before it reads any source.
+    write(
+        dir.path(),
+        "app/build.rs",
+        "fn main() {\n    std::process::exit(3);\n}\n",
+    );
+    let (ok, text) = compile(dir.path(), &["--mutant", "PF-app.mut-all"]);
+    assert!(
+        !ok && text.contains("failed without an error in a source file")
+            && text.contains("BROKEN  PF-app.mut-all"),
+        "{text}"
+    );
+}

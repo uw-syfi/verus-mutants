@@ -117,6 +117,11 @@ depends_on = ["find", "model"]
 path = "convert"
 depends_on = ["cargo", "config", "discover", "edits", "find", "model", "planted"]
 
+# Whether controls kept outside the source still compile. A command runs only through `oracle`.
+[[crate.module]]
+path = "compiled"
+depends_on = ["edits", "materialize", "model", "oracle", "planted", "site"]
+
 [[crate.module]]
 path = "materialize"
 depends_on = ["find", "model"]
@@ -133,7 +138,7 @@ depends_on = ["model"]
 # The orchestrator. It reaches Verus output only through `oracle`.
 [[crate.module]]
 path = "runner"
-depends_on = ["baseline", "cargo", "config", "discover", "edits", "materialize", "model", "oracle", "plain", "planted", "report", "rust", "site", "slots", "suites"]
+depends_on = ["baseline", "cargo", "compiled", "config", "discover", "edits", "materialize", "model", "oracle", "plain", "planted", "report", "rust", "site", "slots", "suites"]
 
 # Source syntax: one `verus_syn` release parses every supported Verus release,
 # and only discovery, the reader of `mod` declarations and the reader of `cfg`s may use it.
