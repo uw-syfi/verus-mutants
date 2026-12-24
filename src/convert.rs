@@ -908,19 +908,26 @@ fn text_at(root: &Path, at: &str, file: &Path) -> Result<Option<String>> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
 }
 
-/// The ids that lines `<word>: <id>, <reason>` of `text` name.
-fn named<'a>(text: &'a str, word: &str) -> BTreeSet<&'a str> {
-    let lines = text.lines().map(str::trim);
-    let after = lines.filter_map(|line| line.strip_prefix(word)?.strip_prefix(':'));
-    after
-        .filter_map(|line| line.split_once(','))
-        .filter(|(_, reason)| !reason.trim().is_empty())
-        .map(|(id, _)| id.trim())
-        .collect()
+/// What the lines `<word>: <id>, <reason>` of `text` name; a `*` in the id stands for any text.
+fn named(text: &str, word: &str) -> Result<globset::GlobSet> {
+    let mut ids = globset::GlobSetBuilder::new();
+    for line in text.lines() {
+        let line = line.trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c));
+        let after = line.strip_prefix(word).and_then(|l| l.strip_prefix(':'));
+        let Some((id, reason)) = after.and_then(|l| l.split_once(',')) else {
+            continue;
+        };
+        if reason.trim().trim_matches('`').is_empty() {
+            continue;
+        }
+        let id = id.trim().trim_matches('`');
+        ids.add(globset::Glob::new(id).with_context(|| format!("line `{word}: {id}, ..`"))?);
+    }
+    Ok(ids.build()?)
 }
 
-/// `kept`: every control of the commit `since` is there with its site, and one that left the source since then plants what it
-/// planted there. The commit's own config says where its controls are and which cfg names them.
+/// `kept`: every control of the commit `since` is there with its site, its judge and its edits, and one that left the source
+/// since then plants what it planted there; or a line of `body` names it. The commit's own config says where its controls are and which cfg names them.
 pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
     let LoadedConfig { root, config } = config::load(manifest)?;
     let body = body
@@ -930,17 +937,16 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
         .transpose()?
         .unwrap_or_default();
     let (retired, changed) = (
-        named(&body, "control-retired"),
-        named(&body, "control-changed"),
+        named(&body, "control-retired")?,
+        named(&body, "control-changed")?,
     );
     let earlier = controls_at(&root, since, &config_name(manifest))?;
     let holding = holding(&root, since, earlier.prefix.as_deref().unwrap_or_default())?;
-    let (mut problems, mut moved, mut gone, mut excused, mut other) =
-        (Vec::new(), 0, 0, Vec::new(), Vec::new());
+    let (mut problems, mut moved, mut gone, mut other) = (Vec::new(), 0, Vec::new(), Vec::new());
     for (id, old) in &earlier.expect {
         let Some(new) = config.planted_features.expect.get(id) else {
-            if retired.contains(id.as_str()) {
-                gone += 1;
+            if retired.is_match(id) {
+                gone.push(id.as_str());
             } else {
                 problems.push(format!(
                     "control {id} is gone, and no line `control-retired: {id}, <reason>` says so"
@@ -948,32 +954,38 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
             }
             continue;
         };
+        let mut differs = Vec::new();
         if (old.site(), old.by()) != (new.site(), new.by()) {
-            problems.push(format!(
-                "control {id}: refused at {} by {:?} before, now at {} by {:?}",
+            differs.push(format!(
+                "refused at {} by {:?} before, now at {} by {:?}",
                 old.site(),
                 old.by(),
                 new.site(),
                 new.by()
             ));
         }
-        if !old.edits().is_empty() {
-            if old.edits() != new.edits() {
-                other.push(id.as_str());
+        if old.edits() == new.edits() {
+            // Nothing, or the source holds it at both.
+        } else if !old.edits().is_empty() {
+            differs.push("its edits are not those it had".to_owned());
+        } else {
+            let name = id.split_once('.').map_or(id.as_str(), |(_, name)| name);
+            let files = holding.get(id).map_or(&[][..], Vec::as_slice);
+            match same_plant(&root, since, name, new.edits(), files, &earlier.cfg_key) {
+                Ok(()) => moved += 1,
+                Err(why) => differs.push(why),
             }
+        }
+        if differs.is_empty() {
             continue;
         }
-        if new.edits().is_empty() {
-            continue;
-        }
-        let name = id.split_once('.').map_or(id.as_str(), |(_, name)| name);
-        let files = holding.get(id).map_or(&[][..], Vec::as_slice);
-        match same_plant(&root, since, name, new.edits(), files, &earlier.cfg_key) {
-            Ok(()) => moved += 1,
-            Err(_) if changed.contains(id.as_str()) => excused.push(id.as_str()),
-            Err(why) => problems.push(format!(
-                "control {id}: {why}; if it is meant, a line `control-changed: {id}, <reason>` says so"
-            )),
+        let differs = differs.join("; ");
+        if changed.is_match(id) {
+            other.push(format!("{id}: {differs}"));
+        } else {
+            problems.push(format!(
+                "control {id}: {differs}; if it is meant, a line `control-changed: {id}, <reason>` says so"
+            ));
         }
     }
     anyhow::ensure!(
@@ -982,22 +994,16 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
         problems.join("\n  ")
     );
     println!(
-        "since {since}: {} controls kept with their sites, {gone} retired; {moved} left the source and plant what they planted",
-        earlier.expect.len() - gone
+        "since {since}: {} controls kept, {} retired, {} changed as said; {moved} left the source and plant what they planted",
+        earlier.expect.len() - gone.len(),
+        gone.len(),
+        other.len()
     );
-    if !excused.is_empty() {
-        println!(
-            "{} left the source and plant something else, as said: {}",
-            excused.len(),
-            excused.join(", ")
-        );
+    for id in gone {
+        println!("  retired {id}");
     }
-    if !other.is_empty() {
-        println!(
-            "{} were outside the source before, and their edits changed: {}",
-            other.len(),
-            other.join(", ")
-        );
+    for what in other {
+        println!("  changed {what}");
     }
     Ok(())
 }

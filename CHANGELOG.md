@@ -4,6 +4,9 @@
 
 - `kept` looks at every file that named a control at REF. One that held a part of the control and has no edit now is an error; before, only
   the files that the edits name were compared.
+- `kept` refuses a control outside the source whose edits changed, as it refuses another site or judge, unless a line `control-changed:
+  <id>, <reason>` names it; that line now covers sites and judges too. A `*` in the id of such a line stands for any text. What a line
+  excuses is printed by name.
 - `compile` plants controls whose edits overlap in different builds from the start; halving found them out one by one.
 - The README says what `compile` does not look at: text planted in ghost code.
 

@@ -484,11 +484,11 @@ builds into the project's own target directory, so Cargo finds the dependencies 
 on, and for each control the same source with its edits is what the old source was with it on. A comment above a block that speaks of the
 control moves to the control's file.
 
-`cargo verus-mutants kept --since REF` is the check for such a change: every control of REF's `include` directories is there with the same
-site and the same `by`, or `--retired FILE` names it in a line `control-retired: <id>, <reason>`; and a control that left the source since
-REF plants what it planted there: its edits, made in REF's source, give REF's source with the control on, by Rust tokens. If something else
-is meant, a line `control-changed: <id>, <reason>` in the same file says so. Where the controls are at REF is read from REF's own config.
-Controls that were outside the source at REF already are listed by name when their edits changed.
+`cargo verus-mutants kept --since REF` is the check for such a change, and for every later one: each control of REF is there, with the same
+site, the same `by` and the same edits; and one that left the source since REF plants what it planted there: its edits, made in REF's source,
+give REF's source with the control on, by Rust tokens. What is meant to differ is named in a text, `--retired FILE` (a pull request's), by a
+line `control-retired: <id>, <reason>` or `control-changed: <id>, <reason>`; a `*` in the id stands for any text, so one line can speak for a
+crate that moved. Those are printed by name. Which controls REF has is read from REF's own config.
 
 `cargo verus-mutants compile [-p PACKAGE] [--mutant ID]` builds the planted code of these controls with plain cargo, without Verus (a
 package's library, `--profile check`). An edit can find its place and still plant code that names a function the project has renamed; `run`

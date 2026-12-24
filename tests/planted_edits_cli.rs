@@ -327,10 +327,7 @@ fn kept_judges_a_control_whose_file_changed_otherwise_too() {
         body.to_str().unwrap(),
     ];
     let (ok, text) = tool(root, &named);
-    assert!(
-        ok && text.contains("plant something else, as said: PF-app.mut-all"),
-        "{text}"
-    );
+    assert!(ok && text.contains("  changed PF-app.mut-all: "), "{text}");
 }
 
 #[test]
@@ -384,7 +381,7 @@ fn kept_reads_the_earlier_commits_own_config() {
 }
 
 #[test]
-fn kept_names_the_controls_outside_the_source_whose_edits_changed() {
+fn kept_refuses_changed_edits_unless_a_line_speaks_for_them() {
     let dir = project(CLEAN, &[("mut-all", TAKES_ALL), ("mut-own", OWN)]);
     let root = dir.path();
     git(root, &["init", "-q"]);
@@ -397,8 +394,33 @@ fn kept_names_the_controls_outside_the_source_whose_edits_changed() {
     fs::write(&file, entry.replace("let r = true;", "let r = n > 3;")).unwrap();
     let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
     assert!(
-        ok && text
-            .contains("1 were outside the source before, and their edits changed: PF-app.mut-all"),
+        !ok && text.contains("PF-app.mut-all: its edits are not those it had")
+            && !text.contains("mut-own"),
         "{text}"
     );
+    // A pattern speaks for it; one of another crate does not, nor does a line without a reason.
+    let body = root.join("body");
+    let named = [
+        "kept",
+        "--since",
+        "HEAD",
+        "--retired",
+        body.to_str().unwrap(),
+    ];
+    for (line, good) in [
+        (
+            "- `control-changed: PF-app.*, the check reads one more value`",
+            true,
+        ),
+        ("control-changed: PF-other.*, the same", false),
+        ("control-changed: PF-app.mut-all,", false),
+    ] {
+        write(root, "body", line);
+        let (ok, text) = tool(root, &named);
+        assert!(ok == good, "{line}: {text}");
+        assert!(
+            !good || text.contains("  changed PF-app.mut-all: its edits"),
+            "{text}"
+        );
+    }
 }
