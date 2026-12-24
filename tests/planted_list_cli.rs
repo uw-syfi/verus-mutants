@@ -66,6 +66,46 @@ fn refused(changes: &[(&str, &str)]) -> String {
     stderr
 }
 
+/// `list` checks the entries of `vacuity_before_reveals`, although it lists no vacuity probe: also with `--planted-only`
+/// and with `--manual-only`, the two forms a project's checks call.
+#[test]
+fn a_stale_entry_of_the_reveal_list_is_refused_by_the_command() {
+    let lemma = "verus! {\nproof fn lemma_r(x: nat)\n    requires p(x),\n{\n    reveal(p);\n}\n}\n";
+    let config = |file: &str| {
+        format!(
+            "include = [\"controls.d\"]\n[planted_features]\nprefix = \"mut-\"\nrequire_sites = true\n\
+             [verification]\nvacuity_before_reveals = [\"base/src/{file}.rs::lemma_r\"]\n"
+        )
+    };
+    let run = |file: &str, form: &str| {
+        let config = config(file);
+        let dir = workspace(&[
+            ("base/src/lib.rs", "pub mod old;\npub mod new;\n"),
+            ("base/src/old.rs", "pub fn stays() {}\n"),
+            ("base/src/new.rs", lemma),
+            (".verus-mutants.toml", &config),
+        ]);
+        let output = Command::new(env!("CARGO_BIN_EXE_cargo-verus-mutants"))
+            .args(["verus-mutants", "list", form, "--manifest-path"])
+            .arg(dir.path())
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    for form in ["--planted-only", "--manual-only"] {
+        let (ok, stderr) = run("new", form);
+        assert!(ok, "{form}: {stderr}");
+        let (ok, stderr) = run("old", form);
+        assert!(
+            !ok && stderr.contains("base/src/old.rs::lemma_r"),
+            "{form}: {stderr}"
+        );
+    }
+}
+
 /// The fields llm-eq reads (`plain_check.rs`, `mutate_shard.py`, `main_verus_plan.py`), and the command.
 #[test]
 fn the_json_of_a_control() {
