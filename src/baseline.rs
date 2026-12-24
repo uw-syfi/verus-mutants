@@ -199,6 +199,7 @@ mod tests {
             detail: None,
             scope: None,
             before_reveals: None,
+            body_is_seen: false,
             oracle: OracleSpec {
                 kind: OracleKind::Verus,
                 package: None,
@@ -222,6 +223,7 @@ mod tests {
             diagnostic: None,
             kill: None,
             verified_packages: Vec::new(),
+            verified: None,
             log: PathBuf::new(),
         }
     }

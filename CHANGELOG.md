@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.1
+
+- `[verification] exec_command`: the command for an automatic exec mutant, meant to verify only the module of its file
+  (`-- --verify-module {module}`). The mutant edits a function's body, and other modules are verified against the
+  function's contract only. `{module}` is the module the crate mounts the file at, the crate root by `--verify-root`. A
+  file with an inline `mod`, or one whose module is unknown, keeps `command`; so do manual, planted, redundancy and
+  vacuity mutants. So does a mutant whose function's body other
+  modules may see (`body_is_seen`): a `const fn`, or one with an attribute that may derive a spec from the body. Refused
+  together with `mutate_contracts`, `mutate_spec_functions` or `external_body_visibility_widening`. Not set: `command`,
+  as before. `summary.json` and the log line say for each exec mutant what was verified (`verified`: `module a::b` or
+  `package`).
+- `run --shard K/N`: every N-th mutant of the selection after `--limit-per-operator` and `--limit`, so N jobs together
+  run exactly what one run does.
+
 ## 0.8.0
 
 - `[[manual_mutant]]` `replace` text is matched as Rust tokens, not bytes: whitespace, line breaks and comments between

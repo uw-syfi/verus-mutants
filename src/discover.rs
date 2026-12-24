@@ -159,6 +159,7 @@ impl<'ast> Visit<'ast> for VerusMacroVisitor<'_> {
                         excluded_functions: self.excluded_functions,
                         mutants: self.mutants,
                         function: None,
+                        body_is_seen: false,
                     };
                     visitor.visit_file(&file);
                 }
@@ -182,6 +183,8 @@ struct ExecVisitor<'a> {
     excluded_functions: &'a GlobSet,
     mutants: &'a mut Vec<Mutant>,
     function: Option<String>,
+    /// Other modules may see the current function's body (`Mutant::body_is_seen`).
+    body_is_seen: bool,
 }
 
 impl ExecVisitor<'_> {
@@ -260,6 +263,7 @@ impl ExecVisitor<'_> {
             detail,
             scope: None,
             before_reveals: None,
+            body_is_seen: self.body_is_seen,
             oracle,
         });
     }
@@ -532,7 +536,10 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
 
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
         if !is_cfg_gated(&node.attrs) {
+            let outer = self.body_is_seen;
+            self.body_is_seen |= may_derive_a_spec(&node.attrs);
             visit::visit_item_impl(self, node);
+            self.body_is_seen = outer;
         }
     }
 
@@ -601,7 +608,10 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
             visit::visit_signature(self, &node.sig);
         }
         if !external {
+            let outer = self.body_is_seen;
+            self.body_is_seen |= node.sig.constness.is_some() || may_derive_a_spec(&node.attrs);
             visit::visit_block(self, &node.block);
+            self.body_is_seen = outer;
         }
         self.function = previous;
     }
@@ -636,7 +646,10 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
             visit::visit_signature(self, &node.sig);
         }
         if !external {
+            let outer = self.body_is_seen;
+            self.body_is_seen |= node.sig.constness.is_some() || may_derive_a_spec(&node.attrs);
             visit::visit_block(self, &node.block);
+            self.body_is_seen = outer;
         }
         self.function = previous;
     }
@@ -952,6 +965,47 @@ fn is_ghost_pattern(pattern: &Pat) -> bool {
         .segments
         .last()
         .is_some_and(|segment| segment.ident == "Ghost" || segment.ident == "Tracked")
+}
+
+/// Whether an attribute may turn an exec body into something other modules
+/// see, as `vstd::contrib::auto_spec` does: any attribute but the compiler's,
+/// a tool's lints and Verus's own `verifier` ones that do not.
+fn may_derive_a_spec(attributes: &[verus_syn::Attribute]) -> bool {
+    const PLAIN: &[&str] = &[
+        "allow",
+        "cfg",
+        "cold",
+        "deny",
+        "deprecated",
+        "doc",
+        "expect",
+        "forbid",
+        "inline",
+        "must_use",
+        "track_caller",
+        "warn",
+    ];
+    const VERIFIER: &[&str] = &[
+        "exec_allows_no_decreases_clause",
+        "external_body",
+        "loop_isolation",
+        "rlimit",
+        "spinoff_prover",
+        "when_used_as_spec",
+    ];
+    attributes.iter().any(|attribute| {
+        let names: Vec<_> = attribute
+            .path()
+            .segments
+            .iter()
+            .map(|s| s.ident.to_string())
+            .collect();
+        match names.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            [name] => !PLAIN.contains(&name),
+            ["verifier", name] => !VERIFIER.contains(&name),
+            _ => true,
+        }
+    })
 }
 
 /// True when the item is compiled only under `cfg(test)` or a Cargo feature,
@@ -1781,5 +1835,50 @@ fn f(x: u32, o: Option<u32>) -> Result<u32, ()> {
             .filter(|m| m.operator == "dead-refusal")
             .collect();
         assert_eq!(found.len(), 1);
+    }
+
+    #[test]
+    fn a_body_other_modules_may_see_is_marked() {
+        let source = r#"
+verus! {
+const K: bool = true;
+fn plain() -> bool { true }
+const fn constant() -> bool { true }
+#[verifier::rlimit(20)]
+#[inline]
+fn known() -> bool { true }
+#[vstd::contrib::auto_spec]
+fn derived() -> bool { true }
+#[verifier::something_new]
+fn unknown() -> bool { true }
+impl S {
+    fn method() -> bool { true }
+    const fn constant_method() -> bool { true }
+}
+#[derived]
+impl T { fn in_marked_impl() -> bool { true } }
+fn last() -> bool { true }
+}
+"#;
+        let mutants = discover_source(source, &OperatorsConfig::default());
+        let of = |seen: bool| -> BTreeSet<&str> {
+            let of = mutants.iter().filter(|m| m.body_is_seen == seen);
+            of.map(|m| m.function.as_deref().unwrap()).collect()
+        };
+        assert_eq!(
+            of(false),
+            BTreeSet::from(["plain", "known", "method", "last"])
+        );
+        // `K` is in neither: a constant is never mutated.
+        assert_eq!(
+            of(true),
+            BTreeSet::from([
+                "constant",
+                "derived",
+                "unknown",
+                "constant_method",
+                "in_marked_impl"
+            ])
+        );
     }
 }
