@@ -552,7 +552,7 @@ another function, an rlimit included, never changes its verdict.
 | --- | --- |
 | killed by Verus (at the probe's own assertion) | the requires are satisfiable as far as the solver can tell |
 | `vacuous` | the probe verified: the requires prove false, so the function states nothing; reported in its own "Vacuous requires" section and fails the run |
-| timed out (the run timed out, or an rlimit located in this function) | unknown: never a pass; the limit is not raised. A probe over the rlimit is asked once more, all such probes in one run: before its body's leading `reveal(..)`s where it has them, and with `vacuity_retry_command` when it is set; that verdict's diagnostic says so |
+| timed out (the run timed out, or an rlimit located in this function) | unknown: never a pass; the limit is not raised. A probe over the rlimit is asked once more, all such probes in one run: before its body's leading `reveal(..)`s where it has them, and with `vacuity_retry_command` when it is set; that verdict's diagnostic says so. `vacuity_before_reveals = ["path.rs::name"]` asks a function's probe before its reveals at once |
 | refused away from the expected site | another error located in this function, so the probe's question is unanswered; fails the run |
 
 `--in-diff REF` probes only the functions the diff adds or changes (each probe's

@@ -72,6 +72,11 @@ pub struct VerificationConfig {
     /// solver's limit (another solver seed, for example), under the same
     /// limit. Empty: no second try.
     pub vacuity_retry_command: Vec<String>,
+    /// Functions (`path.rs::name`) whose vacuity probe goes before the body's
+    /// leading `reveal(..)`s at once: after them it runs into the solver's
+    /// limit, and the second try before them decides. An entry that names no
+    /// probe with a leading reveal is an error.
+    pub vacuity_before_reveals: Vec<String>,
     /// Command for a manual Verus mutant with an expected site, limited to
     /// the site's package and module (`{package}`, `{site_module}`), for
     /// example `cargo verus focus -p {package} -- --verify-module
@@ -109,6 +114,7 @@ impl Default for VerificationConfig {
             redundancy_command: Vec::new(),
             vacuity_command: Vec::new(),
             vacuity_retry_command: Vec::new(),
+            vacuity_before_reveals: Vec::new(),
             scoped_command: Vec::new(),
             timeout_seconds: 240,
             baseline_timeout_seconds: None,
