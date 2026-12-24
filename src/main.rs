@@ -2,6 +2,7 @@ mod adapters;
 mod baseline;
 mod cargo;
 mod config;
+mod controls;
 mod discover;
 mod find;
 mod gate;
@@ -16,6 +17,7 @@ mod report;
 mod runner;
 mod rust;
 mod site;
+mod slots;
 mod suites;
 
 use std::path::PathBuf;
@@ -89,15 +91,16 @@ struct CommonArgs {
     /// The vacuity probe (`--operator vacuous-requires`) is never implied.
     #[arg(long)]
     redundancy: bool,
-    /// Also discover planted negative controls: every Cargo feature whose name
-    /// starts with PREFIX (for example `mut-`) must make its package's build
-    /// fail. Overrides `[planted_features] prefix`.
+    /// Also discover planted negative controls: every value of the cfg
+    /// `[planted_features] cfg_key` in a library's source, each starting with
+    /// PREFIX (for example `mut-`), must make its package's build fail.
+    /// Overrides `[planted_features] prefix`.
     #[arg(long, value_name = "PREFIX")]
     feature_prefix: Option<String>,
     /// Only mutants of this workspace package. May be repeated.
     #[arg(short = 'p', long = "package", value_name = "NAME")]
     packages: Vec<String>,
-    /// Only the planted features (needs a prefix).
+    /// Only the planted controls (needs a prefix).
     #[arg(long)]
     planted_only: bool,
     /// Only the manually configured mutants. `list --manual-only` reads each

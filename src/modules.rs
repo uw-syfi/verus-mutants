@@ -79,6 +79,17 @@ pub fn sources(package: &Path) -> Sources {
     sources
 }
 
+/// The files the library with the crate root `root` mounts, whatever their `cfg`: the root, and every file its `mod`
+/// declarations reach. Real paths, as `Path::canonicalize` gives them.
+pub fn library(root: &Path) -> BTreeSet<PathBuf> {
+    let mut files = BTreeSet::new();
+    walk(root, false, |real, _| {
+        files.insert(real.to_path_buf());
+        true
+    });
+    files
+}
+
 /// Calls `visit` with each file mounted from the crate root `root` and its module path, until it returns false.
 /// `built`: leave out the modules whose `cfg` is false (`gate::left_out`).
 fn walk(root: &Path, built: bool, mut visit: impl FnMut(&Path, &[String]) -> bool) {
@@ -100,6 +111,7 @@ fn walk(root: &Path, built: bool, mut visit: impl FnMut(&Path, &[String]) -> boo
         }
         let Some(syntax) = fs::read_to_string(&at.file)
             .ok()
+            .filter(|text| says_mod(text))
             .and_then(|text| gate::parse(&text).ok())
         else {
             continue;
@@ -114,6 +126,14 @@ fn walk(root: &Path, built: bool, mut visit: impl FnMut(&Path, &[String]) -> boo
             &mut open,
         );
     }
+}
+
+/// Whether the word `mod` is in `text`. A file without it declares no module, so it need not be parsed.
+fn says_mod(text: &str) -> bool {
+    let part = |c: Option<char>| c.is_some_and(|c| c == '_' || c.is_alphanumeric());
+    text.match_indices("mod").any(|(at, word)| {
+        !part(text[..at].chars().next_back()) && !part(text[at + word.len()..].chars().next())
+    })
 }
 
 /// Adds the files `items` declare. `here`: the directory a `#[path]` is
@@ -211,6 +231,22 @@ mod tests {
     }
 
     #[test]
+    fn the_word_mod_is_found_wherever_a_declaration_has_it() {
+        for text in [
+            "mod a;",
+            "pub mod a { }",
+            "x;mod\ta;",
+            "pub(crate) mod/**/a;",
+            "modern; mod\na;",
+        ] {
+            assert!(says_mod(text), "{text}");
+        }
+        for text in ["", "modern", "a_mod", "model::x", "mod_a", "élmod"] {
+            assert!(!says_mod(text), "{text}");
+        }
+    }
+
+    #[test]
     fn a_file_is_where_its_crate_mounts_it() {
         let dir = project(&[
             (
@@ -258,6 +294,7 @@ mod tests {
         assert!(has(&sources.built, "src/theorem/compose_ranks.rs"));
         assert!(!has(&sources.built, "src/a/tests.rs") && has(&sources.mounted, "src/a/tests.rs"));
         assert!(!has(&sources.mounted, "src/stray.rs"));
+        assert_eq!(library(&dir.path().join("src/lib.rs")), sources.mounted);
         assert_eq!(at("src/stray.rs"), None);
         assert_eq!(at("src/missing.rs"), None);
     }

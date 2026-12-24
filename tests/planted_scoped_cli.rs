@@ -7,8 +7,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-/// The stand-in for Verus: `verus.sh MODULE FEATURE`, where MODULE is `whole`
-/// for the whole package. It appends `MODULE FEATURE` to `ran.log`, then
+/// The stand-in for Verus: `verus.sh MODULE CONTROL`, where MODULE is `whole`
+/// for the whole package. It appends `MODULE CONTROL` to `ran.log`, then
 /// prints what Verus would for that control:
 /// - `mut-in-a`: refused in `a.rs::fa`, which module `a` holds;
 /// - `mut-trait`: refused at the trait's ensures in `b.rs::fb`, but only
@@ -21,7 +21,10 @@ use std::process::Command;
 const VERUS: &str = r#"m=$1 f=$2
 echo "$m $f" >> ran.log
 refuse() { echo "error: postcondition not satisfied"; echo "  --> $1:${2:-1}:1"; exit 1; }
-clean() { echo "verification results:: 3 verified, 0 errors"; exit 0; }
+clean() {
+  d=$CARGO_TARGET_DIR/verus-partial/debug/.fingerprint/app-0123456789abcdef; mkdir -p $d
+  echo '{"features":"[\"mutant\"]"}' > $d/lib-app.json
+  echo "verification results:: 3 verified, 0 errors"; exit 0; }
 case "$f" in
   mut-in-a) { [ "$m" = whole ] || [ "$m" = a ]; } && refuse app/src/a.rs; clean ;;
   mut-trait) { [ "$m" = whole ] || [ "$m" = a ]; } && refuse app/src/b.rs; clean ;;
@@ -29,8 +32,10 @@ case "$f" in
   mut-root) refuse app/src/lib.rs 3 ;;
   mut-scoped-only) [ "$m" = whole ] && clean; refuse app/src/a.rs ;;
 esac
-echo "error: unknown feature $f"; exit 101
+echo "error: unknown control $f"; exit 101
 "#;
+
+const LIB: &str = "pub mod a;\npub mod b;\npub fn f() {}\n";
 
 fn project(entries: &[(&str, &str)], planted: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -41,20 +46,18 @@ fn project(entries: &[(&str, &str)], planted: &str) -> tempfile::TempDir {
         "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
     )
     .unwrap();
-    let mut manifest = String::from(
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\n",
-    );
+    let manifest =
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nmutant = []\n";
+    let mut library = String::from(LIB);
     let mut expect = String::from("[planted_features.expect]\n");
-    for (feature, site) in entries {
-        manifest.push_str(&format!("{feature} = []\n"));
-        expect.push_str(&format!("\"PF-app.{feature}\" = \"{site}\"\n"));
+    for (control, site) in entries {
+        library.push_str(&format!(
+            "#[cfg(all(feature = \"mutant\", coral_mut = \"{control}\"))]\nconst C: () = ();\n"
+        ));
+        expect.push_str(&format!("\"PF-app.{control}\" = \"{site}\"\n"));
     }
     fs::write(root.join("app/Cargo.toml"), manifest).unwrap();
-    fs::write(
-        root.join("app/src/lib.rs"),
-        "pub mod a;\npub mod b;\npub fn f() {}\n",
-    )
-    .unwrap();
+    fs::write(root.join("app/src/lib.rs"), library).unwrap();
     fs::write(root.join("app/src/a.rs"), "pub fn fa() {}\n").unwrap();
     fs::write(root.join("app/src/b.rs"), "pub fn fb() {}\n").unwrap();
     fs::write(root.join("verus.sh"), VERUS).unwrap();
@@ -69,8 +72,8 @@ fn project(entries: &[(&str, &str)], planted: &str) -> tempfile::TempDir {
     dir
 }
 
-const SCOPED: &str = "command = [\"sh\", \"verus.sh\", \"whole\", \"{feature}\"]\n\
-                      scoped_command = [\"sh\", \"verus.sh\", \"{site_module}\", \"{feature}\"]";
+const SCOPED: &str = "command = [\"sh\", \"verus.sh\", \"whole\", \"{control}\"]\n\
+                      scoped_command = [\"sh\", \"verus.sh\", \"{site_module}\", \"{control}\"]";
 
 fn run(root: &Path, args: &[&str]) -> (bool, String, Vec<(String, String)>, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_cargo-verus-mutants"))
@@ -144,16 +147,10 @@ fn a_refusal_checked_in_another_module_falls_back_to_the_whole_package() {
 #[test]
 fn a_control_refused_nowhere_still_fails() {
     let p = project(&[("mut-gone", "app/src/a.rs::fa")], SCOPED);
-    // The scoped build succeeded, so Cargo may replay it as fresh: the site's
-    // file gets a new mtime before the whole-package run.
-    let site = p.path().join("app/src/a.rs");
-    let old = set_old_mtime(&site);
     let (ok, text, results, ran) = run(p.path(), &["run", "--planted-only"]);
     assert!(!ok, "{text}");
     assert_eq!(pairs(&results), [("mut-gone", "survived")]);
     assert_eq!(ran, "a mut-gone\nwhole mut-gone\n");
-    assert!(fs::metadata(&site).unwrap().modified().unwrap() > old);
-    assert_eq!(fs::read_to_string(&site).unwrap(), "pub fn fa() {}\n");
 }
 
 /// Negative control: a refusal outside the site under the scoped run does not
@@ -188,10 +185,10 @@ fn a_scoped_refusal_at_the_site_is_not_rerun() {
     assert_eq!(ran, "a mut-scoped-only\n");
 }
 
-const PROFILE: &str = "command = [\"sh\", \"verus.sh\", \"whole\", \"{feature}\"]\n\
+const PROFILE: &str = "command = [\"sh\", \"verus.sh\", \"whole\", \"{control}\"]\n\
     [planted_features.profiles.fast]\n\
-    command = [\"sh\", \"verus.sh\", \"whole\", \"{feature}\"]\n\
-    scoped_command = [\"sh\", \"verus.sh\", \"{site_module}\", \"{feature}\"]";
+    command = [\"sh\", \"verus.sh\", \"whole\", \"{control}\"]\n\
+    scoped_command = [\"sh\", \"verus.sh\", \"{site_module}\", \"{control}\"]";
 
 #[test]
 fn a_profile_replaces_the_commands_only_when_named() {
@@ -238,64 +235,16 @@ fn a_misspelled_profile_key_is_refused() {
     assert!(ran.is_empty(), "{text}");
 }
 
-fn set_old_mtime(path: &Path) -> std::time::SystemTime {
-    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-    fs::File::options()
-        .append(true)
-        .open(path)
-        .unwrap()
-        .set_modified(old)
-        .unwrap();
-    old
-}
-
-/// `rebuild_baseline`: the crate root gets a new mtime (content unchanged)
-/// before the package's baseline, so a build that left the package fresh
-/// without verifying it cannot stand for the baseline.
+/// Negative control: a profile of the older form would leave every control off.
 #[test]
-fn rebuild_baseline_touches_the_crate_root_only_when_set() {
-    for (rebuild, moved) in [(true, true), (false, false)] {
-        let p = project(
-            &[("mut-root", "app/src/lib.rs::f")],
-            &format!("{SCOPED}\nrebuild_baseline = {rebuild}"),
-        );
-        let lib = p.path().join("app/src/lib.rs");
-        let old = set_old_mtime(&lib);
-        let (ok, text, _, _) = run(p.path(), &["run", "--planted-only"]);
-        assert!(ok, "{text}");
-        assert_eq!(
-            fs::metadata(&lib).unwrap().modified().unwrap() > old,
-            moved,
-            "{text}"
-        );
-        assert_eq!(
-            fs::read_to_string(&lib).unwrap(),
-            "pub mod a;\npub mod b;\npub fn f() {}\n"
-        );
-    }
-}
-
-/// Negative control: with no crate root to touch, the run fails before any
-/// build instead of trusting a baseline that might not have run.
-#[test]
-fn rebuild_baseline_without_a_crate_root_fails() {
+fn a_command_with_a_feature_per_control_is_refused() {
     let p = project(
         &[("mut-in-a", "app/src/a.rs::fa")],
-        &format!("{SCOPED}\nrebuild_baseline = true"),
+        "[planted_features.profiles.old]\ncommand = [\"cargo\", \"verus\", \"focus\", \"--features\", \"{feature}\"]",
     );
-    fs::rename(
-        p.path().join("app/src/lib.rs"),
-        p.path().join("app/src/root.rs"),
-    )
-    .unwrap();
-    fs::write(
-        p.path().join("app/Cargo.toml"),
-        fs::read_to_string(p.path().join("app/Cargo.toml")).unwrap()
-            + "\n[lib]\npath = \"src/root.rs\"\n",
-    )
-    .unwrap();
-    let (ok, text, _, ran) = run(p.path(), &["run", "--planted-only"]);
-    assert!(!ok, "{text}");
-    assert!(text.contains("has no src/lib.rs or src/main.rs"), "{text}");
-    assert!(ran.is_empty(), "{text}");
+    let (ok, text, _, _) = run(p.path(), &["list", "--planted-only"]);
+    assert!(
+        !ok && text.contains("a control is no Cargo feature"),
+        "{text}"
+    );
 }

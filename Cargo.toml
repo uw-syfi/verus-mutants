@@ -1,7 +1,8 @@
 [package]
 name = "cargo-verus-mutants"
-version = "0.8.4"
+version = "0.9.0"
 edition = "2021"
+rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 description = "Mutation analysis for Verus Cargo projects"
 repository = "https://github.com/uw-syfi/verus-mutants"

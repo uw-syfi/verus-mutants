@@ -20,6 +20,7 @@ use crate::plain;
 use crate::planted;
 use crate::report;
 use crate::rust;
+use crate::slots::Slot;
 use crate::suites::Suites;
 
 /// Turns on the redundancy operators named by `--redundancy` or `--operator`.
@@ -56,7 +57,7 @@ fn set_feature_prefix(
     let prefix = loaded.config.planted_features.prefix.as_deref();
     anyhow::ensure!(
         prefix.is_none_or(|p| !p.is_empty()),
-        "the planted feature prefix must not be empty"
+        "the prefix of planted controls must not be empty"
     );
     anyhow::ensure!(
         selection != Selection::PlantedOnly || prefix.is_some(),
@@ -882,7 +883,7 @@ fn stops_fail_fast(result: &MutantResult) -> bool {
 
 /// Keeps the mutants a change to `changed` (workspace-relative files) can
 /// affect, plus every mutant of an exhaustive operator. A source mutant is in
-/// scope when its file changed; a planted feature when its package, or a
+/// scope when its file changed; a planted control when its package, or a
 /// workspace package it depends on, owns a changed file (see
 /// `planted::affected`).
 fn retain_in_scope(
@@ -910,20 +911,12 @@ fn retain_in_scope(
     Ok(())
 }
 
-/// The Cargo target directory for in-place builds: `CARGO_TARGET_DIR` when
-/// set (relative to the workspace root), else `target/` in the workspace.
-fn in_place_target(root: &Path) -> PathBuf {
-    match std::env::var_os("CARGO_TARGET_DIR") {
-        Some(dir) if !dir.is_empty() => root.join(dir),
-        _ => root.join("target"),
-    }
-}
-
-/// Runs planted features one at a time in the project's own tree and Cargo
+/// Runs planted controls one at a time in the project's own tree and Cargo
 /// target directory: they edit no file, so they need no isolated copy, and an
-/// already-built workspace stays warm. Each package is first built without its
-/// features (`[planted_features] baseline_command`, exit status only); a
-/// planted kill means nothing if the clean package fails too.
+/// already-built workspace stays warm. Each package is first built with the
+/// switch on and no control (`[planted_features] baseline_command`); a planted
+/// kill means nothing if that build fails too. Every command holds the
+/// package's mutant slot (`crate::slots`), so none can replay another's build.
 fn execute_planted(
     root: &Path,
     mutants: Vec<Mutant>,
@@ -934,32 +927,15 @@ fn execute_planted(
     if mutants.is_empty() {
         return Ok(results);
     }
-    let target = in_place_target(root);
+    let target = cargo::target_directory(root)?;
     let verification = &config.verification;
     let log_root = root.join("target/verus-mutants/logs");
     let mut clean = BTreeSet::new();
     for mutant in mutants {
         if clean.insert(mutant.package.clone()) {
-            if config.planted_features.rebuild_baseline {
-                touch_crate_root(root, &mutant)?;
-            }
-            let command = oracle::expand(&config.planted_features.baseline_command, &mutant, 0);
-            eprintln!("planted baseline: {}", command.join(" "));
-            oracle::baseline(
-                root,
-                &target,
-                &command,
-                verification.baseline_timeout(),
-                &crate::model::OracleKind::Command,
-                None,
-                &log_root.join(format!("baseline-planted-{}.log", mutant.package)),
-            )?;
+            planted_baseline(root, &target, &mutant, config, &log_root)?;
         }
-        eprintln!(
-            "planted {}: --features {}",
-            mutant.package,
-            mutant.feature()
-        );
+        eprintln!("planted {}: {}", mutant.package, mutant.control());
         let execution = execute_planted_one(
             root,
             &target,
@@ -992,15 +968,86 @@ fn execute_planted(
     Ok(results)
 }
 
+/// The baseline of `mutant`'s package. Every baseline starts from an empty
+/// slot, so one that wraps cargo cannot replay an old build either. A command
+/// that is not `cargo` need not have built anything (it may say where the
+/// package was verified), so only its exit status is asked.
+fn planted_baseline(
+    root: &Path,
+    target: &Path,
+    mutant: &Mutant,
+    config: &config::Config,
+    log_root: &Path,
+) -> Result<()> {
+    let package = &mutant.package;
+    let command = oracle::expand(&config.planted_features.baseline_command, mutant, 0);
+    eprintln!("planted baseline: {}", command.join(" "));
+    let slot = Slot::take(target, package)?;
+    let log = log_root.join(format!("baseline-planted-{package}.log"));
+    let output = oracle::baseline(
+        root,
+        target,
+        &command,
+        config.verification.baseline_timeout(),
+        &crate::model::OracleKind::Command,
+        None,
+        &log,
+    )?;
+    if oracle::runs_cargo(&command) {
+        built_here(&slot, &command, &output).map_err(|why| {
+            anyhow::anyhow!(
+                "planted baseline of {package}: {why}\nfull output: {}",
+                log.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Checks that `command`, which exited 0 holding `slot`, was a build of its
+/// own, and forgets it, so the next command of the package builds again. `Err`:
+/// it may not have been, so its exit status says nothing.
+fn built_here(slot: &Slot<'_>, command: &[String], output: &str) -> Result<(), String> {
+    if oracle::verified_nothing(command, output) {
+        return Err(
+            "cargo verus exited 0 without a `verification results::` line: it verified nothing"
+                .into(),
+        );
+    }
+    slot.forget()
+}
+
+/// One command of a planted control, in its package's mutant slot.
+fn execute_in_slot(
+    root: &Path,
+    target: &Path,
+    mutant: &Mutant,
+    command: Vec<String>,
+    verification: &config::VerificationConfig,
+) -> Result<oracle::Execution> {
+    let slot = Slot::take(target, &mutant.package)?;
+    let mut execution =
+        oracle::execute_command(root, target, mutant, command, verification.timeout_seconds)?;
+    if execution.returncode == Some(0) {
+        if let Err(why) = built_here(&slot, &execution.command, &execution.output) {
+            execution.outcome = Outcome::InfrastructureFailure;
+            execution.diagnostic = Some(why);
+        }
+    }
+    Ok(execution)
+}
+
 /// One planted control. With a `scoped_command` and a site in a module of
 /// the control's package, that module is verified first: a refusal at the
 /// expected site there is the same refusal a whole-package run reports (one
 /// module's obligations do not depend on which other modules are verified),
-/// so it passes. Any other result (the refusal belongs to another module, as
-/// for a site in a trait whose impl lives elsewhere; a clean build; an unknown
-/// module; a timeout) runs `command` on the whole package, and that verdict
-/// stands. A scoped run therefore never decides a failure, and only a refusal
-/// at the site decides a pass.
+/// so it passes. A scoped run that exited 0 and cannot be judged (see
+/// [`built_here`]) is the control's infrastructure failure: the next build
+/// could be no more its own. Any other result (the refusal belongs to another
+/// module, as for a site in a trait whose impl lives elsewhere; a clean build;
+/// an unknown module; a timeout) runs `command` on the whole package, and that
+/// verdict stands. A scoped run therefore never decides a survivor, and only a
+/// refusal at the site decides a pass.
 fn execute_planted_one(
     root: &Path,
     target: &Path,
@@ -1008,32 +1055,26 @@ fn execute_planted_one(
     scoped_command: &[String],
     verification: &config::VerificationConfig,
 ) -> Result<oracle::Execution> {
+    let command = oracle::command_for(mutant, verification, 0)?;
     let module = oracle::site_module(mutant);
     let (false, Some(module)) = (scoped_command.is_empty(), module) else {
-        return oracle::execute(root, target, mutant, verification, 0);
+        return execute_in_slot(root, target, mutant, command, verification);
     };
-    let command = oracle::expand(scoped_command, mutant, 0);
-    let scoped =
-        oracle::execute_command(root, target, mutant, command, verification.timeout_seconds)?;
-    if matches!(
-        scoped.outcome,
-        Outcome::KilledByProof | Outcome::KilledByCompiler
-    ) {
-        eprintln!("planted   refused at its site within module {module}");
-        return Ok(scoped);
+    let scoped_command = oracle::expand(scoped_command, mutant, 0);
+    let scoped = execute_in_slot(root, target, mutant, scoped_command, verification)?;
+    match scoped.outcome {
+        Outcome::KilledByProof | Outcome::KilledByCompiler => {
+            eprintln!("planted   refused at its site within module {module}");
+            return Ok(scoped);
+        }
+        Outcome::InfrastructureFailure if scoped.returncode == Some(0) => return Ok(scoped),
+        _ => {}
     }
     eprintln!(
         "planted   module {module} alone: {:?} ({:.2}s); verifying the whole package",
         scoped.outcome, scoped.elapsed_seconds
     );
-    if scoped.returncode == Some(0) {
-        // Cargo stored that build as fresh, and the extra Verus arguments of
-        // the scoped run may not be in its fingerprint: the whole-package run
-        // would replay it without verifying. A new mtime on the site's file
-        // (its content unchanged) makes Cargo rebuild the package.
-        touch_site(root, mutant)?;
-    }
-    let mut whole = oracle::execute(root, target, mutant, verification, 0)?;
+    let mut whole = execute_in_slot(root, target, mutant, command, verification)?;
     whole.elapsed_seconds += scoped.elapsed_seconds;
     whole.output = format!(
         "==== {} ====\n{}\n==== {} ====\n{}",
@@ -1043,35 +1084,6 @@ fn execute_planted_one(
         whole.output
     );
     Ok(whole)
-}
-
-/// Sets the modification time of `mutant`'s expected site file to now.
-fn touch_site(root: &Path, mutant: &Mutant) -> Result<()> {
-    let site = mutant
-        .oracle
-        .expected_pattern
-        .as_deref()
-        .and_then(crate::site::Site::parse)
-        .context("a scoped control has a site")?;
-    touch(&root.join(&site.file), "the whole-package run")
-}
-
-/// Sets the modification time of the crate root of `mutant`'s package
-/// (`src/lib.rs`, else `src/main.rs`) to now; a package with neither is an
-/// error, never a baseline that might not have run.
-fn touch_crate_root(root: &Path, mutant: &Mutant) -> Result<()> {
-    let package = root.join(mutant.file.parent().unwrap_or(Path::new("")));
-    let crate_root = ["src/lib.rs", "src/main.rs"]
-        .iter()
-        .map(|name| package.join(name))
-        .find(|path| path.is_file())
-        .with_context(|| {
-            format!(
-                "rebuild_baseline: {} has no src/lib.rs or src/main.rs",
-                package.display()
-            )
-        })?;
-    touch(&crate_root, "the baseline")
 }
 
 /// A new modification time on the crate root (`src/lib.rs`, else `src/main.rs`) of the package in `dir`, so a warm
@@ -1516,8 +1528,13 @@ fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<V
             &packages,
             prefix,
             &loaded.config.planted_features,
-        );
-        planted::check_sites(&loaded.root, &found, &loaded.config.planted_features)?;
+        )?;
+        planted::check_sites(
+            &loaded.root,
+            &found,
+            &loaded.config.planted_features,
+            &loaded.config.include,
+        )?;
         mutants.extend(found);
     }
     if automatic {

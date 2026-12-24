@@ -81,7 +81,7 @@ depends_on = []
 # its text through `find`, its expected site through `site` and `modules`.
 [[crate.module]]
 path = "config"
-depends_on = ["cargo", "find", "model", "modules", "site"]
+depends_on = ["cargo", "find", "model", "modules", "site", "slots"]
 
 # Where a manual mutant's text occurs: Rust tokens, confined to a function
 # that `site` names among discovery's parse.
@@ -89,11 +89,23 @@ depends_on = ["cargo", "find", "model", "modules", "site"]
 path = "find"
 depends_on = ["discover", "site"]
 
-# Planted negative controls come from Cargo metadata; their expected refusal
-# sites are checked against the source through `site`.
+# The form of a planted control in the source: tokens only, no files.
+[[crate.module]]
+path = "controls"
+depends_on = ["slots"]
+
+# Cargo's fingerprint slots, the one place that knows their layout and may
+# delete one. It never runs or reads a command.
+[[crate.module]]
+path = "slots"
+depends_on = []
+
+# Planted negative controls come from the library sources of the workspace's
+# packages; their expected refusal sites are checked against the source
+# through `site`.
 [[crate.module]]
 path = "planted"
-depends_on = ["cargo", "config", "model", "site"]
+depends_on = ["cargo", "config", "controls", "model", "modules", "site", "slots"]
 
 [[crate.module]]
 path = "materialize"
@@ -111,7 +123,7 @@ depends_on = ["model"]
 # The orchestrator. It reaches Verus output only through `oracle`.
 [[crate.module]]
 path = "runner"
-depends_on = ["baseline", "cargo", "config", "discover", "materialize", "model", "oracle", "plain", "planted", "report", "rust", "site", "suites"]
+depends_on = ["baseline", "cargo", "config", "discover", "materialize", "model", "oracle", "plain", "planted", "report", "rust", "site", "slots", "suites"]
 
 # Source syntax: one `verus_syn` release parses every supported Verus release,
 # and only discovery, the reader of `mod` declarations and the reader of `cfg`s may use it.

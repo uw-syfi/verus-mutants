@@ -1,4 +1,4 @@
-//! The planted-feature campaign through the real binary, with shell commands
+//! The planted-control campaign through the real binary, with shell commands
 //! standing in for Verus and rustc (no toolchain needed): what each kind of
 //! build failure counts as, and the exit status of the run.
 
@@ -6,10 +6,22 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+/// The library of `app`: `functions`, then one item per control.
+fn library(functions: &str, controls: &[&str]) -> String {
+    let mut text = functions.to_owned();
+    for (at, control) in controls.iter().enumerate() {
+        text.push_str(&format!(
+            "#[cfg(all(feature = \"mutant\", coral_mut = \"{control}\"))]\nconst C{at}: () = ();\n"
+        ));
+    }
+    text
+}
+
 /// A one-package workspace whose planted command prints what a build of each
-/// feature would: a failed proof, a rustc type error, a clean build, or a
-/// Cargo error that says nothing about the program.
-fn project(features: &[&str]) -> tempfile::TempDir {
+/// control would: a failed proof, a rustc type error, a clean build (which
+/// leaves the slot Cargo would), or a Cargo error that says nothing about the
+/// program.
+fn project(controls: &[&str]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::create_dir_all(root.join("app/src")).unwrap();
@@ -18,18 +30,23 @@ fn project(features: &[&str]) -> tempfile::TempDir {
         "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
     )
     .unwrap();
-    let mut manifest =
-        String::from("[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nstd = []\n");
-    for feature in features {
-        manifest.push_str(&format!("{feature} = []\n"));
-    }
-    fs::write(root.join("app/Cargo.toml"), manifest).unwrap();
-    fs::write(root.join("app/src/lib.rs"), "pub fn f() {}\n").unwrap();
-    let script = "case {feature} in \
+    fs::write(
+        root.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nstd = []\nmutant = []\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/src/lib.rs"),
+        library("pub fn f() {}\n", controls),
+    )
+    .unwrap();
+    let script = "case {control} in \
          mut-proof) echo 'error: postcondition not satisfied'; echo ' --> app/src/lib.rs:1:1'; exit 1;; \
          mut-type) echo 'error[E0308]: mismatched types'; echo ' --> app/src/lib.rs:1:1'; exit 101;; \
-         mut-vacuous) echo 'verification results:: 3 verified, 0 errors'; exit 0;; \
-         *) echo 'error: Package `app` does not have the feature `{feature}`'; exit 101;; esac";
+         mut-vacuous) d=$CARGO_TARGET_DIR/debug/.fingerprint/app-0123456789abcdef; mkdir -p $d; \
+           printf '%s' '{\\\"features\\\":\\\"[\\\\\\\"mutant\\\\\\\"]\\\"}' > $d/lib-app.json; \
+           echo 'verification results:: 3 verified, 0 errors'; exit 0;; \
+         *) echo 'error: Package `app` does not have the feature `mutant`'; exit 101;; esac";
     fs::write(
         root.join(".verus-mutants.toml"),
         format!(
@@ -80,7 +97,7 @@ fn pairs(results: &[(String, String)]) -> Vec<(&str, &str)> {
 }
 
 #[test]
-fn list_names_every_planted_feature() {
+fn list_names_every_planted_control() {
     let project = project(&["mut-proof", "mut-type"]);
     let (ok, stdout, _) = run(project.path(), &["list", "--planted-only"]);
     assert!(ok, "{stdout}");
@@ -105,7 +122,7 @@ fn proof_and_type_rejections_pass_the_run() {
 }
 
 #[test]
-fn a_planted_feature_that_builds_fails_the_run_and_is_named() {
+fn a_control_that_builds_fails_the_run_and_is_named() {
     let project = project(&["mut-proof", "mut-vacuous"]);
     let (ok, stdout, results) = run(project.path(), &["run", "--planted-only"]);
     assert!(!ok, "{stdout}");
@@ -116,16 +133,13 @@ fn a_planted_feature_that_builds_fails_the_run_and_is_named() {
             ("mut-vacuous", "survived")
         ]
     );
-    assert!(
-        stdout.contains("cargo feature `mut-vacuous` of app"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("control `mut-vacuous` of app"), "{stdout}");
 }
 
-/// Negative control for the classifier: a feature the build does not know is
+/// Negative control for the classifier: a build Cargo refuses to start is
 /// an infrastructure failure, never a kill.
 #[test]
-fn an_unknown_feature_is_an_infrastructure_failure() {
+fn a_cargo_error_is_an_infrastructure_failure() {
     let project = project(&["mut-typo"]);
     let (ok, stdout, results) = run(project.path(), &["run", "--planted-only"]);
     assert!(!ok, "{stdout}");
@@ -227,7 +241,7 @@ fn a_control_refused_away_from_its_site_fails_the_run_and_is_named() {
     let project = project(&["mut-proof"]);
     fs::write(
         project.path().join("app/src/lib.rs"),
-        "pub fn f() {}\n\npub fn g() {}\n",
+        library("pub fn f() {}\n\npub fn g() {}\n", &["mut-proof"]),
     )
     .unwrap();
     expect(&project, true, &[("PF-app.mut-proof", "app/src/lib.rs::g")]);

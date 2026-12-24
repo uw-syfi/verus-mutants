@@ -1,15 +1,23 @@
-//! Planted negative controls: Cargo features a project adds so that building a
-//! package with one of them must fail (a sabotage behind
-//! `#[cfg(feature = "...")]`). A feature is planted when its name starts with
-//! the configured prefix. Discovery reads Cargo metadata only; nothing is
-//! parsed or edited, so the runner builds them in place.
+//! Planted negative controls: defects a project keeps in its source behind a
+//! compiler cfg, so that building the package with one of them on must fail
+//! (`crate::controls` has the form). A control's name is the value of the cfg;
+//! its package declares the one Cargo feature `mutant`. Discovery reads the
+//! library sources of every workspace package and Cargo metadata; nothing is
+//! edited, so the runner builds the controls in place.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use walkdir::WalkDir;
 
 use crate::cargo::{self, WorkspacePackage};
 use crate::config::PlantedFeaturesConfig;
+use crate::controls::{self, Naming};
 use crate::model::{Campaign, Mutant, OracleKind, OracleSpec};
+use crate::modules;
+use crate::slots::SWITCH;
 
 /// The operator name of every planted mutant.
 pub const OPERATOR: &str = "planted-feature";
@@ -23,27 +31,29 @@ const WORKSPACE_WIDE: &[&str] = &[
     ".cargo",
 ];
 
-/// One mutant per `(package, feature)` whose feature name starts with
-/// `prefix`, sorted by package then feature. `root` is the workspace root.
+/// One mutant per control in the library sources of `packages`, sorted by
+/// package then name. `root` is the workspace root. It is an error, with every
+/// place named, when the cfg stands anywhere in another form, in a file the
+/// package's library does not mount (no control run compiles it), or in a
+/// package without `mutant = []`.
 pub fn mutants(
     root: &Path,
     packages: &[WorkspacePackage],
     prefix: &str,
     config: &PlantedFeaturesConfig,
-) -> Vec<Mutant> {
+) -> Result<Vec<Mutant>> {
+    let naming = Naming {
+        key: &config.cfg_key,
+        prefix,
+    };
     let mut found = Vec::new();
+    let mut problems = Vec::new();
     for package in packages {
-        let manifest = package.root.join("Cargo.toml");
-        let file = manifest
-            .strip_prefix(root)
-            .map(Path::to_path_buf)
-            .unwrap_or(manifest);
-        for feature in &package.features {
-            if feature.len() <= prefix.len() || !feature.starts_with(prefix) {
-                continue;
-            }
+        let names = names(root, package, naming, &mut problems)?;
+        let file = relative(root, &package.root.join("Cargo.toml"));
+        for name in names {
             // Package names cannot contain `.`, so the id is unambiguous.
-            let id = format!("PF-{}.{feature}", package.name);
+            let id = format!("PF-{}.{name}", package.name);
             let entry = config.expect.get(&id);
             let expected_pattern = entry.map(|e| e.site().to_owned());
             let refused_by = entry.map(|e| e.by());
@@ -57,7 +67,7 @@ pub fn mutants(
                 start: 0,
                 end: 0,
                 original: String::new(),
-                replacement: feature.clone(),
+                replacement: name,
                 expected_occurrences: 1,
                 detail: None,
                 scope: None,
@@ -67,7 +77,7 @@ pub fn mutants(
                     kind: OracleKind::Verus,
                     package: None,
                     command: config.command.clone(),
-                    // For a planted feature: its expected refusal site,
+                    // For a planted control: its expected refusal site,
                     // `path::function` (see `crate::site`).
                     expected_pattern,
                     refused_by,
@@ -78,21 +88,125 @@ pub fn mutants(
             });
         }
     }
+    anyhow::ensure!(
+        problems.is_empty(),
+        "[planted_features] cfg_key {:?}, in the source:\n  {}",
+        config.cfg_key,
+        problems.join("\n  ")
+    );
     found.sort_by(|a, b| (&a.package, &a.replacement).cmp(&(&b.package, &b.replacement)));
-    found
+    Ok(found)
+}
+
+/// The controls in the library sources of `package`. Whatever makes one of
+/// them no control, or could hide one, goes to `problems`.
+fn names(
+    root: &Path,
+    package: &WorkspacePackage,
+    naming: Naming<'_>,
+    problems: &mut Vec<String>,
+) -> Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    let mut files = sources(&package.root, naming.key)?;
+    // Only a package that names the cfg or has the switch can have a control.
+    if files.is_empty() && !package.features.contains_key(SWITCH) {
+        return Ok(names);
+    }
+    let library = package
+        .library
+        .as_deref()
+        .map(modules::library)
+        .unwrap_or_default();
+    for file in &library {
+        // `#[path]` can mount a file from outside the package.
+        if !files.contains_key(file) {
+            let text = fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+            let text = String::from_utf8_lossy(&text).into_owned();
+            if text.contains(naming.key) {
+                files.insert(file.clone(), text);
+            }
+        }
+    }
+    let real_root = root.canonicalize()?;
+    for (file, text) in files {
+        let shown = relative(&real_root, &file);
+        let shown = shown.display();
+        let found = match controls::read(&text, naming) {
+            Ok(found) => found,
+            Err(error) => {
+                problems.push(format!("{shown}: names `{}`, but: {error}", naming.key));
+                continue;
+            }
+        };
+        for (line, fault) in &found.faults {
+            problems.push(format!("{shown}:{line}: {fault}"));
+        }
+        let Some((line, _)) = found.names.first() else {
+            continue;
+        };
+        if !library.contains(&file) {
+            problems.push(format!(
+                "{shown}:{line}: a control outside the library of {}: no control run compiles this file",
+                package.name
+            ));
+            continue;
+        }
+        if package.features.get(SWITCH).is_none_or(|on| !on.is_empty()) {
+            problems.push(format!(
+                "{shown}:{line}: a control, but package {} has no `{SWITCH} = []` under [features]",
+                package.name
+            ));
+        }
+        names.extend(found.names.into_iter().map(|(_, name)| name));
+    }
+    Ok(names)
+}
+
+/// The `.rs` files of the package at `package` whose text holds `key`, by real
+/// path. A directory with a manifest of its own is another package's; one with
+/// Cargo's `CACHEDIR.TAG` holds build output.
+fn sources(package: &Path, key: &str) -> Result<BTreeMap<PathBuf, String>> {
+    let mut found = BTreeMap::new();
+    let walk = WalkDir::new(package).into_iter().filter_entry(|entry| {
+        let path = entry.path();
+        entry.depth() == 0
+            || !entry.file_type().is_dir()
+            || entry.file_name() != ".git"
+                && !path.join("Cargo.toml").is_file()
+                && !path.join("CACHEDIR.TAG").is_file()
+    });
+    for entry in walk {
+        let entry = entry.with_context(|| format!("listing {}", package.display()))?;
+        let path = entry.path();
+        // `is_file` follows a link to a file.
+        if path.extension().is_some_and(|extension| extension == "rs") && path.is_file() {
+            let text = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+            let text = String::from_utf8_lossy(&text);
+            if text.contains(key) {
+                found.insert(path.canonicalize()?, text.into_owned());
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn relative(root: &Path, path: &Path) -> PathBuf {
+    path.strip_prefix(root).unwrap_or(path).to_path_buf()
 }
 
 /// Checks the `[planted_features.expect]` table against the discovered
 /// controls `found` and the workspace at `root`: every entry is
 /// `path.rs::function` naming exactly one function of a file that parses
 /// (`crate::site::Site::check`) and names a control, and with `require_sites`
-/// every control has an entry. A run never starts with a control whose refusal
+/// every control has an entry, in a file of its own in the first directory of
+/// `include` if there is one. A run never starts with a control whose refusal
 /// site is unchecked.
 pub fn check_sites(
     root: &Path,
     found: &[Mutant],
     config: &PlantedFeaturesConfig,
-) -> anyhow::Result<()> {
+    include: &[PathBuf],
+) -> Result<()> {
     let mut problems = Vec::new();
     for (id, entry) in &config.expect {
         let site = entry.site();
@@ -107,7 +221,12 @@ pub fn check_sites(
             }
         }
         if !found.iter().any(|mutant| &mutant.id == id) {
-            problems.push(format!("expect entry {id} names no planted control"));
+            let file = config.expect_files.get(id);
+            let file = file.map(|file| format!(" ({})", relative(root, file).display()));
+            problems.push(format!(
+                "expect entry {id} names no planted control{}: the library sources of its package do not hold it",
+                file.unwrap_or_default()
+            ));
         }
     }
     if config.require_sites {
@@ -115,9 +234,13 @@ pub fn check_sites(
             .iter()
             .filter(|mutant| !config.expect.contains_key(&mutant.id))
         {
+            let files = include.iter().map(|directory| {
+                format!(": {}/{}.toml is missing", directory.display(), mutant.id)
+            });
             problems.push(format!(
-                "planted control {} has no expect entry (require_sites = true)",
-                mutant.id
+                "planted control {} has no expect entry (require_sites = true){}",
+                mutant.id,
+                files.take(1).collect::<String>()
             ));
         }
     }
@@ -129,7 +252,7 @@ pub fn check_sites(
     Ok(())
 }
 
-/// The packages whose planted features a change to `changed`
+/// The packages whose planted controls a change to `changed`
 /// (workspace-relative paths) can affect: those that own a changed file or
 /// depend, through workspace packages, on one that does. `None` means every
 /// package: a workspace-wide build input outside every package changed.
@@ -175,63 +298,30 @@ fn workspace_wide(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{affected, mutants, OPERATOR};
+    use super::affected;
     use crate::cargo::WorkspacePackage;
-    use crate::config::PlantedFeaturesConfig;
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 
-    fn package(name: &str, dependencies: &[&str], features: &[&str]) -> WorkspacePackage {
+    fn package(name: &str, dependencies: &[&str]) -> WorkspacePackage {
         WorkspacePackage {
             name: name.into(),
             root: Path::new("/w").join(name),
             source_roots: Vec::new(),
             is_verus: true,
             dependencies: dependencies.iter().map(|d| d.to_string()).collect(),
-            features: features.iter().map(|f| f.to_string()).collect(),
+            features: Default::default(),
+            library: None,
         }
     }
 
     fn workspace() -> Vec<WorkspacePackage> {
         vec![
-            package("base", &[], &["mut-a", "std"]),
-            package("mid", &["base"], &["mut-b", "mut-c"]),
-            package("app", &["mid"], &["mut-", "default"]),
-            package("other", &[], &["mut-d"]),
+            package("base", &[]),
+            package("mid", &["base"]),
+            package("app", &["mid"]),
+            package("other", &[]),
         ]
-    }
-
-    #[test]
-    fn every_prefixed_feature_is_one_mutant() {
-        let found = mutants(
-            Path::new("/w"),
-            &workspace(),
-            "mut-",
-            &PlantedFeaturesConfig::default(),
-        );
-        let pairs: Vec<_> = found
-            .iter()
-            .map(|m| (m.package.as_str(), m.feature()))
-            .collect();
-        // `mut-` alone names no control; `std` and `default` are not planted.
-        assert_eq!(
-            pairs,
-            [
-                ("base", "mut-a"),
-                ("mid", "mut-b"),
-                ("mid", "mut-c"),
-                ("other", "mut-d")
-            ]
-        );
-        let first = &found[0];
-        assert_eq!(first.id, "PF-base.mut-a");
-        assert_eq!(first.operator, OPERATOR);
-        assert_eq!(first.file, PathBuf::from("base/Cargo.toml"));
-        assert!(first.is_planted());
-        assert_eq!(
-            first.oracle.command,
-            PlantedFeaturesConfig::default().command
-        );
     }
 
     #[test]
