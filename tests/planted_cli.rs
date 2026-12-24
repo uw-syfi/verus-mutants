@@ -11,7 +11,7 @@ fn library(functions: &str, controls: &[&str]) -> String {
     let mut text = functions.to_owned();
     for (at, control) in controls.iter().enumerate() {
         text.push_str(&format!(
-            "#[cfg(all(feature = \"mutant\", coral_mut = \"{control}\"))]\nconst C{at}: () = ();\n"
+            "#[cfg(all(feature = \"mutant\", verus_mutant = \"{control}\"))]\nconst C{at}: () = ();\n"
         ));
     }
     text

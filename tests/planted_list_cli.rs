@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-const ONE: &str = "#[cfg(all(feature = \"mutant\", coral_mut = \"mut-one\"))]\npub fn f() {}\n";
+const ONE: &str = "#[cfg(all(feature = \"mutant\", verus_mutant = \"mut-one\"))]\npub fn f() {}\n";
 const APP: &str =
     "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[features]\nmutant = []\n";
 const BASE: &str = "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
@@ -100,9 +100,31 @@ fn the_json_of_a_control() {
         "mutant",
         "--",
         "--cfg",
-        "coral_mut=\"{control}\"",
+        "verus_mutant=\"{control}\"",
     ];
     assert_eq!(oracle["command"], serde_json::json!(command));
+}
+
+/// A project's own `cfg_key`: its controls are read and asked for by that name, and without the key none is found, which
+/// the entry of the lost control reports.
+#[test]
+fn a_project_names_its_own_cfg() {
+    let source = ONE.replace("verus_mutant", "own_mut");
+    let config =
+        "include = [\"controls.d\"]\n[planted_features]\nprefix = \"mut-\"\nrequire_sites = true\n";
+    let keyed = format!("{config}cfg_key = \"own_mut\"\n");
+    let dir = workspace(&[("app/src/a.rs", &source), (".verus-mutants.toml", &keyed)]);
+    let (ok, stdout, stderr) = list(dir.path(), &["--json"]);
+    assert!(ok, "{stderr}");
+    let controls: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let controls = controls.as_array().unwrap();
+    assert_eq!(controls.len(), 1);
+    let command = controls[0]["oracle"]["command"].as_array().unwrap();
+    assert_eq!(command.last().unwrap(), "own_mut=\"{control}\"");
+
+    let dir = workspace(&[("app/src/a.rs", &source), (".verus-mutants.toml", config)]);
+    let (ok, stdout, stderr) = list(dir.path(), &[]);
+    assert!(!ok && stderr.contains("PF-app.mut-one"), "{stdout}{stderr}");
 }
 
 /// Comments, strings, other cfgs, build output and other packages' files are no use of the cfg; several places of one
@@ -110,13 +132,13 @@ fn the_json_of_a_control() {
 #[test]
 fn what_does_not_count() {
     let dir = workspace(&[
-        ("app/src/lib.rs", "//! `#[cfg(coral_mut)]`\npub mod a;\npub mod b;\n#[cfg(not(coral_mutant_check))] const S: &str = \"coral_mut\";\n"),
-        ("app/src/b.rs", "#[cfg(not(all(feature = \"mutant\", coral_mut = \"mut-one\")))]\npub fn f() {}\n"),
-        ("app/tests/t.rs", "// coral_mut\nconst S: &str = \"coral_mut\";\n"),
+        ("app/src/lib.rs", "//! `#[cfg(verus_mutant)]`\npub mod a;\npub mod b;\n#[cfg(not(verus_mutant_check))] const S: &str = \"verus_mutant\";\n"),
+        ("app/src/b.rs", "#[cfg(not(all(feature = \"mutant\", verus_mutant = \"mut-one\")))]\npub fn f() {}\n"),
+        ("app/tests/t.rs", "// verus_mutant\nconst S: &str = \"verus_mutant\";\n"),
         ("app/target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n"),
-        ("app/target/debug/build/x.rs", "#[cfg(coral_mut)] fn f() {}\n"),
+        ("app/target/debug/build/x.rs", "#[cfg(verus_mutant)] fn f() {}\n"),
         ("app/nested/Cargo.toml", "[package]\nname = \"nested\"\nversion = \"0.1.0\"\n[workspace]\n"),
-        ("app/nested/src/lib.rs", "#[cfg(coral_mut)] fn f() {}\n"),
+        ("app/nested/src/lib.rs", "#[cfg(verus_mutant)] fn f() {}\n"),
     ]);
     let (ok, stdout, stderr) = list(dir.path(), &[]);
     assert!(ok && stdout.contains("1 mutants"), "{stdout}{stderr}");
@@ -125,34 +147,34 @@ fn what_does_not_count() {
 #[test]
 fn another_form_is_refused_at_its_line() {
     for (attribute, why) in [
-        ("#[cfg(coral_mut)]", "has no value"),
+        ("#[cfg(verus_mutant)]", "has no value"),
         (
-            "#[cfg(all(feature = \"mutant\", coral_mut = \"no-prefix\"))]",
+            "#[cfg(all(feature = \"mutant\", verus_mutant = \"no-prefix\"))]",
             "names no control",
         ),
         (
-            "#[cfg(all(feature = \"mutant\", coral_mut = \"\"))]",
+            "#[cfg(all(feature = \"mutant\", verus_mutant = \"\"))]",
             "names no control",
         ),
         (
-            "#[cfg(all(feature = \"mutant\", coral_mut = \"mut_x\"))]",
+            "#[cfg(all(feature = \"mutant\", verus_mutant = \"mut_x\"))]",
             "names no control",
         ),
-        ("#[cfg(coral_mut = \"mut-one\")]", "must be written all("),
+        ("#[cfg(verus_mutant = \"mut-one\")]", "must be written all("),
         (
-            "#[cfg(not(coral_mut = \"mut-one\"))]",
+            "#[cfg(not(verus_mutant = \"mut-one\"))]",
             "must be written all(",
         ),
         (
-            "#[cfg(any(feature = \"mutant\", coral_mut = \"mut-one\"))]",
+            "#[cfg(any(feature = \"mutant\", verus_mutant = \"mut-one\"))]",
             "must be written all(",
         ),
         (
-            "#[cfg_attr(coral_mut = \"mut-one\", inline)]",
+            "#[cfg_attr(verus_mutant = \"mut-one\", inline)]",
             "must be written all(",
         ),
         (
-            "const _: bool = cfg!(coral_mut = \"mut-one\");",
+            "const _: bool = cfg!(verus_mutant = \"mut-one\");",
             "must be written all(",
         ),
     ] {
@@ -160,7 +182,7 @@ fn another_form_is_refused_at_its_line() {
             "app/src/a.rs",
             &format!("{ONE}{attribute}\npub fn g() {{}}\n"),
         )]);
-        assert!(said.contains("app/src/a.rs:3: `coral_mut` "), "{said}");
+        assert!(said.contains("app/src/a.rs:3: `verus_mutant` "), "{said}");
         assert!(said.contains(why), "{attribute}: {said}");
     }
 }

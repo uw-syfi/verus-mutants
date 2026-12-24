@@ -406,9 +406,9 @@ became vacuous, or the proof stopped depending on it). A control is a value of o
 feature:
 
 ```rust
-#[cfg(not(all(feature = "mutant", coral_mut = "mut-skip-check")))]
+#[cfg(not(all(feature = "mutant", verus_mutant = "mut-skip-check")))]
 fn checked(..) { .. }
-#[cfg(all(feature = "mutant", coral_mut = "mut-skip-check"))]
+#[cfg(all(feature = "mutant", verus_mutant = "mut-skip-check"))]
 fn checked(..) { .. the defect .. }
 ```
 
@@ -427,7 +427,7 @@ cargo verus-mutants run --planted-only -p my-crate
 [planted_features]
 prefix = "mut-"
 # Defaults shown; {control} is the control's name, {cfg_key} the cfg's.
-cfg_key = "coral_mut"
+cfg_key = "verus_mutant"
 command = ["cargo", "verus", "build", "-p", "{package}", "--features", "mutant", "--", "--cfg", '{cfg_key}="{control}"']
 baseline_command = ["cargo", "verus", "build", "-p", "{package}", "--features", "mutant"]
 # Optional: every control must name where it is refused (see below).
@@ -445,7 +445,7 @@ require_sites = false
 They read Rust tokens, so comments, documentation and strings never count and macro bodies do. They refuse, naming every
 place:
 
-- the cfg in any form but `all(feature = "mutant", coral_mut = "mut-x")` inside a `cfg`, `cfg_attr` or `cfg!`, with a
+- the cfg in any form but `all(feature = "mutant", verus_mutant = "mut-x")` inside a `cfg`, `cfg_attr` or `cfg!`, with a
   plain string of the prefix and then `[a-z0-9-]+`. The value alone then turns nothing on;
 - the cfg in a `.rs` file of the package that its library does not reach (tests, examples, benchmarks, binaries, files
   nobody mounts): no control run compiles it;
@@ -629,7 +629,8 @@ are inserted at once and one verification runs, without a clean baseline first (
 `baseline_command`, `command`; it may scope to the probed functions' modules with
 `{module}`, since callers do not bear on the question: where the crate mounts the
 file, then the inline modules around the function (`pub mod x { .. }`), each named
-once; in the crate root `--verify-module {module}` becomes
+once (a module inside a function's body is not supported: its file's probes get
+no verdict); in the crate root `--verify-module {module}` becomes
 `--verify-root`). Verus checks each
 function on its own, so each probe is judged only by the errors located in
 its own function (the function's span is recorded at discovery): an error in

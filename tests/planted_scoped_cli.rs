@@ -52,7 +52,7 @@ fn project(entries: &[(&str, &str)], planted: &str) -> tempfile::TempDir {
     let mut expect = String::from("[planted_features.expect]\n");
     for (control, site) in entries {
         library.push_str(&format!(
-            "#[cfg(all(feature = \"mutant\", coral_mut = \"{control}\"))]\nconst C: () = ();\n"
+            "#[cfg(all(feature = \"mutant\", verus_mutant = \"{control}\"))]\nconst C: () = ();\n"
         ));
         expect.push_str(&format!("\"PF-app.{control}\" = \"{site}\"\n"));
     }

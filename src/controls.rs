@@ -1,6 +1,6 @@
-//! Planted controls in the source: the values of the compiler cfg `cfg_key` (`coral_mut`).
+//! Planted controls in the source: the values of the compiler cfg `cfg_key` (`verus_mutant`).
 //!
-//! One form is accepted, inside a `cfg`, `cfg_attr` or `cfg!`: `all(feature = "mutant", coral_mut = "mut-x")`. The
+//! One form is accepted, inside a `cfg`, `cfg_attr` or `cfg!`: `all(feature = "mutant", verus_mutant = "mut-x")`. The
 //! value alone then turns nothing on, whatever `not`, `any` or `all` stands around it. The source is read as Rust
 //! tokens: comments, documentation and string literals never count, macro bodies do.
 
@@ -121,7 +121,7 @@ impl Reader<'_> {
         self.faults(predicate);
     }
 
-    /// The control of `feature = "mutant", coral_mut = "mut-x"`, exactly, a comma after it allowed.
+    /// The control of `feature = "mutant", verus_mutant = "mut-x"`, exactly, a comma after it allowed.
     fn control(&self, inner: &[TokenTree]) -> Option<String> {
         let [feature, is, switch, comma, key, equals, value, rest @ ..] = inner else {
             return None;
@@ -181,7 +181,7 @@ impl Reader<'_> {
         self.found.faults.push((line, format!("`{key}` {why}")));
     }
 
-    /// The cfg, also as a raw identifier: rustc takes `r#coral_mut` for the same one.
+    /// The cfg, also as a raw identifier: rustc takes `r#verus_mutant` for the same one.
     fn is_key(&self, token: &TokenTree) -> bool {
         matches!(token, TokenTree::Ident(ident)
             if ident.to_string().trim_start_matches("r#") == self.naming.key)
@@ -215,13 +215,13 @@ mod tests {
 
     fn found(text: &str) -> Found {
         let naming = Naming {
-            key: "coral_mut",
+            key: "verus_mutant",
             prefix: "mut-",
         };
         read(text, naming).unwrap()
     }
 
-    const X: &str = r#"all(feature = "mutant", coral_mut = "mut-x")"#;
+    const X: &str = r#"all(feature = "mutant", verus_mutant = "mut-x")"#;
 
     #[test]
     fn the_one_form_names_a_control_wherever_a_cfg_stands() {
@@ -236,7 +236,7 @@ mod tests {
             format!("fn f() -> bool {{ cfg!({X}) }}"),
             format!("verus! {{ impl S {{ #[cfg({X})] proof fn f() {{}} }} }}"),
             format!("macro_rules! m {{ ($a:ident) => {{ #[cfg({X})] fn $a() {{}} }} }}"),
-            "#[cfg(all(\n    feature = \"mutant\",\n    coral_mut = \"mut-x\",\n))] fn f() {}"
+            "#[cfg(all(\n    feature = \"mutant\",\n    verus_mutant = \"mut-x\",\n))] fn f() {}"
                 .into(),
         ] {
             let found = found(&text);
@@ -252,109 +252,109 @@ mod tests {
     #[test]
     fn every_other_form_is_a_fault() {
         for (text, why) in [
-            ("#[cfg(coral_mut)] fn f() {}", "has no value"),
+            ("#[cfg(verus_mutant)] fn f() {}", "has no value"),
             (
-                "#[cfg(all(feature = \"mutant\", coral_mut))] fn f() {}",
+                "#[cfg(all(feature = \"mutant\", verus_mutant))] fn f() {}",
                 "has no value",
             ),
             (
-                r#"#[cfg(coral_mut = "mut-x")] fn f() {}"#,
+                r#"#[cfg(verus_mutant = "mut-x")] fn f() {}"#,
                 "must be written all(",
             ),
             (
-                r#"#[cfg(r#coral_mut = "mut-x")] fn f() {}"#,
+                r#"#[cfg(r#verus_mutant = "mut-x")] fn f() {}"#,
                 "must be written all(",
             ),
             (
-                r#"#[cfg(not(coral_mut = "mut-x"))] fn f() {}"#,
+                r#"#[cfg(not(verus_mutant = "mut-x"))] fn f() {}"#,
                 "must be written all(",
             ),
             (
-                r#"#[cfg(any(feature = "mutant", coral_mut = "mut-x"))] fn f() {}"#,
+                r#"#[cfg(any(feature = "mutant", verus_mutant = "mut-x"))] fn f() {}"#,
                 "must be written",
             ),
             (
-                r#"#[cfg(not(feature = "mutant", coral_mut = "mut-x"))] fn f() {}"#,
+                r#"#[cfg(not(feature = "mutant", verus_mutant = "mut-x"))] fn f() {}"#,
                 "must be written",
             ),
             (
-                r#"#[cfg_attr(coral_mut = "mut-x", inline)] fn f() {}"#,
+                r#"#[cfg_attr(verus_mutant = "mut-x", inline)] fn f() {}"#,
                 "must be written all(",
             ),
             (
-                r#"fn f() -> bool { cfg!(coral_mut = "mut-x") }"#,
+                r#"fn f() -> bool { cfg!(verus_mutant = "mut-x") }"#,
                 "must be written all(",
             ),
             (
-                r#"#[cfg(all(coral_mut = "mut-x", feature = "mutant"))] fn f() {}"#,
+                r#"#[cfg(all(verus_mutant = "mut-x", feature = "mutant"))] fn f() {}"#,
                 "must be written",
             ),
             (
-                r#"#[cfg(all(feature = "mutant", unix, coral_mut = "mut-x"))] fn f() {}"#,
+                r#"#[cfg(all(feature = "mutant", unix, verus_mutant = "mut-x"))] fn f() {}"#,
                 "must be",
             ),
             (
-                r#"#[cfg(all(feature = "mutant", coral_mut = "mut-x", unix))] fn f() {}"#,
+                r#"#[cfg(all(feature = "mutant", verus_mutant = "mut-x", unix))] fn f() {}"#,
                 "must be",
             ),
             (
-                r#"#[cfg(all(feature = "mutants", coral_mut = "mut-x"))] fn f() {}"#,
+                r#"#[cfg(all(feature = "mutants", verus_mutant = "mut-x"))] fn f() {}"#,
                 "must be",
             ),
             (
-                r#"#[cfg(all(feature = r"mutant", coral_mut = "mut-x"))] fn f() {}"#,
+                r#"#[cfg(all(feature = r"mutant", verus_mutant = "mut-x"))] fn f() {}"#,
                 "must be",
             ),
             (
-                r#"#[cfg(all(not(feature = "mutant"), coral_mut = "mut-x"))] fn f() {}"#,
+                r#"#[cfg(all(not(feature = "mutant"), verus_mutant = "mut-x"))] fn f() {}"#,
                 "must be",
             ),
             (
-                r#"#[cfg(all(feature = "mutant", r#coral_mut = "mut-x"))] fn f() {}"#,
+                r#"#[cfg(all(feature = "mutant", r#verus_mutant = "mut-x"))] fn f() {}"#,
                 "must be",
             ),
             (
-                r#"#[cfg(all(feature = "mutant", coral_mut = "no-prefix"))] fn f() {}"#,
+                r#"#[cfg(all(feature = "mutant", verus_mutant = "no-prefix"))] fn f() {}"#,
                 "names no",
             ),
             (
-                r#"#[cfg(all(feature = "mutant", coral_mut = ""))] fn f() {}"#,
+                r#"#[cfg(all(feature = "mutant", verus_mutant = ""))] fn f() {}"#,
                 "names no control",
             ),
             (
-                r#"#[cfg(all(feature = "mutant", coral_mut = "mut-"))] fn f() {}"#,
+                r#"#[cfg(all(feature = "mutant", verus_mutant = "mut-"))] fn f() {}"#,
                 "names no control",
             ),
             (
-                r#"#[cfg(all(feature = "mutant", coral_mut = "mut_x"))] fn f() {}"#,
+                r#"#[cfg(all(feature = "mutant", verus_mutant = "mut_x"))] fn f() {}"#,
                 "names no control",
             ),
             (
-                r#"#[cfg(all(feature = "mutant", coral_mut = "mut-X"))] fn f() {}"#,
+                r#"#[cfg(all(feature = "mutant", verus_mutant = "mut-X"))] fn f() {}"#,
                 "names no control",
             ),
             (
-                r#"#[cfg(all(feature = "mutant", coral_mut = r"mut-x"))] fn f() {}"#,
+                r#"#[cfg(all(feature = "mutant", verus_mutant = r"mut-x"))] fn f() {}"#,
                 "names no control",
             ),
             (
-                r#"#[cfg(all(feature = "mutant", coral_mut = $v))] fn f() {}"#,
+                r#"#[cfg(all(feature = "mutant", verus_mutant = $v))] fn f() {}"#,
                 "names no control",
             ),
             (
-                r#"#[doc(all(feature = "mutant", coral_mut = "mut-x"))] fn f() {}"#,
+                r#"#[doc(all(feature = "mutant", verus_mutant = "mut-x"))] fn f() {}"#,
                 "outside a cfg",
             ),
             (
-                r#"#[cfg_attr(unix, all(feature = "mutant", coral_mut = "mut-x"))] fn f() {}"#,
+                r#"#[cfg_attr(unix, all(feature = "mutant", verus_mutant = "mut-x"))] fn f() {}"#,
                 "outside",
             ),
             (
-                r#"fn f() { cfg(all(feature = "mutant", coral_mut = "mut-x")) }"#,
+                r#"fn f() { cfg(all(feature = "mutant", verus_mutant = "mut-x")) }"#,
                 "outside a cfg",
             ),
-            ("fn f() { let coral_mut = 1; }", "outside a cfg"),
-            ("macro_rules! m { () => { coral_mut } }", "outside a cfg"),
+            ("fn f() { let verus_mutant = 1; }", "outside a cfg"),
+            ("macro_rules! m { () => { verus_mutant } }", "outside a cfg"),
         ] {
             let found = found(text);
             assert_eq!(found.names, [], "{text}");
@@ -366,20 +366,20 @@ mod tests {
     #[test]
     fn comments_strings_and_longer_names_do_not_count() {
         for text in [
-            "// coral_mut\n/* #[cfg(coral_mut)] */ fn f() {}",
-            "/// `#[cfg(coral_mut)]`\nfn f() {}\n//! no",
-            "const A: &str = \"#[cfg(coral_mut)]\";",
-            "const A: &str = r#\"coral_mut = \"x\"\"#;",
-            "#[doc = \"coral_mut\"] fn f() {}",
-            "#[cfg(not(coral_mutant_check))] fn f() {}",
-            "#[cfg(coral_mutt = \"mut-x\")] fn f() {}",
+            "// verus_mutant\n/* #[cfg(verus_mutant)] */ fn f() {}",
+            "/// `#[cfg(verus_mutant)]`\nfn f() {}\n//! no",
+            "const A: &str = \"#[cfg(verus_mutant)]\";",
+            "const A: &str = r#\"verus_mutant = \"x\"\"#;",
+            "#[doc = \"verus_mutant\"] fn f() {}",
+            "#[cfg(not(verus_mutant_check))] fn f() {}",
+            "#[cfg(verus_mutantt = \"mut-x\")] fn f() {}",
         ] {
             assert_eq!(found(text), Found::default(), "{text}");
         }
         let naming = Naming {
-            key: "coral_mut",
+            key: "verus_mutant",
             prefix: "mut-",
         };
-        assert!(read("fn f( { coral_mut", naming).is_err());
+        assert!(read("fn f( { verus_mutant", naming).is_err());
     }
 }

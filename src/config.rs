@@ -501,7 +501,7 @@ impl Default for PlantedFeaturesConfig {
         };
         Self {
             prefix: None,
-            cfg_key: "coral_mut".into(),
+            cfg_key: "verus_mutant".into(),
             command: cargo(&["--", "--cfg", "{cfg_key}=\"{control}\""]),
             baseline_command: cargo(&[]),
             expect: BTreeMap::new(),

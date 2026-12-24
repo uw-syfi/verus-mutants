@@ -15,14 +15,14 @@ pub mod imp;
 pub mod site;
 verus! {
 /// No proof reads it, so its control survives.
-#[cfg(not(all(feature = "mutant", coral_mut = "mut-k")))]
+#[cfg(not(all(feature = "mutant", verus_mutant = "mut-k")))]
 pub const K: u8 = 1;
-#[cfg(all(feature = "mutant", coral_mut = "mut-k"))]
+#[cfg(all(feature = "mutant", verus_mutant = "mut-k"))]
 pub const K: u8 = 2;
 
-#[cfg(not(all(feature = "mutant", coral_mut = "mut-inc")))]
+#[cfg(not(all(feature = "mutant", verus_mutant = "mut-inc")))]
 pub fn inc(x: u8) -> (r: u8) requires x < 255, ensures r == x + 1 { x + 1 }
-#[cfg(all(feature = "mutant", coral_mut = "mut-inc"))]
+#[cfg(all(feature = "mutant", verus_mutant = "mut-inc"))]
 pub fn inc(x: u8) -> (r: u8) requires x < 255, ensures r == x + 1 { x }
 }
 "#;
@@ -42,9 +42,9 @@ verus! {
 pub struct S;
 impl crate::site::T for S {
     fn two(&self) -> (r: u8) {
-        #[cfg(not(all(feature = "mutant", coral_mut = "mut-trait")))]
+        #[cfg(not(all(feature = "mutant", verus_mutant = "mut-trait")))]
         let r = 2u8;
-        #[cfg(all(feature = "mutant", coral_mut = "mut-trait"))]
+        #[cfg(all(feature = "mutant", verus_mutant = "mut-trait"))]
         let r = 3u8;
         r
     }
@@ -60,10 +60,10 @@ pub proof fn one() ensures 1 + 1 == 2 {}
 "#;
 
 const FOCUS: &str = r#"
-command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "mutant", "--", "--cfg", 'coral_mut="{control}"']
+command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "mutant", "--", "--cfg", 'verus_mutant="{control}"']
 baseline_command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "mutant"]
 scoped_command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "mutant", "--", "--cfg",
-  'coral_mut="{control}"', "--verify-module", "{site_module}"]
+  'verus_mutant="{control}"', "--verify-module", "{site_module}"]
 [planted_features.profiles.verified]
 baseline_command = ["echo", "{package}: verified before"]
 "#;
@@ -87,7 +87,7 @@ fn workspace(root: &Path, commands: &str) {
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
              [dependencies]\nvstd = {vstd}\n{on_a}{switch}[package.metadata.verus]\nverify = true\n\
              [lints.rust]\nunexpected_cfgs = {{ level = \"warn\", check-cfg = [\"cfg(verus_keep_ghost)\", \
-             \"cfg(verus_keep_ghost_body)\", \"cfg(coral_mut, values(any()))\"] }}\n"
+             \"cfg(verus_keep_ghost_body)\", \"cfg(verus_mutant, values(any()))\"] }}\n"
         )
     };
     let config = format!(
@@ -212,7 +212,7 @@ fn controls_run_and_clean_builds_stay() {
 
     // The leftover of a killed run: a control's build that nobody forgot. By hand the next control replays it.
     let by_hand = |control: &str| {
-        let cfg = format!("coral_mut=\"{control}\"");
+        let cfg = format!("verus_mutant=\"{control}\"");
         let focus = ["verus", "focus", "-p", "crate-a", "--features", "mutant"];
         cargo(
             &root,
