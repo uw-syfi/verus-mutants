@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.3
+
+- `list` refuses a stale entry of `[verification] vacuity_before_reveals`, in every form of the command. It reads only
+  the files the entries name. Until now only a vacuity run read that list, so a function moved to another file passed
+  every earlier check and then stopped each vacuity run before any verdict. All stale entries are named at once.
+
 ## 0.9.2
 
 - The default of `[planted_features] cfg_key` is `verus_mutant`; it was `coral_mut`, one project's name. A project that

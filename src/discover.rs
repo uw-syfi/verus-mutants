@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use globset::{Glob, GlobSet, GlobSetBuilder};
@@ -25,6 +25,32 @@ pub fn automatic_mutants(
     root: &Path,
     packages: &[WorkspacePackage],
     config: &Config,
+) -> Result<Vec<Mutant>> {
+    mutants_in(root, packages, config, &config.operators, None)
+}
+
+/// The mutants of the Verus packages' `files` (relative to `root`) with the vacuity operator on, as a vacuity run finds
+/// them. No other file is read.
+pub fn vacuity_probes(
+    root: &Path,
+    packages: &[WorkspacePackage],
+    config: &Config,
+    files: &BTreeSet<PathBuf>,
+) -> Result<Vec<Mutant>> {
+    let verified: Vec<_> = packages.iter().filter(|p| p.is_verus).cloned().collect();
+    let operators = OperatorsConfig {
+        vacuous_requires: true,
+        ..config.operators.clone()
+    };
+    mutants_in(root, &verified, config, &operators, Some(files))
+}
+
+fn mutants_in(
+    root: &Path,
+    packages: &[WorkspacePackage],
+    config: &Config,
+    operators: &OperatorsConfig,
+    only: Option<&BTreeSet<PathBuf>>,
 ) -> Result<Vec<Mutant>> {
     let excludes = build_globs(&config.project.exclude_globs)?;
     let excluded_functions = build_globs(&config.project.exclude_functions)?;
@@ -57,14 +83,16 @@ pub fn automatic_mutants(
                         )
                     })?
                     .to_path_buf();
-                if excludes.is_match(&relative) {
+                if excludes.is_match(&relative)
+                    || only.is_some_and(|only| !only.contains(&relative))
+                {
                     continue;
                 }
                 discover_file(
                     root,
                     package,
                     &relative,
-                    &config.operators,
+                    operators,
                     &config.operator_oracles,
                     &excluded_functions,
                     &mut mutants,

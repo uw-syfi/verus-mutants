@@ -78,6 +78,7 @@ pub fn list(
     enable_redundancy(&mut loaded, redundancy, &[]);
     set_feature_prefix(&mut loaded, feature_prefix, selection)?;
     let mut mutants = discover_all(&loaded, selection)?;
+    check_before_reveals(&loaded)?;
     retain_packages(&mut mutants, &loaded.root, selected_packages)?;
     report::print_list(&mutants, json)
 }
@@ -1489,6 +1490,7 @@ fn move_before_reveals(probe: &mut Mutant, text: &str) -> bool {
 /// functions go before their reveals, under the same ids. An entry that moves
 /// no probe is an error, so the list names only what needs it.
 fn ask_before_reveals(root: &Path, mutants: &mut [Mutant], listed: &[String]) -> Result<()> {
+    let mut stale = Vec::new();
     for entry in listed {
         let mut moved = false;
         for probe in mutants.iter_mut().filter(|m| m.is_vacuity()) {
@@ -1506,12 +1508,32 @@ fn ask_before_reveals(root: &Path, mutants: &mut [Mutant], listed: &[String]) ->
                 moved = true;
             }
         }
-        anyhow::ensure!(
-            moved,
-            "vacuity_before_reveals: {entry} names no vacuity probe whose function starts with a reveal"
-        );
+        if !moved {
+            stale.push(entry.as_str());
+        }
     }
+    anyhow::ensure!(
+        stale.is_empty(),
+        "vacuity_before_reveals: no vacuity probe whose function starts with a reveal is named by\n  {}",
+        stale.join("\n  ")
+    );
     Ok(())
+}
+
+/// Refuses a stale entry of `vacuity_before_reveals` without a vacuity run, reading only the files the entries name. A
+/// function that moved to another file otherwise stops every later vacuity run, and nothing before it says so.
+fn check_before_reveals(loaded: &config::LoadedConfig) -> Result<()> {
+    let listed = &loaded.config.verification.vacuity_before_reveals;
+    if listed.is_empty() {
+        return Ok(());
+    }
+    let files = listed
+        .iter()
+        .filter_map(|entry| Some(PathBuf::from(entry.split_once("::")?.0)))
+        .collect();
+    let packages = cargo::workspace_packages(&loaded.root)?;
+    let mut probes = discover::vacuity_probes(&loaded.root, &packages, &loaded.config, &files)?;
+    ask_before_reveals(&loaded.root, &mut probes, listed)
 }
 
 fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<Vec<Mutant>> {
@@ -2098,14 +2120,32 @@ mod tests {
             of(listed, "lemma_n").detail,
             of(probes(&[]).unwrap(), "lemma_n").detail
         );
-        for stale in [
+        // `check` is `list`'s, without the vacuity operator: it takes and refuses the same entries.
+        let check = |listed: &[&str]| {
+            let mut loaded = config::load(project.path()).unwrap();
+            loaded.config.verification.vacuity_before_reveals =
+                listed.iter().map(|entry| (*entry).to_owned()).collect();
+            super::check_before_reveals(&loaded)
+        };
+        check(&[]).unwrap();
+        check(&["src/lib.rs::lemma_r"]).unwrap();
+        let stale = [
             "src/lib.rs::lemma_n",
             "src/lib.rs::gone",
             "src/other.rs::lemma_r",
-        ] {
-            let error = probes(&[stale]).unwrap_err().to_string();
-            assert!(error.contains(stale), "{error}");
+            "no_file",
+        ];
+        for entry in stale {
+            let error = probes(&[entry]).unwrap_err().to_string();
+            assert!(error.contains(entry), "{error}");
+            let error = check(&[entry]).unwrap_err().to_string();
+            assert!(error.contains(entry), "{error}");
         }
+        let mut all = stale.to_vec();
+        all.push("src/lib.rs::lemma_r");
+        let error = check(&all).unwrap_err().to_string();
+        assert!(stale.iter().all(|entry| error.contains(entry)), "{error}");
+        assert!(!error.contains("src/lib.rs::lemma_r"), "{error}");
     }
 
     #[test]
