@@ -68,8 +68,8 @@ const VERUS_WORDS: &[&str] = &[
 /// A source file with Verus's keywords outside `verus!` as raw identifiers (`r#exec`; `name` drops the prefix). Every
 /// token keeps its place in the source.
 pub fn parse(source: &str) -> verus_syn::Result<verus_syn::File> {
-    if verus_syn::parse_file(source).is_ok() {
-        return verus_syn::parse_file(source);
+    if let Ok(file) = verus_syn::parse_file(source) {
+        return Ok(file);
     }
     let tokens: TokenStream = source
         .parse()
