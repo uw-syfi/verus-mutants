@@ -62,6 +62,7 @@ pub fn mutants(
                 detail: None,
                 scope: None,
                 before_reveals: None,
+                needs_package: false,
                 oracle: OracleSpec {
                     kind: OracleKind::Verus,
                     package: None,

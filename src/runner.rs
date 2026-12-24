@@ -107,6 +107,8 @@ pub struct RunOptions<'a> {
     pub selected_packages: &'a [String],
     pub fail_fast: bool,
     pub limit: Option<usize>,
+    /// `--shard K/N`, K from 1: of the selection after the limits, every N-th mutant.
+    pub shard: Option<(usize, usize)>,
     pub selected_ids: &'a [String],
     pub selected_operators: &'a [String],
     pub limit_per_operator: Option<usize>,
@@ -124,6 +126,19 @@ pub struct RunOptions<'a> {
     pub worker_root: Option<&'a Path>,
 }
 
+/// `--shard`'s value: `K/N` with 1 <= K <= N.
+pub fn parse_shard(text: &str) -> Result<(usize, usize), String> {
+    text.split_once('/')
+        .and_then(|(shard, of)| Some((shard.parse().ok()?, of.parse().ok()?)))
+        .filter(|&(shard, of)| 1 <= shard && shard <= of)
+        .ok_or_else(|| format!("{text}: expected K/N with 1 <= K <= N"))
+}
+
+/// Every `of`-th mutant, from the `shard`-th (from 1) on.
+fn in_shard<T>(mutants: Vec<T>, shard: usize, of: usize) -> Vec<T> {
+    mutants.into_iter().skip(shard - 1).step_by(of).collect()
+}
+
 pub fn run(options: RunOptions<'_>) -> Result<()> {
     let RunOptions {
         manifest,
@@ -134,6 +149,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         selected_packages,
         fail_fast,
         limit,
+        shard,
         selected_ids,
         selected_operators,
         limit_per_operator,
@@ -236,6 +252,13 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         return Ok(());
     }
     anyhow::ensure!(!mutants.is_empty(), "no mutants discovered");
+    if let Some((shard, of)) = shard {
+        mutants = in_shard(mutants, shard, of);
+        if mutants.is_empty() {
+            println!("no mutants in shard {shard}/{of}");
+            return Ok(());
+        }
+    }
     let digest = source_digest(root)?;
     let log_root = root.join("target/verus-mutants/logs");
     fs::create_dir_all(&log_root)?;
@@ -613,6 +636,7 @@ fn execute_vacuity_batch(
             diagnostic: execution.diagnostic,
             kill: execution.kill,
             verified_packages: Vec::new(),
+            verified: None,
             log,
         });
     }
@@ -783,6 +807,7 @@ fn execute_planted(
             diagnostic: execution.diagnostic,
             kill: execution.kill,
             verified_packages: Vec::new(),
+            verified: None,
             log,
         });
         if fail_fast && results.last().is_some_and(stops_fail_fast) {
@@ -1016,6 +1041,15 @@ fn execute_worker(
         let mutated_path = source.join(&mutant.file);
         let original_source = fs::read(&mutated_path)
             .with_context(|| format!("reading {} before mutation", mutated_path.display()))?;
+        let own_module = oracle::module_command(&source, &mutant, verification, worker);
+        let verified = match &own_module {
+            Some((module, _)) if module.is_empty() => Some("module crate".to_owned()),
+            Some((module, _)) => Some(format!("module {module}")),
+            None if mutant.campaign == crate::model::Campaign::Exec && !mutant.is_redundancy() => {
+                Some("package".to_owned())
+            }
+            None => None,
+        };
         materialize::apply(&source, &mutant)?;
         let mut verified_packages = Vec::new();
         let execution = if mutant.is_redundancy() {
@@ -1031,6 +1065,14 @@ fn execute_worker(
                 verified_packages = ran;
                 execution
             })
+        } else if let Some((_, command)) = own_module {
+            oracle::execute_command(
+                &source,
+                &target,
+                &mutant,
+                command,
+                verification.timeout_seconds,
+            )
         } else {
             oracle::execute(&source, &target, &mutant, verification, worker)
         };
@@ -1040,8 +1082,13 @@ fn execute_worker(
         let log = PathBuf::from(format!("target/verus-mutants/logs/{}.log", mutant.id));
         fs::write(root.join(&log), &execution.output)?;
         eprintln!(
-            "worker {worker}   {:?} ({:.2}s)",
-            execution.outcome, execution.elapsed_seconds
+            "worker {worker}   {:?} ({:.2}s{})",
+            execution.outcome,
+            execution.elapsed_seconds,
+            verified
+                .as_ref()
+                .map(|what| format!(", {what}"))
+                .unwrap_or_default()
         );
         results.push(MutantResult {
             mutant,
@@ -1052,6 +1099,7 @@ fn execute_worker(
             diagnostic: execution.diagnostic,
             kill: execution.kill,
             verified_packages,
+            verified,
             log,
         });
         if fail_fast && results.last().is_some_and(stops_fail_fast) {
@@ -1491,6 +1539,7 @@ mod tests {
             detail: None,
             scope: Some(scope),
             before_reveals: None,
+            needs_package: false,
             oracle: crate::model::OracleSpec {
                 kind: crate::model::OracleKind::Verus,
                 package: None,
@@ -1737,6 +1786,22 @@ mod tests {
         )
         .unwrap();
         project
+    }
+
+    #[test]
+    fn the_shards_of_a_selection_are_the_selection() {
+        let all: Vec<usize> = (0..7).collect();
+        for of in 1..9 {
+            let mut seen: Vec<usize> = (1..=of)
+                .flat_map(|shard| super::in_shard(all.clone(), shard, of))
+                .collect();
+            seen.sort_unstable();
+            assert_eq!(seen, all, "{of} shards");
+        }
+        assert_eq!(super::parse_shard("2/3"), Ok((2, 3)));
+        for bad in ["0/3", "4/3", "3", "a/b", "1/0"] {
+            assert!(super::parse_shard(bad).is_err(), "{bad}");
+        }
     }
 
     /// Two packages' baselines in one worker's target directory, the build of `app` also verifying its dependency

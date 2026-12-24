@@ -84,6 +84,10 @@ struct RunArgs {
     /// Run at most this many mutants after deterministic sorting.
     #[arg(long)]
     limit: Option<usize>,
+    /// Run only shard K of N (K from 1): every N-th mutant of the selection, after the limits, so the N shards
+    /// together run exactly what the run without --shard does.
+    #[arg(long, value_name = "K/N", value_parser = runner::parse_shard)]
+    shard: Option<(usize, usize)>,
     /// Run only this mutant ID. May be repeated.
     #[arg(long = "mutant")]
     mutants: Vec<String>,
@@ -152,6 +156,7 @@ fn main() -> Result<()> {
             automatic_only: false,
             fail_fast: false,
             limit: None,
+            shard: None,
             mutants: Vec::new(),
             operators: Vec::new(),
             limit_per_operator: None,
@@ -197,6 +202,7 @@ fn main() -> Result<()> {
             selected_packages: &args.common.packages,
             fail_fast: args.fail_fast,
             limit: args.limit,
+            shard: args.shard,
             selected_ids: &args.mutants,
             selected_operators: &args.operators,
             limit_per_operator: args.limit_per_operator,

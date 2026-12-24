@@ -51,6 +51,13 @@ impl Default for ProjectConfig {
 pub struct VerificationConfig {
     pub command: Vec<String>,
     pub baseline_command: Vec<String>,
+    /// Command for an automatic exec mutant, limited to the module of its file
+    /// (`cargo verus focus -p {package} -- --verify-module {module}`): the
+    /// mutant edits a function's body, and other modules are verified against
+    /// the function's contract only. `{module}` is the module the crate mounts
+    /// the file at. Empty, a file whose module is unknown, or a mutant its
+    /// module cannot judge (`Mutant::needs_package`): `command`.
+    pub exec_command: Vec<String>,
     /// Command for redundancy operators, run once per affected package. It
     /// must verify the whole package (no `{module}` scoping), because callers
     /// live in other modules. Defaults to `baseline_command`, then `command`.
@@ -98,6 +105,7 @@ impl Default for VerificationConfig {
                 "{package}".into(),
             ],
             baseline_command: Vec::new(),
+            exec_command: Vec::new(),
             redundancy_command: Vec::new(),
             vacuity_command: Vec::new(),
             vacuity_retry_command: Vec::new(),
@@ -454,6 +462,15 @@ pub fn load(path: &Path) -> Result<LoadedConfig> {
         "{}: expect is a [[manual_mutant]] oracle key; operator and rust_mutants oracles take expected_pattern",
         config_path.display()
     );
+    let seen_by_others = config.operators.mutate_contracts
+        || config.operators.mutate_spec_functions
+        || config.operators.external_body_visibility_widening;
+    anyhow::ensure!(
+        config.verification.exec_command.is_empty() || !seen_by_others,
+        "{}: exec_command verifies the mutant's module only, but mutate_contracts, \
+         mutate_spec_functions and external_body_visibility_widening change what other modules see",
+        config_path.display()
+    );
     Ok(LoadedConfig { root, config })
 }
 
@@ -635,6 +652,7 @@ impl ManualMutantConfig {
             detail: None,
             scope: None,
             before_reveals: None,
+            needs_package: false,
             oracle: OracleSpec {
                 kind: oracle.kind,
                 package: oracle_package,
@@ -811,5 +829,40 @@ mod tests {
 
         let loaded = load(&member).unwrap();
         assert_eq!(loaded.root, workspace.path().canonicalize().unwrap());
+    }
+
+    #[test]
+    fn exec_command_is_refused_with_operators_other_modules_see() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/lib.rs"), "").unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let config = |operator: &str| {
+            let text = format!("[verification]\nexec_command = [\"v\"]\n[operators]\n{operator}\n");
+            fs::write(dir.path().join("mutants.toml"), text).unwrap();
+        };
+        config("");
+        assert_eq!(
+            load(&dir.path().join("mutants.toml"))
+                .unwrap()
+                .config
+                .verification
+                .exec_command,
+            ["v"]
+        );
+        for operator in [
+            "mutate_contracts",
+            "mutate_spec_functions",
+            "external_body_visibility_widening",
+        ] {
+            config(&format!("{operator} = true"));
+            assert!(
+                load_error(dir.path()).contains("exec_command verifies the mutant's module only")
+            );
+        }
     }
 }

@@ -71,6 +71,12 @@ pub struct Mutant {
     /// the edit (start, end, replacement) that puts it before them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_reveals: Option<(usize, usize, String)>,
+    /// An exec mutant its file's module cannot judge: its function's body can
+    /// matter to other modules (a `const fn`, which rustc evaluates, or an
+    /// attribute that may derive a spec from the body), or it is in an inline
+    /// `mod`, which verifying the file's module leaves out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_package: bool,
     pub oracle: OracleSpec,
 }
 
@@ -176,6 +182,10 @@ pub struct MutantResult {
     /// Packages verified for this mutant, in order, for redundancy operators.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verified_packages: Vec<String>,
+    /// What an automatic exec mutant's verdict rests on: `module a::b` (the
+    /// crate root: `module crate`) or `package`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<String>,
     pub log: PathBuf,
 }
 

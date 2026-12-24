@@ -141,6 +141,33 @@ pub fn command_for(
     Ok(expand(template, mutant, worker))
 }
 
+/// The module `verification.exec_command` verifies for an automatic exec
+/// mutant, and that command. `None` for any other mutant, one its
+/// module cannot judge (`Mutant::needs_package`), or a file whose module is
+/// unknown: those run `command_for`. `source` is the
+/// tree before the mutation.
+pub fn module_command(
+    source: &std::path::Path,
+    mutant: &Mutant,
+    verification: &VerificationConfig,
+    worker: usize,
+) -> Option<(String, Vec<String>)> {
+    let applies = !verification.exec_command.is_empty()
+        && mutant.campaign == Campaign::Exec
+        && mutant.oracle.kind == OracleKind::Verus
+        && mutant.oracle.command.is_empty()
+        && !mutant.needs_package
+        && !mutant.is_redundancy()
+        && !mutant.is_vacuity();
+    let file = source.join(&mutant.file);
+    if !applies {
+        return None;
+    }
+    let module = crate::modules::mounted_at(&file)?;
+    let template = scope_to_module(&verification.exec_command, Some(&module));
+    Some((module, expand(&template, mutant, worker)))
+}
+
 pub fn execute(
     source: &std::path::Path,
     target: &std::path::Path,
@@ -947,6 +974,7 @@ mod tests {
             detail: None,
             scope: None,
             before_reveals: None,
+            needs_package: false,
             oracle: OracleSpec {
                 kind,
                 package: None,
@@ -1416,6 +1444,56 @@ mod tests {
         let output = "test result: ok. 1 passed; 0 failed\n\
                       test result: ok. 0 passed; 0 failed\n";
         assert_eq!(passed_test_count(output), 1);
+    }
+
+    #[test]
+    fn an_exec_mutant_verifies_its_own_module_and_others_the_package() {
+        let project = tempfile::tempdir().unwrap();
+        let src = project.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(src.join(name), text).unwrap();
+        write("lib.rs", "#[path = \"b.rs\"]\nmod a;\n");
+        write("b.rs", "verus! { fn run() {} }\n");
+        write("stray.rs", "fn run() {}\n");
+        let mut verification = VerificationConfig::default();
+        let mut m = mutant(OracleKind::Verus);
+        m.campaign = Campaign::Exec;
+        m.package = "app".into();
+        m.oracle.package = None;
+        m.oracle.command = Vec::new();
+        let of = |m: &Mutant, file: &str, verification: &VerificationConfig| {
+            let mut m = m.clone();
+            m.file = PathBuf::from("src").join(file);
+            super::module_command(project.path(), &m, verification, 0).map(|(_, c)| c.join(" "))
+        };
+        assert_eq!(of(&m, "b.rs", &verification), None, "not configured");
+        verification.exec_command = ["v", "{package}", "--verify-module", "{module}"]
+            .map(String::from)
+            .to_vec();
+        let scoped = |file: &str| of(&m, file, &verification);
+        assert_eq!(scoped("b.rs").unwrap(), "v app --verify-module a");
+        assert_eq!(scoped("lib.rs").unwrap(), "v app --verify-root");
+        assert_eq!(scoped("stray.rs"), None, "no `mod` names it");
+        for operator in ["drop-requires", "vacuous-requires"] {
+            let mut other = m.clone();
+            other.operator = operator.into();
+            assert_eq!(of(&other, "b.rs", &verification), None, "{operator}");
+        }
+        for campaign in [Campaign::Manual, Campaign::Planted, Campaign::Rust] {
+            let mut other = m.clone();
+            other.campaign = campaign;
+            assert_eq!(of(&other, "b.rs", &verification), None);
+        }
+        let mut seen = m.clone();
+        seen.needs_package = true;
+        assert_eq!(
+            of(&seen, "b.rs", &verification),
+            None,
+            "its module cannot judge it"
+        );
+        let mut own = m.clone();
+        own.oracle.command = vec!["mine".into()];
+        assert_eq!(of(&own, "b.rs", &verification), None);
     }
 
     #[test]
