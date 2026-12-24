@@ -5,8 +5,8 @@
 //! inside its expected site, or compiles: Verus's own mode and visibility checks refuse code that plain cargo takes. In a
 //! package with `[package.metadata.verus] verify = false` nothing else refuses it, so there it must fail.
 //!
-//! The controls of a package that a proof refuses are planted together. When the build of a group fails, or two of its
-//! edits overlap, each half is planted alone, down to one control; so what two controls do to each other is never a
+//! The controls of a package that a proof refuses are planted together, those whose edits overlap in different builds.
+//! When the build of a group fails, each half is planted alone, down to one control; so what two controls do to each other is never a
 //! finding, and one that compiles only beside another one passes here. A control that the compiler refuses is always
 //! planted alone.
 
@@ -64,7 +64,8 @@ pub fn check(
     let _turn = materialize::turn(target, "compile")?;
     let copy = materialize::Copy::of(root, target)?;
     for ((package, _), group) in groups {
-        let mut parts: Vec<&[&Mutant]> = vec![&group];
+        let builds = apart(root, group);
+        let mut parts: Vec<&[&Mutant]> = builds.iter().rev().map(Vec::as_slice).collect();
         while let Some(part) = parts.pop() {
             let together: Vec<Edit> = part.iter().flat_map(|c| c.edits.clone()).collect();
             let result = match edits::plant(&together, |file| planted::read(root, file)) {
@@ -101,6 +102,30 @@ pub fn check(
     }
     report.broken.sort();
     Ok(report)
+}
+
+/// `group` in as few parts as this finds, no two edits of a part in one place. A control whose places are not found joins
+/// the first part, and is named when that fails.
+fn apart<'m>(root: &Path, group: Vec<&'m Mutant>) -> Vec<Vec<&'m Mutant>> {
+    let mut parts: Vec<(Vec<&Mutant>, Vec<(&Path, usize, usize)>)> = Vec::new();
+    for control in group {
+        let places =
+            edits::places(&control.edits, |file| planted::read(root, file)).unwrap_or_default();
+        let free = parts.iter().position(|(_, taken)| {
+            places.iter().all(|(file, start, end)| {
+                taken
+                    .iter()
+                    .all(|(other, from, to)| file != other || end <= from || to <= start)
+            })
+        });
+        let at = free.unwrap_or_else(|| {
+            parts.push(Default::default());
+            parts.len() - 1
+        });
+        parts[at].0.push(control);
+        parts[at].1.extend(places);
+    }
+    parts.into_iter().map(|(controls, _)| controls).collect()
 }
 
 fn by_compiler(control: &Mutant) -> bool {

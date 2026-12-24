@@ -4,6 +4,7 @@
 
 - `kept` looks at every file that named a control at REF. One that held a part of the control and has no edit now is an error; before, only
   the files that the edits name were compared.
+- `compile` plants controls whose edits overlap in different builds from the start; halving found them out one by one.
 - The README says what `compile` does not look at: text planted in ghost code.
 
 ## 0.11.0

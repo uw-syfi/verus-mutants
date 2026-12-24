@@ -48,6 +48,21 @@ fn place<'a>(edit: &'a Edit, source: &str) -> Result<Placed<'a>, String> {
     }
 }
 
+/// Where `edits` change their files: each file, and the bytes of its clean text that go (none, for text put between).
+pub fn places<'a>(
+    edits: &'a [Edit],
+    mut read: impl FnMut(&Path) -> Result<String, String>,
+) -> Result<Vec<(&'a Path, usize, usize)>, String> {
+    edits
+        .iter()
+        .map(|edit| {
+            let source = read(&edit.file)?;
+            let placed = place(edit, &source)?;
+            Ok((edit.file.as_path(), placed.start, placed.end))
+        })
+        .collect()
+}
+
 /// The planted texts of the files that `edits` change, read through `read`. All places are found in the clean text, so
 /// no edit sees another one. `Err`: the rest of a sentence that starts with the control's name.
 pub fn plant(
