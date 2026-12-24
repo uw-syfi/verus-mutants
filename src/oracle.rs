@@ -600,11 +600,11 @@ pub fn baseline(
     Ok(raw.output)
 }
 
-struct RawExecution {
-    returncode: Option<i32>,
-    timed_out: bool,
-    elapsed_seconds: f64,
-    output: String,
+pub(crate) struct RawExecution {
+    pub(crate) returncode: Option<i32>,
+    pub(crate) timed_out: bool,
+    pub(crate) elapsed_seconds: f64,
+    pub(crate) output: String,
 }
 
 /// Expands `{source}` and `{target}`, the worker's isolated source tree and
@@ -626,7 +626,7 @@ fn bind_paths(
         .collect()
 }
 
-fn run_process(
+pub(crate) fn run_process(
     source: &std::path::Path,
     target: &std::path::Path,
     command: &[String],
@@ -950,7 +950,7 @@ fn source_error(output: &str) -> Option<&str> {
     None
 }
 
-fn passed_test_count(output: &str) -> usize {
+pub(crate) fn passed_test_count(output: &str) -> usize {
     output
         .lines()
         .filter_map(|line| {
@@ -960,7 +960,7 @@ fn passed_test_count(output: &str) -> usize {
         .sum()
 }
 
-fn first_error(output: &str) -> Option<String> {
+pub(crate) fn first_error(output: &str) -> Option<String> {
     output
         .lines()
         .find(|line| line.trim_start().starts_with("error"))

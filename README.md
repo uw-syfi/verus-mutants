@@ -67,6 +67,9 @@ The engine is independent of the workspace it analyzes:
 src/cargo.rs        Cargo metadata and verified-package discovery
 src/config.rs       .verus-mutants.toml schema
 src/discover.rs     Verus parsing and automatic operators
+src/gate.rs         what the build of the tests holds: parser and cfgs
+src/plain.rs        the `plain` campaign's files, shares and draw
+src/suites.rs       test suites asked about one edit of plain code
 src/planted.rs      planted Cargo-feature controls and their diff scope
 src/site.rs         where a planted control was refused, and its expected site
 src/materialize.rs  isolated copies and guarded source edits
@@ -79,7 +82,7 @@ src/report.rs       terminal and JSON reports
 
 `strata.toml` states the module layering (for example: only `oracle`
 consults the adapters, only through `adapters`; adapters never reference each
-other; only `discover.rs` uses `verus_syn`; only `process.rs` waits on child
+other; only `discover.rs`, `modules.rs` and `gate.rs` use `verus_syn`; only `process.rs` waits on child
 processes). `cargo strata check` enforces it in CI.
 
 Projects use `.verus-mutants.toml` only for overrides or curated domain
@@ -342,6 +345,55 @@ same exhaustive-operator behavior as `--in-diff`.
 `--jobs N` runs N isolated workers. Each worker owns its source and Cargo target
 directories, so concurrent mutations cannot share edited source or stale build
 artifacts. Baselines are repeated per worker to preserve that isolation.
+
+### Plain code
+
+`run` edits code inside `verus!`, where a proof can notice. `cargo verus-mutants plain` edits the code outside it, where
+only a test can:
+
+```toml
+[plain_code]
+inventory = "lint/trusted.toml"          # read at every run
+inventory_table = "rules.trusted"        # its `include` globs minus its `exclude` globs
+edits = 100                              # of one whole run, split by the shares
+
+[[plain_code.group]]
+name = "driver"
+share = 3
+files = ["driver/src/**"]                # a glob that names no file is an error
+suites = ["unit", "end-to-end"]          # run in this order until one notices the edit
+
+[[plain_code.unsampled]]
+files = ["driver/src/old.rs"]
+reason = "nothing opens it"
+
+[plain_code.suites.unit]
+command = ["cargo", "test", "-p", "driver"]
+timeout_seconds = 60
+baseline_timeout_seconds = 300
+# build = [..]                           # optional, before the clean run: builds a suite that has a limit of its own
+# and [plain_code.suites.end-to-end]
+```
+
+It edits function bodies and constants, as the build the tests run holds them: no test code, no Cargo feature, no custom
+`cfg`. `external_bodies = true` adds the group's `#[verifier::external_body]` functions inside `verus!`, whose bodies
+Verus does not read either. `outside_inventory = true` lets a group name files the inventory does not list. An inventory file with code to edit
+that no group and no `unsampled` entry names is reported by name.
+
+Each suite first runs with no edit: it must pass, and its number of passing tests is what a run on an edit must reach. The
+verdicts:
+
+- `killed`: a test failed, or a test process died of its own fault (`SIGABRT`, `SIGSEGV` and the like) while it ran
+  its tests. One ended from outside (`SIGKILL`, `SIGTERM`: out of memory, a stopped job) is `not-run`;
+- `survived`: every suite of the group ran all its tests and they passed; the report names each with its count;
+- `did-not-compile`, `timed-out`, `not-run`: no answer, counted apart. A suite that fails with no failing test, or runs
+  fewer tests than with no edit, is `not-run`.
+
+The report (`target/verus-mutants/plain.md`, and `plain.json`) is rewritten after every edit. A survivor does not fail the
+command: it fails when it could judge nothing. `--seed S` fixes the draw, which takes a second edit of a function only once
+every function of the group has one. `--group NAME` and `--shard K/N` split a run into jobs and `--merge FILE..` prints
+their reports as one. `--deadline-seconds N` starts no edit that could end later and reports the rest as not run.
+`--worker-root DIR` keeps the build across runs. `--list` prints the edits and runs nothing.
 
 ### Planted features
 

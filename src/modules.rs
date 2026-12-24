@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use verus_syn::{Expr, ExprLit, Item, Lit, Meta};
 
+use crate::gate;
+
 /// The module path of `file` below its crate root (`a::b`), empty for the
 /// root itself. `None` when no `mod` declaration reached from `src/lib.rs` or
 /// `src/main.rs` mounts it (or a file on the way does not parse).
@@ -33,38 +35,92 @@ struct Mounted {
 }
 
 fn find(root: &Path, wanted: &Path) -> Option<String> {
+    let mut found = None;
+    walk(root, false, |real, path| {
+        if real == wanted {
+            found = Some(path.join("::"));
+        }
+        found.is_none()
+    });
+    found
+}
+
+/// The source files of the package at `package`, by whether the build its tests' plain code is in holds them.
+#[derive(Default)]
+pub struct Sources {
+    /// Mounted with every `cfg` on the way true (`gate::left_out`): the code the tests run.
+    pub built: BTreeSet<PathBuf>,
+    /// Mounted by some `mod` declaration, whatever its `cfg`.
+    pub mounted: BTreeSet<PathBuf>,
+}
+
+pub fn sources(package: &Path) -> Sources {
+    let src = package.join("src");
+    let mut roots = vec![src.join("lib.rs"), src.join("main.rs")];
+    for entry in fs::read_dir(src.join("bin"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        roots.push(entry.path());
+        roots.push(entry.path().join("main.rs"));
+    }
+    let mut sources = Sources::default();
+    for root in roots.iter().filter(|root| root.is_file()) {
+        walk(root, true, |real, _| {
+            sources.built.insert(real.to_path_buf());
+            true
+        });
+        walk(root, false, |real, _| {
+            sources.mounted.insert(real.to_path_buf());
+            true
+        });
+    }
+    sources
+}
+
+/// Calls `visit` with each file mounted from the crate root `root` and its module path, until it returns false.
+/// `built`: leave out the modules whose `cfg` is false (`gate::left_out`).
+fn walk(root: &Path, built: bool, mut visit: impl FnMut(&Path, &[String]) -> bool) {
     let mut seen = BTreeSet::new();
     let mut open = vec![Mounted {
         file: root.to_path_buf(),
-        children: root.parent()?.to_path_buf(),
+        children: root.parent().unwrap_or(root).to_path_buf(),
         path: Vec::new(),
     }];
     while let Some(at) = open.pop() {
         let Ok(real) = at.file.canonicalize() else {
             continue; // a declaration behind a cfg may name no file
         };
-        if real == wanted {
-            return Some(at.path.join("::"));
+        if !visit(&real, &at.path) {
+            return;
         }
         if !seen.insert(real) {
             continue;
         }
         let Some(syntax) = fs::read_to_string(&at.file)
             .ok()
-            .and_then(|text| verus_syn::parse_file(&text).ok())
+            .and_then(|text| gate::parse(&text).ok())
         else {
             continue;
         };
-        let here = at.file.parent()?.to_path_buf();
-        declared(&syntax.items, &here, &at.children, &at.path, &mut open);
+        let here = at.file.parent().unwrap_or(&at.file).to_path_buf();
+        declared(
+            &syntax.items,
+            built,
+            &here,
+            &at.children,
+            &at.path,
+            &mut open,
+        );
     }
-    None
 }
 
 /// Adds the files `items` declare. `here`: the directory a `#[path]` is
 /// relative to; `children`: the one a plain `mod x;` is.
 fn declared(
     items: &[Item],
+    built: bool,
     here: &Path,
     children: &Path,
     path: &[String],
@@ -72,6 +128,7 @@ fn declared(
 ) {
     for item in items {
         match item {
+            Item::Mod(node) if built && gate::left_out(&node.attrs) => {}
             Item::Mod(node) => {
                 let name = node.ident.to_string();
                 let name = name.strip_prefix("r#").unwrap_or(&name).to_owned();
@@ -84,7 +141,7 @@ fn declared(
                         Some(to) => here.join(to),
                         None => children.join(&name),
                     };
-                    declared(inner, &dir, &dir, &below, open);
+                    declared(inner, built, &dir, &dir, &below, open);
                 } else if let Some(to) = mapped {
                     // A file mounted by #[path] looks for its own modules beside itself.
                     let file = here.join(to);
@@ -116,7 +173,7 @@ fn declared(
                     .is_some_and(|segment| segment.ident == "verus") =>
             {
                 if let Ok(body) = verus_syn::parse2::<verus_syn::File>(node.mac.tokens.clone()) {
-                    declared(&body.items, here, children, path, open);
+                    declared(&body.items, built, here, children, path, open);
                 }
             }
             _ => {}
@@ -160,8 +217,9 @@ mod tests {
                 "src/lib.rs",
                 "mod a;\npub mod theorem;\nmod old { mod deep; }\n#[cfg(x)] mod absent;",
             ),
-            ("src/a/mod.rs", "verus! { mod b; }"),
+            ("src/a/mod.rs", "verus! { mod b; }\n#[cfg(test)] mod tests;"),
             ("src/a/b.rs", ""),
+            ("src/a/tests.rs", ""),
             ("src/old/deep.rs", ""),
             ("src/theorem.rs", "pub mod premises;"),
             (
@@ -193,6 +251,13 @@ mod tests {
         ] {
             assert_eq!(at(file).as_deref(), Some(module), "{file}");
         }
+        let sources = sources(dir.path());
+        let has = |set: &BTreeSet<PathBuf>, name: &str| {
+            set.contains(&dir.path().join(name).canonicalize().unwrap())
+        };
+        assert!(has(&sources.built, "src/theorem/compose_ranks.rs"));
+        assert!(!has(&sources.built, "src/a/tests.rs") && has(&sources.mounted, "src/a/tests.rs"));
+        assert!(!has(&sources.mounted, "src/stray.rs"));
         assert_eq!(at("src/stray.rs"), None);
         assert_eq!(at("src/missing.rs"), None);
     }

@@ -4,16 +4,19 @@ mod cargo;
 mod config;
 mod discover;
 mod find;
+mod gate;
 mod materialize;
 mod model;
 mod modules;
 mod oracle;
+mod plain;
 mod planted;
 mod process;
 mod report;
 mod runner;
 mod rust;
 mod site;
+mod suites;
 
 use std::path::PathBuf;
 
@@ -38,6 +41,39 @@ enum Command {
     List(CommonArgs),
     /// Execute mutants. This is the default command.
     Run(Box<RunArgs>),
+    /// Edit code outside `verus!` in the files `[plain_code]` names, and report which edits no test notices.
+    Plain(PlainArgs),
+}
+
+#[derive(Debug, clap::Args)]
+struct PlainArgs {
+    /// Workspace directory, Cargo.toml, or .verus-mutants.toml.
+    #[arg(long, default_value = ".")]
+    manifest_path: PathBuf,
+    /// Which edits are drawn: the same seed on the same tree draws the same ones.
+    #[arg(long, default_value = "")]
+    seed: String,
+    /// Run only this group's edits.
+    #[arg(long, value_name = "NAME")]
+    group: Option<String>,
+    /// The number of edits of the whole run, all groups and shards, instead of the config's.
+    #[arg(long)]
+    edits: Option<usize>,
+    /// Run only every N-th of the edits, from the K-th (from 1).
+    #[arg(long, value_name = "K/N", value_parser = runner::parse_shard)]
+    shard: Option<(usize, usize)>,
+    /// Start no edit that could end more than this many seconds after the start; the rest is reported as not run.
+    #[arg(long)]
+    deadline_seconds: Option<u64>,
+    /// Keep the source copy and target directory in DIR/plain across runs, so dependencies stay built.
+    #[arg(long, value_name = "DIR")]
+    worker_root: Option<PathBuf>,
+    /// Print the edits as JSON and run nothing.
+    #[arg(long)]
+    list: bool,
+    /// Print these jobs' plain.json files as one report and run nothing. May be repeated.
+    #[arg(long, value_name = "FILE", num_args = 1..)]
+    merge: Vec<PathBuf>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -185,6 +221,17 @@ fn main() -> Result<()> {
                 runner::Selection::All
             },
         ),
+        Command::Plain(args) => runner::plain(runner::PlainOptions {
+            manifest: &args.manifest_path,
+            list: args.list,
+            merge: &args.merge,
+            seed: &args.seed,
+            group: args.group.as_deref(),
+            edits: args.edits,
+            shard: args.shard,
+            deadline_seconds: args.deadline_seconds,
+            worker_root: args.worker_root.as_deref(),
+        }),
         Command::Run(args) => runner::run(runner::RunOptions {
             manifest: &args.common.manifest_path,
             json: args.common.json,

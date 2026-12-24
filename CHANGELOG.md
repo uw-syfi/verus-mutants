@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.4
+
+- `cargo verus-mutants plain`: edits of the code outside `verus!`, which no proof reads, judged by test suites. `[plain_code]`
+  names the project's own inventory of trusted code (read at every run), groups of its files with their share of the edits
+  and the suites that must notice one. Every survivor is reported with the suites that ran on it and how many tests passed;
+  an edit that did not compile, timed out or was not run is counted apart, never as a kill. A report, no gate. An
+  inventory file no group names is reported by name, a named path that is gone is an error. `run` is unchanged.
+
 ## 0.8.3
 
 - The solver's limit (`Resource limit (rlimit) exceeded`) is never a kill. Verus gave up on the function, as it also does
