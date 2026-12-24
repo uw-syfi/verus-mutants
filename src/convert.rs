@@ -433,6 +433,30 @@ impl Planter<'_> {
             .cloned()
     }
 
+    /// All of `changes` as one, with the text between them.
+    fn merged(&self, changes: &mut [Change]) -> Change {
+        changes.sort_by_key(|c| (c.start, c.end));
+        let start = changes[0].start;
+        let mut text = String::new();
+        let mut at = start;
+        for change in changes.iter() {
+            text.push_str(&self.new[at..change.start]);
+            text.push_str(&change.text);
+            if change.start == change.end {
+                text.push('\n');
+            }
+            at = change.end;
+        }
+        // An insertion at the end stands before a token: that token closes the text.
+        let next = self.tokens.partition_point(|t| t.0 < at);
+        let end = match changes.last() {
+            Some(last) if last.start == last.end => self.tokens.get(next).map_or(at, |t| t.1),
+            _ => at,
+        };
+        text.push_str(&self.new[at..end]);
+        Change { start, end, text }
+    }
+
     /// `change` as an edit that is found exactly once, and only there.
     fn edit(&self, change: &Change) -> Option<Edit> {
         let edit = |function: Option<String>, replace: Option<String>, with: String| Edit {
@@ -650,18 +674,27 @@ fn convert_file(
                 .or_default()
                 .extend(own);
         }
-        let edits = changes
-            .iter()
-            .map(|change| planter.edit(change).ok_or(change))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|change| {
-                format!(
-                    "control {name}: found no text that picks out the place of {:?}",
-                    change.text
-                )
-            })?;
-        let planted = edits::plant(&edits, |_| Ok(new.clone()))
-            .map_err(|why| format!("control {name}: {why}"))?;
+        let edits_of = |changes: &[Change]| {
+            changes
+                .iter()
+                .map(|change| planter.edit(change).ok_or(change))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|change| {
+                    format!(
+                        "control {name}: found no text that picks out the place of {:?}",
+                        change.text
+                    )
+                })
+        };
+        let plant = |edits: &[Edit]| edits::plant(edits, |_| Ok(new.clone()));
+        let mut edits = edits_of(&changes)?;
+        let mut planted = plant(&edits);
+        if planted.is_err() && changes.len() > 1 {
+            // Two changes so near that the texts around them meet: one edit from the first to the last.
+            edits = edits_of(&[planter.merged(&mut changes)])?;
+            planted = plant(&edits);
+        }
+        let planted = planted.map_err(|why| format!("control {name}: {why}"))?;
         let planted = planted
             .get(file)
             .ok_or(format!("control {name}: changes nothing"))?;
@@ -1105,6 +1138,22 @@ mod tests {
             moving.edits["mut-g"]
         );
         assert_eq!(moving.edits["mut-a"][0].with, "");
+    }
+
+    #[test]
+    fn two_changes_whose_surroundings_meet_become_one_edit() {
+        let source = format!(
+            "fn f() {{\n    {}\n    a();\n    {}\n    b();\n    x();\n    x();\n    {}\n    c();\n    x();\n}}\n",
+            on("mut-t"),
+            off("mut-t"),
+            on("mut-t")
+        );
+        let moving = convert(&source, &["mut-t"]);
+        assert_eq!(
+            moving.new,
+            "fn f() {\n    b();\n    x();\n    x();\n    x();\n}\n"
+        );
+        assert!(!moving.edits["mut-t"].is_empty());
     }
 
     #[test]
