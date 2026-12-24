@@ -940,11 +940,12 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
         named(&body, "control-retired")?,
         named(&body, "control-changed")?,
     );
-    let earlier = controls_at(&root, since, &config_name(manifest))?;
+    let now = &config.planted_features.expect;
+    let earlier = controls_at(&root, since, &config_name(manifest), now)?;
     let holding = holding(&root, since, earlier.prefix.as_deref().unwrap_or_default())?;
     let (mut problems, mut moved, mut gone, mut other) = (Vec::new(), 0, Vec::new(), Vec::new());
     for (id, old) in &earlier.expect {
-        let Some(new) = config.planted_features.expect.get(id) else {
+        let Some(new) = now.get(id) else {
             if retired.is_match(id) {
                 gone.push(id.as_str());
             } else {
@@ -1054,7 +1055,13 @@ fn config_name(manifest: &Path) -> PathBuf {
 }
 
 /// The planted controls of the commit `since`, by its own config `name`. None at all is an error: nothing would be compared.
-fn controls_at(root: &Path, since: &str, name: &Path) -> Result<config::PlantedFeaturesConfig> {
+/// A control's file that is the same now is not read from there: its entry is the one in `now`.
+fn controls_at(
+    root: &Path,
+    since: &str,
+    name: &Path,
+    now: &BTreeMap<String, ExpectEntry>,
+) -> Result<config::PlantedFeaturesConfig> {
     let git = |args: &[&str]| {
         let mut command = Command::new("git");
         command.arg("-C").arg(root).args(args);
@@ -1079,7 +1086,32 @@ fn controls_at(root: &Path, since: &str, name: &Path) -> Result<config::PlantedF
             String::from_utf8_lossy(&output.stderr)
         );
         let files = String::from_utf8_lossy(&output.stdout).into_owned();
+        let changed = git(&[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--relative",
+            since,
+            "--",
+            &within,
+        ])?;
+        anyhow::ensure!(
+            changed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&changed.stderr)
+        );
+        let changed = String::from_utf8_lossy(&changed.stdout).into_owned();
+        let changed: BTreeSet<&str> = changed.lines().collect();
         for file in files.lines().filter(|f| f.ends_with(".toml")) {
+            // A control's file is named after its id.
+            let id = Path::new(file).file_stem().and_then(|id| id.to_str());
+            if let Some((id, entry)) = id
+                .filter(|_| !changed.contains(file))
+                .and_then(|id| now.get_key_value(id))
+            {
+                planted.expect.insert(id.clone(), entry.clone());
+                continue;
+            }
             let text = text_at(root, since, Path::new(file))?
                 .with_context(|| format!("reading {since}:{file}"))?;
             planted
