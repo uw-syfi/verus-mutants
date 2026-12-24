@@ -1696,6 +1696,7 @@ fn check(x: i32) -> bool
             &Default::default(),
             &build_globs(&[]).unwrap(),
             &mut assurance_mutants,
+            &mut super::LeftOut::default(),
         )
         .unwrap();
         assert!(assurance_mutants
@@ -1731,6 +1732,7 @@ fn check(x: i32) -> bool
             &Default::default(),
             &build_globs(&["check".into(), "ignored".into()]).unwrap(),
             &mut excluded,
+            &mut super::LeftOut::default(),
         )
         .unwrap();
         assert!(excluded.is_empty());
