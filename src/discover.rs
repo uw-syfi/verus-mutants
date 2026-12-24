@@ -97,8 +97,10 @@ fn mutants_in(
                     &config.operator_oracles,
                     &excluded_functions,
                     &mut mutants,
-                    &mut left_out,
                 )?;
+                if operators.vacuous_requires && only.is_none() {
+                    left_out.add(&absolute)?;
+                }
             }
         }
     }
@@ -136,7 +138,6 @@ fn discover_file(
     operator_oracles: &std::collections::BTreeMap<String, ManualOracleConfig>,
     excluded_functions: &GlobSet,
     mutants: &mut Vec<Mutant>,
-    left_out: &mut LeftOut,
 ) -> Result<()> {
     let source = fs::read_to_string(root.join(relative))?;
     let syntax = match verus_syn::parse_file(&source) {
@@ -146,9 +147,6 @@ fn discover_file(
             return Ok(());
         }
     };
-    if operators.vacuous_requires && source.contains("requires") && source.contains("cfg(") {
-        left_out.visit_file(&syntax);
-    }
     let mut macros = VerusMacroVisitor {
         root,
         package,
@@ -1255,6 +1253,17 @@ struct LeftOut {
 }
 
 impl LeftOut {
+    /// Adds the functions of `file`. One that does not parse is named by `discover_file`.
+    fn add(&mut self, file: &Path) -> Result<()> {
+        let source = fs::read_to_string(file)?;
+        if source.contains("requires") && source.contains("cfg(") {
+            if let Ok(syntax) = verus_syn::parse_file(&source) {
+                self.visit_file(&syntax);
+            }
+        }
+        Ok(())
+    }
+
     fn within(&mut self, attributes: &[verus_syn::Attribute], visit: impl FnOnce(&mut Self)) {
         let outer = self.under;
         if let (None, Some(cfg)) = (outer, gating(attributes)) {
@@ -1658,7 +1667,6 @@ fn check(x: i32) -> bool
             &Default::default(),
             &build_globs(&[]).unwrap(),
             &mut mutants,
-            &mut super::LeftOut::default(),
         )
         .unwrap();
         assert!(!mutants.is_empty());
@@ -1696,7 +1704,6 @@ fn check(x: i32) -> bool
             &Default::default(),
             &build_globs(&[]).unwrap(),
             &mut assurance_mutants,
-            &mut super::LeftOut::default(),
         )
         .unwrap();
         assert!(assurance_mutants
@@ -1732,7 +1739,6 @@ fn check(x: i32) -> bool
             &Default::default(),
             &build_globs(&["check".into(), "ignored".into()]).unwrap(),
             &mut excluded,
-            &mut super::LeftOut::default(),
         )
         .unwrap();
         assert!(excluded.is_empty());
@@ -1761,7 +1767,6 @@ fn check(x: i32) -> bool
             &Default::default(),
             &build_globs(&[]).unwrap(),
             &mut mutants,
-            &mut super::LeftOut::default(),
         )
         .unwrap();
         mutants

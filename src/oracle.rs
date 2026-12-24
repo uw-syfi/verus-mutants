@@ -483,8 +483,12 @@ const NO_SUCH_FUNCTION: &str = "verus_mutants_no_such_function";
 /// build: Verus reported results and refused nothing in it, or did not know its
 /// module.
 pub fn maybe_not_in_build(execution: &Execution) -> bool {
-    execution.outcome == Outcome::Vacuous
-        || execution.outcome == Outcome::InfrastructureFailure && no_such_module(&execution.output)
+    execution.outcome == Outcome::Vacuous || module_unknown(execution)
+}
+
+/// Verus did not know a module of the run, so it judged no probe of it.
+pub fn module_unknown(execution: &Execution) -> bool {
+    execution.outcome == Outcome::InfrastructureFailure && no_such_module(&execution.output)
 }
 
 fn no_such_module(output: &str) -> bool {

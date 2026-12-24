@@ -789,17 +789,39 @@ fn execute_vacuity_batch(
         }
         return Ok(results);
     }
-    ask_again(
-        worker,
-        &batch,
-        &texts,
-        &mut executions,
-        verification,
-        |probes, command| run(probes, command),
-    )?;
-    confirm_in_build(worker, &batch, &texts, &mut executions, |probes| {
-        run(probes, template)
-    })?;
+    // One module that a `cfg` leaves out makes Verus refuse the whole run. The probes in the others are asked again without it.
+    let mut asked: Vec<usize> = (0..batch.len()).collect();
+    loop {
+        let probes: Vec<_> = asked.iter().map(|&i| batch[i].clone()).collect();
+        let mut said: Vec<_> = asked.iter().map(|&i| executions[i].clone()).collect();
+        ask_again(
+            worker,
+            &probes,
+            &texts,
+            &mut said,
+            verification,
+            |probes, command| run(probes, command),
+        )?;
+        confirm_in_build(worker, &probes, &texts, &mut said, |probes| {
+            run(probes, template)
+        })?;
+        for (&i, execution) in asked.iter().zip(said) {
+            executions[i] = execution;
+        }
+        let left: Vec<usize> = asked
+            .iter()
+            .copied()
+            .filter(|&i| oracle::module_unknown(&executions[i]))
+            .collect();
+        if left.is_empty() || left.len() == asked.len() {
+            break;
+        }
+        let probes: Vec<_> = left.iter().map(|&i| batch[i].clone()).collect();
+        for (&i, execution) in left.iter().zip(run(&probes, template)?) {
+            executions[i] = execution;
+        }
+        asked = left;
+    }
     let mut results: Vec<MutantResult> = Vec::new();
     let mut probes_in: BTreeMap<PathBuf, usize> = BTreeMap::new();
     for probe in &batch {
@@ -2075,6 +2097,21 @@ mod tests {
         assert_eq!(
             run(&format!("{}{unknown}", reads("src/b.rs")), &batch[1..]),
             [InfrastructureFailure]
+        );
+        // One file, a function in it and one in a module the build does not have: the first is still judged, once it is asked alone.
+        let mut both = vec![batch[0].clone(), batch[0].clone()];
+        both[1].id = "in_b".into();
+        both[1].inline = vec!["gone".into()];
+        std::fs::write(dir.path().join("src/a.rs"), "fn{ }\n\nfn{ }\n").unwrap();
+        (both[1].start, both[1].end, both[1].scope) = (9, 10, Some((7, 12)));
+        let first_line = "if head -1 src/a.rs | grep -q verus_mutants_no_such_function; then \
+             echo 'error[E0425]: cannot find function `verus_mutants_no_such_function` in this scope'; \
+             echo ' --> src/a.rs:1:4'; exit 1; fi; \
+             case \"$*\" in *gone*) echo 'error: could not find module a::gone specified by --verify-module'; exit 1;; esac; \
+             printf 'error: assertion failed\\n --> src/a.rs:1:4\\nverification results:: 0 verified, 1 errors\\n'";
+        assert_eq!(
+            run(first_line, &both),
+            [crate::model::Outcome::KilledByProof, NotInBuild]
         );
         // Nothing is known from a run that ends otherwise: the first answer stands.
         let dies =
