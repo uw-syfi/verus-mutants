@@ -420,7 +420,7 @@ pub fn execute_vacuity_batch(
     source: &std::path::Path,
     target: &std::path::Path,
     probes: &[Mutant],
-    texts: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    texts: &Texts,
     template: &[String],
     verification: &VerificationConfig,
     worker: usize,
@@ -442,17 +442,9 @@ pub fn execute_vacuity_batch(
     Ok(probes
         .iter()
         .map(|probe| {
-            let line_of = |offset: usize| {
-                texts
-                    .get(&probe.file)
-                    .and_then(|text| text.get(..offset))
-                    .map_or(0, |before| before.matches('\n').count() + 1)
-            };
             // The probe's assertion follows the replaced text (the opening brace or the last header).
-            let at = line_of(probe.end);
-            let lines = probe
-                .scope
-                .map_or((at, at), |(start, end)| (line_of(start), line_of(end)));
+            let at = line_of(texts, probe, probe.end);
+            let lines = probe_lines(texts, probe);
             let (outcome, diagnostic) =
                 classify_vacuity(probe, at, lines, raw.timed_out, &raw.output);
             Execution {
@@ -466,6 +458,94 @@ pub fn execute_vacuity_batch(
             }
         })
         .collect())
+}
+
+type Texts = std::collections::BTreeMap<std::path::PathBuf, String>;
+
+/// The line of `offset` in the text of `probe`'s file, from 1; 0 when there is none.
+fn line_of(texts: &Texts, probe: &Mutant, offset: usize) -> usize {
+    texts
+        .get(&probe.file)
+        .and_then(|text| text.get(..offset))
+        .map_or(0, |before| before.matches('\n').count() + 1)
+}
+
+/// The first and the last line of the function `probe` opens.
+fn probe_lines(texts: &Texts, probe: &Mutant) -> (usize, usize) {
+    let (start, end) = probe.scope.unwrap_or((probe.end, probe.end));
+    (line_of(texts, probe, start), line_of(texts, probe, end))
+}
+
+/// A function no crate has. A call of it is refused wherever the compiler reads it.
+const NO_SUCH_FUNCTION: &str = "verus_mutants_no_such_function";
+
+/// Whether `execution` leaves open that its probe's function was not in the
+/// build: Verus reported results and refused nothing in it, or did not know its
+/// module.
+pub fn maybe_not_in_build(execution: &Execution) -> bool {
+    execution.outcome == Outcome::Vacuous
+        || execution.outcome == Outcome::InfrastructureFailure && no_such_module(&execution.output)
+}
+
+fn no_such_module(output: &str) -> bool {
+    output
+        .lines()
+        .any(|line| line.starts_with("error: could not find module "))
+}
+
+/// `probe` with a call of a function that does not exist in place of its assertion.
+pub fn uncompilable(probe: &Mutant) -> Mutant {
+    let mut out = probe.clone();
+    out.replacement = out
+        .replacement
+        .replace("assert(false);", &format!("{NO_SUCH_FUNCTION}();"));
+    out
+}
+
+/// Whether the compiler read `probe`'s function in the run of [`uncompilable`]
+/// probes that gave `output`: it refused the call there. `None` when it did not
+/// and the run ended before the crate was compiled, so nothing is known.
+pub fn in_build(texts: &Texts, probe: &Mutant, output: &str) -> Option<bool> {
+    let lines = probe_lines(texts, probe);
+    let file = probe.file.to_string_lossy();
+    let mut said = output.lines().peekable();
+    while let Some(line) = said.next() {
+        if !(line.starts_with("error") && line.contains(NO_SUCH_FUNCTION)) {
+            continue;
+        }
+        let at = said
+            .peek()
+            .and_then(|next| next.trim_start().strip_prefix("--> "))
+            .and_then(|arrow| {
+                let mut parts = arrow.rsplitn(3, ':').skip(1);
+                Some((parts.next()?.parse::<usize>().ok()?, parts.next()?))
+            });
+        if at.is_some_and(|(at, path)| same_file(&file, path) && (lines.0..=lines.1).contains(&at))
+        {
+            return Some(true);
+        }
+    }
+    // The crate went through the compiler with the call in it: Verus gave results, or looked for the modules.
+    (reported(output) || no_such_module(output)).then_some(false)
+}
+
+/// Whether the compiler's `path` names `file`: one may start higher up than the other.
+fn same_file(file: &str, path: &str) -> bool {
+    let path = path.trim_start_matches("./");
+    file.ends_with(path) || path.ends_with(file)
+}
+
+/// The answer to a probe whose function is not in the build.
+pub fn not_in_build(probe: &Mutant, first: &Execution) -> Execution {
+    Execution {
+        outcome: Outcome::NotInBuild,
+        diagnostic: Some(format!(
+            "`{}` in {} is not in this build (a cfg leaves it out): a call of a function that does not exist, put into it, compiled",
+            probe.function.as_deref().unwrap_or("?"),
+            probe.file.display()
+        )),
+        ..first.clone()
+    }
 }
 
 /// A probe left unknown by the solver's limit, not by the run's wall clock.
@@ -510,7 +590,8 @@ pub fn asked_again(first: Execution, second: Execution, how: &str) -> Execution 
 /// - any other error in this function: `KilledElsewhere` (the probe's own
 ///   question is unanswered);
 /// - the run verified (Verus reported its results) and nothing located in this
-///   function: `Vacuous` (the requires prove false), a finding;
+///   function: `Vacuous` (the requires prove false), a finding, once the
+///   runner has seen that the function is in the build ([`in_build`]);
 /// - Verus never reported results (a compile error, a missing tool):
 ///   `InfrastructureFailure`.
 fn classify_vacuity(
@@ -524,13 +605,9 @@ fn classify_vacuity(
         return (Outcome::Timeout, Some("oracle timed out: unknown".into()));
     }
     let file = mutant.file.to_string_lossy();
-    let mine = |path: &str| {
-        let path = path.trim_start_matches("./");
-        file.ends_with(path) || path.ends_with(file.as_ref())
-    };
     let errors: Vec<_> = error_sites(output)
         .into_iter()
-        .filter(|(_, path, line)| mine(path) && (lines.0..=lines.1).contains(line))
+        .filter(|(_, path, line)| same_file(&file, path) && (lines.0..=lines.1).contains(line))
         .collect();
     if errors
         .iter()

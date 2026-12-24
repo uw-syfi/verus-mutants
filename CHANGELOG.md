@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.4
+
+- A vacuity probe whose function a `cfg` leaves out of the build is `not-in-build`: not judged, printed by name, neither a finding nor a
+  pass, and no failure of the run. Until now `assert(false);` in code nobody compiled was refused by nobody, which read as `vacuous`. Before
+  a probe is called `vacuous`, and when Verus does not know its module, the tool puts a call of a function that does not exist into the
+  function and runs once more: refused there, the verdict stands; compiled, the function is not in the build. `killed-by-proof` never needed
+  that: it takes an error at the probe's own line.
+
 ## 0.9.3
 
 - `list` refuses a stale entry of `[verification] vacuity_before_reveals`, in every form of the command. It reads only

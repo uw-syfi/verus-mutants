@@ -152,6 +152,10 @@ pub enum Outcome {
     /// is non-empty) that verified: the requires prove false, so the function
     /// states nothing. A finding that fails the run.
     Vacuous,
+    /// A vacuity probe whose function is not in the build that ran, because a
+    /// `cfg` leaves it out: a name that does not exist, put into its body,
+    /// raised no error. Not judged: neither a finding nor a pass.
+    NotInBuild,
     Invalid,
     Timeout,
     InfrastructureFailure,
