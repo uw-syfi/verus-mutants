@@ -178,7 +178,8 @@ baseline_timeout_seconds = 900
 
 # Command placeholders (verification.command, baseline_command and command
 # oracles): {package}; {module}, the Verus module path of the mutated file
-# below src/ (a/b.rs gives a::b, lib.rs gives the crate name); {function}, the
+# below src/ (a/b.rs gives a::b, lib.rs gives the crate name), with the inline
+# modules around the mutated function; {function}, the
 # mutated function; {worker}, the zero-based --jobs worker index; {source} and
 # {target}, the worker's isolated source tree (the command's working
 # directory) and Cargo target directory (also in CARGO_TARGET_DIR). For example
@@ -625,9 +626,10 @@ vacuous_requires = true`); `--redundancy` does not imply it.
 The probes of one file run as one batch, and the files of one package together
 (up to 16) when the command names the module as `--verify-module {module}`: all
 are inserted at once and one verification runs, without a clean baseline first (`verification.vacuity_command`, else `redundancy_command`,
-`baseline_command`, `command`; it may scope to the file's module with
-`{module}`, the module the crate mounts the file at, since callers do not bear on
-the question; in the crate root `--verify-module {module}` becomes
+`baseline_command`, `command`; it may scope to the probed functions' modules with
+`{module}`, since callers do not bear on the question: where the crate mounts the
+file, then the inline modules around the function (`pub mod x { .. }`), each named
+once; in the crate root `--verify-module {module}` becomes
 `--verify-root`). Verus checks each
 function on its own, so each probe is judged only by the errors located in
 its own function (the function's span is recorded at discovery): an error in

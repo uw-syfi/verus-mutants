@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use verus_syn::{Expr, ExprLit, Item, Lit, Meta};
+use verus_syn::{Expr, ExprLit, Item, ItemMod, Lit, Meta};
 
 use crate::gate;
 
@@ -77,6 +77,15 @@ pub fn sources(package: &Path) -> Sources {
         });
     }
     sources
+}
+
+/// The module path of the code inside the modules `inline` of a file mounted at `file` (`a::b`, empty for the crate root).
+pub fn within(file: &str, inline: &[String]) -> String {
+    let file = Some(file).filter(|path| !path.is_empty());
+    file.into_iter()
+        .chain(inline.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join("::")
 }
 
 /// The files the library with the crate root `root` mounts, whatever their `cfg`: the root, and every file its `mod`
@@ -150,8 +159,7 @@ fn declared(
         match item {
             Item::Mod(node) if built && gate::left_out(&node.attrs) => {}
             Item::Mod(node) => {
-                let name = node.ident.to_string();
-                let name = name.strip_prefix("r#").unwrap_or(&name).to_owned();
+                let name = name(node);
                 let mut below = path.to_vec();
                 below.push(name.clone());
                 let mapped = path_attribute(&node.attrs);
@@ -199,6 +207,11 @@ fn declared(
             _ => {}
         }
     }
+}
+
+/// The name of the module `node` declares.
+pub fn name(node: &ItemMod) -> String {
+    gate::name(&node.ident.to_string()).to_owned()
 }
 
 fn path_attribute(attributes: &[verus_syn::Attribute]) -> Option<String> {

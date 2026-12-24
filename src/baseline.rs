@@ -200,6 +200,7 @@ mod tests {
             scope: None,
             before_reveals: None,
             needs_package: false,
+            inline: Vec::new(),
             oracle: OracleSpec {
                 kind: OracleKind::Verus,
                 package: None,

@@ -8,6 +8,7 @@ use tempfile::TempDir;
 use crate::adapters;
 use crate::config::VerificationConfig;
 use crate::model::{Campaign, KillLocation, Mutant, OracleKind, Outcome, RefusedBy};
+use crate::modules;
 
 #[derive(Clone)]
 pub struct Execution {
@@ -23,8 +24,9 @@ pub struct Execution {
 /// Expands `{package}`, `{module}`, `{function}`, `{control}` and `{worker}`
 /// in a command template for one mutant on one worker.
 ///
-/// `{module}` is the Verus module path of the mutated file, derived from its
-/// path below `src/` (`src/a/b.rs` and `src/a/b/mod.rs` give `a::b`). For
+/// `{module}` is the Verus module path of the mutated code: its file's, derived
+/// from the path below `src/` (`src/a/b.rs` and `src/a/b/mod.rs` give `a::b`),
+/// then the inline modules around it (`Mutant::inline`). For the root of
 /// `lib.rs` and `main.rs` it is the package's crate name. `{function}` is the
 /// mutated function, empty for a manual mutant without `fn`. `{control}` is a
 /// planted control's name, empty for the others. `{site_module}` is
@@ -113,9 +115,12 @@ fn module_path(mutant: &Mutant) -> String {
         parts.pop();
     }
     if parts.len() == 1 && matches!(parts[0].as_str(), "lib" | "main") {
-        return mutant.package.replace('-', "_");
+        if mutant.inline.is_empty() {
+            return mutant.package.replace('-', "_");
+        }
+        parts.clear();
     }
-    parts.join("::")
+    modules::within(&parts.join("::"), &mutant.inline)
 }
 
 pub fn command_for(
@@ -163,8 +168,8 @@ pub fn module_command(
     if !applies {
         return None;
     }
-    let module = crate::modules::mounted_at(&file)?;
-    let template = scope_to_module(&verification.exec_command, Some(&module));
+    let module = modules::mounted_at(&file)?;
+    let template = scope_to_module(&verification.exec_command, &module);
     Some((module, expand(&template, mutant, worker)))
 }
 
@@ -304,15 +309,14 @@ pub fn vacuity_template(verification: &VerificationConfig) -> &[String] {
     }
 }
 
-/// `template` with `{module}` set to `module`, where the probed file's crate
-/// mounts it. The crate root (an empty `module`) has no name for
-/// `--verify-module`: there the two arguments become `--verify-root`. With no
-/// `module` known the template stays, and `expand` goes by the file's path.
-fn scope_to_module(template: &[String], module: Option<&str>) -> Vec<String> {
+/// `template` with `{module}` set to `module`. The crate root (an empty
+/// `module`) has no name for `--verify-module`: there the two arguments become
+/// `--verify-root`.
+fn scope_to_module(template: &[String], module: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(template.len());
     for part in template {
         match module {
-            Some("") if part == "{module}" => {
+            "" if part == "{module}" => {
                 match out.last_mut().filter(|flag| {
                     matches!(flag.as_str(), "--verify-module" | "--verify-only-module")
                 }) {
@@ -320,36 +324,60 @@ fn scope_to_module(template: &[String], module: Option<&str>) -> Vec<String> {
                     None => out.push(part.clone()),
                 }
             }
-            Some(name) if !name.is_empty() => out.push(part.replace("{module}", name)),
-            _ => out.push(part.clone()),
+            "" => out.push(part.clone()),
+            name => out.push(part.replace("{module}", name)),
         }
     }
     out
 }
 
-/// `template` for the files mounted at `modules`: the flag and `{module}`
-/// once per file. One file goes by [`scope_to_module`], known or not.
-fn scope_to_modules(template: &[String], modules: &[Option<String>]) -> Vec<String> {
+/// `template` for `modules`: the flag and `{module}` once per module.
+fn scope_to_modules(template: &[String], modules: &[String]) -> Vec<String> {
     let at = template.iter().position(|part| part == "{module}");
     let (Some(at @ 1..), [_, _, ..]) = (at, modules) else {
-        return scope_to_module(template, modules.first().and_then(Option::as_deref));
+        return scope_to_module(template, modules.first().map_or("", String::as_str));
     };
     let pair = &template[at - 1..=at];
     let mut out = template[..at - 1].to_vec();
     for module in modules {
-        out.extend(scope_to_module(pair, module.as_deref()));
+        out.extend(scope_to_module(pair, module));
     }
     out.extend_from_slice(&template[at + 1..]);
     out
 }
 
-/// Whether `file`'s probes can share a run with other files: the command names
-/// a module with a flag Verus takes more than once, and the file's is known.
-pub fn shares_a_run(verification: &VerificationConfig, file: &std::path::Path) -> bool {
+/// The module that holds `probe`'s function: where the crate mounts its file,
+/// then the inline modules around the function. Verus knows only modules that
+/// hold an item of its own, so a file whose items are all in an inline module
+/// has no module to name but that one. A file no `mod` declaration reaches goes
+/// by its path.
+fn probe_module(source: &std::path::Path, probe: &Mutant) -> String {
+    modules::mounted_at(&source.join(&probe.file)).map_or_else(
+        || module_path(probe),
+        |file| modules::within(&file, &probe.inline),
+    )
+}
+
+/// Whether the vacuity command names modules with a flag Verus takes more than once.
+fn takes_modules(verification: &VerificationConfig) -> bool {
     vacuity_template(verification)
         .windows(2)
         .any(|pair| pair[0] == "--verify-module" && pair[1] == "{module}")
-        && crate::modules::mounted_at(file).is_some()
+}
+
+/// Whether `file`'s probes can share a run with other files: the command takes
+/// several modules, and the file's is known.
+pub fn shares_a_run(verification: &VerificationConfig, file: &std::path::Path) -> bool {
+    takes_modules(verification) && modules::mounted_at(file).is_some()
+}
+
+/// Whether one vacuity run answers for one module only: the command names one,
+/// and not with a flag that can be repeated.
+pub fn one_module_a_run(verification: &VerificationConfig) -> bool {
+    !takes_modules(verification)
+        && vacuity_template(verification)
+            .iter()
+            .any(|part| part.contains("{module}"))
 }
 
 /// A probe's run answered: it reported results, whatever they say of the probe.
@@ -383,7 +411,7 @@ pub fn verified_nothing(command: &[String], output: &str) -> bool {
 
 /// Runs one batch of vacuity probes (`vacuous-requires`): every probe of one
 /// file or of one package's files (`texts`), already applied, in ONE run of
-/// `template` scoped to that package and those files' modules. Verus checks each function on its own, so each
+/// `template` scoped to that package and the modules of those probes. Verus checks each function on its own, so each
 /// probe is judged by the errors located in its own function (its `scope`,
 /// from its file's text before the probes were applied): see
 /// `classify_vacuity`. One `Execution` per probe, in `probes` order; each
@@ -402,12 +430,10 @@ pub fn execute_vacuity_batch(
     };
     let mut scoped = first.clone();
     scoped.oracle.package = Some(first.package.clone());
-    let mut files: Vec<_> = probes.iter().map(|p| &p.file).collect();
-    files.dedup();
-    let modules: Vec<_> = files
-        .iter()
-        .map(|file| crate::modules::mounted_at(&source.join(file)))
-        .collect();
+    let mut places: Vec<&Mutant> = probes.iter().collect();
+    places.sort_by_key(|p| (&p.file, &p.inline));
+    places.dedup_by_key(|p| (&p.file, &p.inline));
+    let modules: Vec<_> = places.iter().map(|p| probe_module(source, p)).collect();
     let template = scope_to_modules(template, &modules);
     let command = expand(&template, &scoped, worker);
     // The first run in a worker's target builds the dependencies, as a baseline does.
@@ -1043,6 +1069,7 @@ mod tests {
             scope: None,
             before_reveals: None,
             needs_package: false,
+            inline: Vec::new(),
             oracle: OracleSpec {
                 kind,
                 package: None,
@@ -1628,24 +1655,83 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_is_scoped_to_the_module_its_file_is_mounted_at() {
+    fn a_probe_is_verified_in_the_module_that_holds_its_function() {
+        let project = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| {
+            let file = project.path().join("src").join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        write(
+            "lib.rs",
+            "pub mod open;\nmod dir;\nverus! { mod listed; }\n#[path = \"far.rs\"]\nmod near;\nmod held { mod deep; }\n",
+        );
+        for name in [
+            "open.rs",
+            "dir/mod.rs",
+            "listed.rs",
+            "far.rs",
+            "held/deep.rs",
+            "stray.rs",
+        ] {
+            write(name, "");
+        }
+        let at = |file: &str, inline: &[&str]| {
+            let mut probe = mutant(OracleKind::Verus);
+            probe.file = PathBuf::from("src").join(file);
+            probe.inline = inline.iter().map(|&name| name.to_owned()).collect();
+            super::probe_module(project.path(), &probe)
+        };
+        for (file, module) in [
+            ("open.rs", "open"),
+            ("dir/mod.rs", "dir"),
+            ("listed.rs", "listed"),
+            ("far.rs", "near"),
+            ("held/deep.rs", "held::deep"),
+            ("stray.rs", "stray"),
+        ] {
+            assert_eq!(at(file, &[]), module);
+            assert_eq!(at(file, &["a", "b"]), format!("{module}::a::b"));
+        }
+        assert_eq!(at("lib.rs", &[]), "");
+        assert_eq!(at("lib.rs", &["a"]), "a", "not the root");
+        // By the path, for the commands no crate is read for.
+        let mut m = mutant(OracleKind::Verus);
+        m.file = "src/lib.rs".into();
+        m.inline = vec!["a".into()];
+        assert_eq!(super::expand(&["{module}".into()], &m, 0), ["a"]);
+        m.file = "src/b/c.rs".into();
+        assert_eq!(super::expand(&["{module}".into()], &m, 0), ["b::c::a"]);
+    }
+
+    #[test]
+    fn a_command_answers_for_one_module_or_several() {
+        let one = |command: &[&str]| {
+            super::one_module_a_run(&VerificationConfig {
+                vacuity_command: command.iter().map(|&part| part.to_owned()).collect(),
+                ..VerificationConfig::default()
+            })
+        };
+        assert!(!one(&["focus", "--verify-module", "{module}"]));
+        assert!(!one(&["build", "-p", "{package}"]), "the whole package");
+        assert!(one(&["focus", "--verify-module={module}"]));
+        assert!(one(&["./verify", "{module}"]));
+    }
+
+    #[test]
+    fn a_batch_names_each_module_once() {
         let template: Vec<String> = ["focus", "--", "--verify-module", "{module}"]
             .map(str::to_owned)
             .to_vec();
         let at = |module| super::scope_to_module(&template, module);
-        assert_eq!(at(Some("a::b")), ["focus", "--", "--verify-module", "a::b"]);
-        assert_eq!(at(Some("")), ["focus", "--", "--verify-root"]);
-        assert_eq!(at(None), template);
+        assert_eq!(at("a::b"), ["focus", "--", "--verify-module", "a::b"]);
+        assert_eq!(at(""), ["focus", "--", "--verify-root"]);
         let unscoped = vec!["build".to_owned()];
-        assert_eq!(super::scope_to_module(&unscoped, Some("")), unscoped);
+        assert_eq!(super::scope_to_module(&unscoped, ""), unscoped);
         // several files: the flag once per module, the root by its own flag
         let mut template = template;
         template.push("--time".into());
-        let several = [
-            Some("a".to_owned()),
-            Some(String::new()),
-            Some("b::c".to_owned()),
-        ];
+        let several = ["a", "", "b::c"].map(str::to_owned);
         assert_eq!(
             super::scope_to_modules(&template, &several),
             [

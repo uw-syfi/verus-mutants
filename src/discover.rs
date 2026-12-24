@@ -20,6 +20,7 @@ use crate::cargo::WorkspacePackage;
 use crate::config::{Config, ManualOracleConfig, OperatorsConfig};
 use crate::gate;
 use crate::model::{Campaign, Mutant, OracleKind, OracleSpec};
+use crate::modules;
 
 pub fn automatic_mutants(
     root: &Path,
@@ -118,7 +119,7 @@ fn discover_file(
         operator_oracles,
         excluded_functions,
         mutants,
-        inline: false,
+        inline: Vec::new(),
     };
     macros.visit_file(&syntax);
     Ok(())
@@ -133,16 +134,16 @@ struct VerusMacroVisitor<'a> {
     operator_oracles: &'a std::collections::BTreeMap<String, ManualOracleConfig>,
     excluded_functions: &'a GlobSet,
     mutants: &'a mut Vec<Mutant>,
-    /// Inside an inline `mod` (`Mutant::needs_package`).
-    inline: bool,
+    /// The inline modules around the item visited (`Mutant::inline`).
+    inline: Vec<String>,
 }
 
 impl<'ast> Visit<'ast> for VerusMacroVisitor<'_> {
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
         if !is_cfg_gated(&node.attrs) {
-            let outer = std::mem::replace(&mut self.inline, true);
+            self.inline.push(modules::name(node));
             visit::visit_item_mod(self, node);
-            self.inline = outer;
+            self.inline.pop();
         }
     }
 
@@ -165,7 +166,8 @@ impl<'ast> Visit<'ast> for VerusMacroVisitor<'_> {
                         excluded_functions: self.excluded_functions,
                         mutants: self.mutants,
                         function: None,
-                        needs_package: self.inline,
+                        needs_package: !self.inline.is_empty(),
+                        inline: self.inline.clone(),
                         code: Code::Verified,
                         unread: None,
                     };
@@ -208,6 +210,7 @@ pub fn plain_mutants(
         mutants: &mut mutants,
         function: None,
         needs_package: false,
+        inline: Vec::new(),
         code: Code::Plain { external_bodies },
         unread: None,
     };
@@ -231,6 +234,8 @@ struct ExecVisitor<'a> {
     function: Option<String>,
     /// `Mutant::needs_package` of the mutants found here.
     needs_package: bool,
+    /// `Mutant::inline` of the mutants found here.
+    inline: Vec<String>,
     code: Code,
     /// Why a `verus!` body met in plain code could not be read.
     unread: Option<String>,
@@ -359,6 +364,7 @@ impl ExecVisitor<'_> {
             scope: None,
             before_reveals: None,
             needs_package: self.needs_package,
+            inline: self.inline.clone(),
             oracle,
         });
     }
@@ -648,7 +654,9 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
         if !self.gated(&node.attrs) {
             let outer = std::mem::replace(&mut self.needs_package, true);
+            self.inline.push(modules::name(node));
             visit::visit_item_mod(self, node);
+            self.inline.pop();
             self.needs_package = outer;
         }
     }
@@ -2075,5 +2083,35 @@ verus! { fn after() -> bool { true } }
                 "in_outer_inline_mod"
             ])
         );
+    }
+
+    #[test]
+    fn a_mutant_names_the_inline_modules_around_it() {
+        let source = r#"
+verus! {
+fn first() -> bool { true }
+mod a { mod r#b { fn deep() -> bool { true } } fn shallow() -> bool { true } }
+fn between() -> bool { true }
+}
+mod c { verus! { mod d { fn mixed() -> bool { true } } } }
+verus! { fn last() -> bool { true } }
+"#;
+        let mutants = discover_source(source, &OperatorsConfig::default());
+        let of = |name: &str| -> BTreeSet<String> {
+            let of = mutants
+                .iter()
+                .filter(|m| m.function.as_deref() == Some(name));
+            of.map(|m| m.inline.join("::")).collect()
+        };
+        for (function, inline) in [
+            ("first", ""),
+            ("deep", "a::b"),
+            ("shallow", "a"),
+            ("between", ""),
+            ("mixed", "c::d"),
+            ("last", ""),
+        ] {
+            assert_eq!(of(function), BTreeSet::from([inline.into()]), "{function}");
+        }
     }
 }

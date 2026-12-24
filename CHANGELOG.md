@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.1
+
+- A vacuity probe is verified in the module that holds its function, also when that is an inline `mod x { .. }` of its
+  file. Until now the file's own module was named. Verus lists only modules that hold an item themselves, so a file
+  with nothing but inline modules gave `could not find module` and its probes were never judged. In the crate
+  root it was worse: `--verify-root` leaves inline modules out, so their sound probes were reported `vacuous`. `{module}`
+  in every other command names the inline modules too, and `list --json` gives them as `inline`.
+
 ## 0.9.0
 
 - A planted control is a value of one compiler cfg behind one Cargo feature:
