@@ -71,11 +71,12 @@ pub struct Mutant {
     /// the edit (start, end, replacement) that puts it before them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_reveals: Option<(usize, usize, String)>,
-    /// An exec mutant whose function's body can matter to other modules (a
-    /// `const fn`, which rustc evaluates, or an attribute that may derive a
-    /// spec from the body): its verdict needs the whole package.
+    /// An exec mutant its file's module cannot judge: its function's body can
+    /// matter to other modules (a `const fn`, which rustc evaluates, or an
+    /// attribute that may derive a spec from the body), or it is in an inline
+    /// `mod`, which verifying the file's module leaves out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub body_is_seen: bool,
+    pub needs_package: bool,
     pub oracle: OracleSpec,
 }
 

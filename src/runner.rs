@@ -1539,7 +1539,7 @@ mod tests {
             detail: None,
             scope: Some(scope),
             before_reveals: None,
-            body_is_seen: false,
+            needs_package: false,
             oracle: crate::model::OracleSpec {
                 kind: crate::model::OracleKind::Verus,
                 package: None,

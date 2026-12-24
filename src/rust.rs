@@ -115,7 +115,7 @@ fn into_mutant(
         detail: None,
         scope: None,
         before_reveals: None,
-        body_is_seen: false,
+        needs_package: false,
         oracle: oracle.to_spec(&candidate.package),
     })
 }

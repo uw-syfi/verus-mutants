@@ -55,8 +55,8 @@ pub struct VerificationConfig {
     /// (`cargo verus focus -p {package} -- --verify-module {module}`): the
     /// mutant edits a function's body, and other modules are verified against
     /// the function's contract only. `{module}` is the module the crate mounts
-    /// the file at. Empty, a file whose module is unknown, or a file with an
-    /// inline `mod` (which the flag leaves out): `command`.
+    /// the file at. Empty, a file whose module is unknown, or a mutant its
+    /// module cannot judge (`Mutant::needs_package`): `command`.
     pub exec_command: Vec<String>,
     /// Command for redundancy operators, run once per affected package. It
     /// must verify the whole package (no `{module}` scoping), because callers
@@ -652,7 +652,7 @@ impl ManualMutantConfig {
             detail: None,
             scope: None,
             before_reveals: None,
-            body_is_seen: false,
+            needs_package: false,
             oracle: OracleSpec {
                 kind: oracle.kind,
                 package: oracle_package,

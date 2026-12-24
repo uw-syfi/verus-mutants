@@ -4,10 +4,10 @@
 
 - `[verification] exec_command`: the command for an automatic exec mutant, meant to verify only the module of its file
   (`-- --verify-module {module}`). The mutant edits a function's body, and other modules are verified against the
-  function's contract only. `{module}` is the module the crate mounts the file at, the crate root by `--verify-root`. A
-  file with an inline `mod`, or one whose module is unknown, keeps `command`; so do manual, planted, redundancy and
-  vacuity mutants. So does a mutant whose function's body other
-  modules may see (`body_is_seen`): a `const fn`, or one with an attribute that may derive a spec from the body. Refused
+  function's contract only. `{module}` is the module the crate mounts the file at, the crate root by `--verify-root`.
+  `command` still judges a mutant its module cannot (`needs_package`): in a `const fn`, in a function (or `impl`) with an
+  attribute that may derive a spec from the body, or in an inline `mod`, which the flag leaves out. It also runs for a file
+  whose module is unknown, and for manual, planted, redundancy and vacuity mutants as before. Refused
   together with `mutate_contracts`, `mutate_spec_functions` or `external_body_visibility_widening`. Not set: `command`,
   as before. `summary.json` and the log line say for each exec mutant what was verified (`verified`: `module a::b` or
   `package`).

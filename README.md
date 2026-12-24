@@ -167,9 +167,9 @@ baseline_timeout_seconds = 900
 # Optional: the command for an automatic exec mutant. The mutant edits one
 # function's body, which other modules do not see, so its own module is enough:
 #   exec_command = ["cargo", "verus", "focus", "-p", "{package}", "--", "--verify-module", "{module}"]
-# {module} is the module the crate mounts the file at (the root by --verify-root). A file with an inline `mod`,
-# or one whose module is unknown, runs `command`; so does a `const fn` or a function with an attribute that may
-# derive a spec from its body. `verified` in summary.json says which of the two judged each mutant.
+# {module} is the module the crate mounts the file at (the root by --verify-root). `command` runs instead when that
+# is unknown, and for a mutant in a `const fn`, in a function with an attribute that may derive a spec from its body,
+# or in an inline `mod` (the flag leaves it out). `verified` in summary.json says which of the two judged each mutant.
 
 # Command placeholders (verification.command, baseline_command and command
 # oracles): {package}; {module}, the Verus module path of the mutated file

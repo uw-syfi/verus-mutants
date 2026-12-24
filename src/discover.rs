@@ -117,6 +117,7 @@ fn discover_file(
         operator_oracles,
         excluded_functions,
         mutants,
+        inline: false,
     };
     macros.visit_file(&syntax);
     Ok(())
@@ -131,12 +132,16 @@ struct VerusMacroVisitor<'a> {
     operator_oracles: &'a std::collections::BTreeMap<String, ManualOracleConfig>,
     excluded_functions: &'a GlobSet,
     mutants: &'a mut Vec<Mutant>,
+    /// Inside an inline `mod` (`Mutant::needs_package`).
+    inline: bool,
 }
 
 impl<'ast> Visit<'ast> for VerusMacroVisitor<'_> {
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
         if !is_cfg_gated(&node.attrs) {
+            let outer = std::mem::replace(&mut self.inline, true);
             visit::visit_item_mod(self, node);
+            self.inline = outer;
         }
     }
 
@@ -159,7 +164,7 @@ impl<'ast> Visit<'ast> for VerusMacroVisitor<'_> {
                         excluded_functions: self.excluded_functions,
                         mutants: self.mutants,
                         function: None,
-                        body_is_seen: false,
+                        needs_package: self.inline,
                     };
                     visitor.visit_file(&file);
                 }
@@ -183,8 +188,8 @@ struct ExecVisitor<'a> {
     excluded_functions: &'a GlobSet,
     mutants: &'a mut Vec<Mutant>,
     function: Option<String>,
-    /// Other modules may see the current function's body (`Mutant::body_is_seen`).
-    body_is_seen: bool,
+    /// `Mutant::needs_package` of the mutants found here.
+    needs_package: bool,
 }
 
 impl ExecVisitor<'_> {
@@ -263,7 +268,7 @@ impl ExecVisitor<'_> {
             detail,
             scope: None,
             before_reveals: None,
-            body_is_seen: self.body_is_seen,
+            needs_package: self.needs_package,
             oracle,
         });
     }
@@ -530,16 +535,18 @@ impl ExecVisitor<'_> {
 impl<'ast> Visit<'ast> for ExecVisitor<'_> {
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
         if !is_cfg_gated(&node.attrs) {
+            let outer = std::mem::replace(&mut self.needs_package, true);
             visit::visit_item_mod(self, node);
+            self.needs_package = outer;
         }
     }
 
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
         if !is_cfg_gated(&node.attrs) {
-            let outer = self.body_is_seen;
-            self.body_is_seen |= may_derive_a_spec(&node.attrs);
+            let outer = self.needs_package;
+            self.needs_package |= may_derive_a_spec(&node.attrs);
             visit::visit_item_impl(self, node);
-            self.body_is_seen = outer;
+            self.needs_package = outer;
         }
     }
 
@@ -608,10 +615,10 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
             visit::visit_signature(self, &node.sig);
         }
         if !external {
-            let outer = self.body_is_seen;
-            self.body_is_seen |= node.sig.constness.is_some() || may_derive_a_spec(&node.attrs);
+            let outer = self.needs_package;
+            self.needs_package |= node.sig.constness.is_some() || may_derive_a_spec(&node.attrs);
             visit::visit_block(self, &node.block);
-            self.body_is_seen = outer;
+            self.needs_package = outer;
         }
         self.function = previous;
     }
@@ -646,10 +653,10 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
             visit::visit_signature(self, &node.sig);
         }
         if !external {
-            let outer = self.body_is_seen;
-            self.body_is_seen |= node.sig.constness.is_some() || may_derive_a_spec(&node.attrs);
+            let outer = self.needs_package;
+            self.needs_package |= node.sig.constness.is_some() || may_derive_a_spec(&node.attrs);
             visit::visit_block(self, &node.block);
-            self.body_is_seen = outer;
+            self.needs_package = outer;
         }
         self.function = previous;
     }
@@ -1838,7 +1845,7 @@ fn f(x: u32, o: Option<u32>) -> Result<u32, ()> {
     }
 
     #[test]
-    fn a_body_other_modules_may_see_is_marked() {
+    fn a_mutant_its_module_cannot_judge_is_marked() {
         let source = r#"
 verus! {
 const K: bool = true;
@@ -1857,17 +1864,22 @@ impl S {
 }
 #[derived]
 impl T { fn in_marked_impl() -> bool { true } }
+mod deep { fn in_inline_mod() -> bool { true } }
+#[cfg(feature = "planted")]
+mod variants { fn gated() -> bool { true } }
 fn last() -> bool { true }
 }
+mod outer { verus! { fn in_outer_inline_mod() -> bool { true } } }
+verus! { fn after() -> bool { true } }
 "#;
         let mutants = discover_source(source, &OperatorsConfig::default());
         let of = |seen: bool| -> BTreeSet<&str> {
-            let of = mutants.iter().filter(|m| m.body_is_seen == seen);
+            let of = mutants.iter().filter(|m| m.needs_package == seen);
             of.map(|m| m.function.as_deref().unwrap()).collect()
         };
         assert_eq!(
             of(false),
-            BTreeSet::from(["plain", "known", "method", "last"])
+            BTreeSet::from(["plain", "known", "method", "last", "after"])
         );
         // `K` is in neither: a constant is never mutated.
         assert_eq!(
@@ -1877,7 +1889,9 @@ fn last() -> bool { true }
                 "derived",
                 "unknown",
                 "constant_method",
-                "in_marked_impl"
+                "in_marked_impl",
+                "in_inline_mod",
+                "in_outer_inline_mod"
             ])
         );
     }

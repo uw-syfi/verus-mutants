@@ -24,39 +24,6 @@ pub fn mounted_at(file: &Path) -> Option<String> {
         .find_map(|root| find(&root, &wanted))
 }
 
-/// Whether `file` declares a module in place (`mod x { .. }`, also inside
-/// `verus!`), which `--verify-module` of the file's own module leaves out.
-/// True for a file that cannot be read.
-pub fn has_inline_module(file: &Path) -> bool {
-    fn any(items: &[Item]) -> bool {
-        items.iter().any(|item| match item {
-            Item::Mod(node) => node.content.is_some() && !node.attrs.iter().any(is_cfg_test),
-            Item::Macro(node)
-                if node
-                    .mac
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|s| s.ident == "verus") =>
-            {
-                verus_syn::parse2::<verus_syn::File>(node.mac.tokens.clone())
-                    .map_or(true, |body| any(&body.items))
-            }
-            _ => false,
-        })
-    }
-    fs::read_to_string(file)
-        .ok()
-        .and_then(|text| verus_syn::parse_file(&text).ok())
-        .is_none_or(|syntax| any(&syntax.items))
-}
-
-/// Exactly `#[cfg(test)]`: a module the default build leaves out.
-fn is_cfg_test(attribute: &verus_syn::Attribute) -> bool {
-    attribute.path().is_ident("cfg")
-        && matches!(attribute.parse_args::<Meta>(), Ok(Meta::Path(path)) if path.is_ident("test"))
-}
-
 /// A file still to read: where it is, the directory its plain `mod x;` files
 /// are in, and its module path.
 struct Mounted {
