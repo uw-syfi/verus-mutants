@@ -970,10 +970,19 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
                     continue;
                 }
                 if let Some((start, end)) = byte_range(self.source, replacement.span()) {
+                    let text = &self.source[start..end];
+                    // An arm whose body is a block needs no comma after it; any other body does.
+                    let bare = arm.comma.is_none()
+                        && index + 1 < node.arms.len()
+                        && !matches!(**replacement, Expr::Block(_));
                     self.add(
                         arm.body.span(),
                         "substitute-match-arm-body",
-                        self.source[start..end].into(),
+                        if bare {
+                            format!("{{ {text} }}")
+                        } else {
+                            text.into()
+                        },
                     );
                 }
             }
@@ -1779,6 +1788,20 @@ mod tests { fn inner(x: u32) -> u32 { x + 11 } }
         assert_eq!(found, expected);
         for mutant in &mutants {
             verus_syn::parse_file(&apply_to(source, mutant)).expect("mutant parses");
+        }
+    }
+
+    #[test]
+    fn a_match_arm_without_a_comma_takes_a_block() {
+        let source =
+            "verus! {\nfn f(a: bool) -> u32 {\n    match a { true => { 1 } false => 2 }\n}\n}\n";
+        let swaps: Vec<_> = discover_source(source, &OperatorsConfig::default())
+            .into_iter()
+            .filter(|m| m.operator == "substitute-match-arm-body")
+            .collect();
+        assert_eq!(swaps.len(), 2);
+        for swap in &swaps {
+            verus_syn::parse_file(&apply_to(source, swap)).expect("mutant parses");
         }
     }
 

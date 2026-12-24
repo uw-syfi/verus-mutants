@@ -25,27 +25,40 @@ pub struct Suites<'a> {
 
 impl<'a> Suites<'a> {
     /// Runs every suite on the clean tree. One that fails or passes no test is an error: it could not judge an edit.
+    /// `None`: that alone took until `until`, as the first build on a new machine can.
     pub fn new(
         source: &'a Path,
         target: &'a Path,
         logs: &'a Path,
         names: &'a [String],
         configs: &'a BTreeMap<String, PlainSuiteConfig>,
-    ) -> Result<Self> {
+        until: Option<Instant>,
+    ) -> Result<Option<Self>> {
         let mut suites = Vec::new();
         for name in names {
             let config = configs
                 .get(name)
                 .with_context(|| format!("no suite {name}"))?;
-            eprintln!("clean {name}: {}", config.command.join(" "));
-            let raw = run_process(
-                source,
-                target,
-                &config.command,
-                config.baseline_timeout_seconds,
-            )?;
             let log = logs.join(format!("clean-{name}.log"));
-            fs::write(&log, &raw.output)?;
+            let mut raw = None;
+            for command in [&config.build, &config.command] {
+                if command.is_empty() {
+                    continue;
+                }
+                eprintln!("clean {name}: {}", command.join(" "));
+                let limit = config.baseline_timeout_seconds.min(left(until));
+                let ran = run_process(source, target, command, limit)?;
+                fs::write(&log, &ran.output)?;
+                if ran.timed_out && limit < config.baseline_timeout_seconds {
+                    return Ok(None);
+                }
+                let failed = ran.returncode != Some(0);
+                raw = Some(ran);
+                if failed {
+                    break;
+                }
+            }
+            let raw = raw.with_context(|| format!("suite {name} has no command"))?;
             let passed = passed_test_count(&raw.output);
             anyhow::ensure!(
                 raw.returncode == Some(0) && passed > 0,
@@ -57,12 +70,12 @@ impl<'a> Suites<'a> {
             eprintln!("  {passed} tests pass ({:.0} s)", raw.elapsed_seconds);
             suites.push((name.as_str(), config, passed));
         }
-        Ok(Self {
+        Ok(Some(Self {
             source,
             target,
             logs,
             suites,
-        })
+        }))
     }
 
     /// The verdict on `edit`, applied to the worker's tree and taken back. `until`: when the run is out of time.
@@ -79,10 +92,7 @@ impl<'a> Suites<'a> {
     fn ask(&self, edit: PlainEdit, until: Option<Instant>) -> Result<PlainResult> {
         let mut ran = Vec::new();
         for (name, config, clean) in &self.suites {
-            let left = until.map_or(u64::MAX, |until| {
-                until.saturating_duration_since(Instant::now()).as_secs()
-            });
-            let limit = config.timeout_seconds.min(left.max(1));
+            let limit = config.timeout_seconds.min(left(until));
             let raw = run_process(self.source, self.target, &config.command, limit)?;
             fs::write(
                 self.logs.join(format!("{}-{name}.log", edit.mutant.id)),
@@ -116,6 +126,14 @@ impl<'a> Suites<'a> {
             why: None,
         })
     }
+}
+
+/// The whole seconds left, at least one.
+fn left(until: Option<Instant>) -> u64 {
+    until.map_or(u64::MAX, |until| {
+        let left = until.saturating_duration_since(Instant::now());
+        left.as_secs().max(1)
+    })
 }
 
 /// What a suite's output says of an edit; `None`: it did not notice it. `clean`: the tests it passes on the clean tree.

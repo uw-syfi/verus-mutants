@@ -28,6 +28,7 @@ outside_inventory = true
 
 [plain_code.suites.unit]
 command = ["sh", "suite.sh"]
+build = ["sh", "-c", "touch prepared"]
 timeout_seconds = 3
 baseline_timeout_seconds = 20
 "#;
@@ -276,9 +277,30 @@ fn a_group_whose_share_comes_to_no_edit_says_so() {
 }
 
 #[test]
-fn an_edit_past_the_deadline_is_not_run_and_a_run_of_only_those_fails() {
+fn a_run_out_of_time_reports_its_edits_as_not_run() {
     let project = project();
     let (ok, out) = plain(project.path(), &["--deadline-seconds", "0"]);
+    assert!(
+        ok && out.contains("WARNING: group a: no edit was judged"),
+        "{out}"
+    );
+    // So does one whose clean run alone takes the time.
+    let slow = "[ -e built ] || { touch built; sleep 30; }\n".to_owned() + SUITE;
+    write(project.path(), "suite.sh", &slow);
+    let (ok, out) = plain(project.path(), &["--deadline-seconds", "2"]);
+    assert!(
+        ok && out.contains("WARNING: group a: no edit was judged"),
+        "{out}"
+    );
+}
+
+#[test]
+fn edits_none_of_which_had_its_tests_run_fail_the_run() {
+    let project = project();
+    let broken = "grep -q 'x < 9' a/src/lib.rs && grep -q '{ 5 }' a/src/lib.rs && \
+                  grep -q 'bool { true }' a/src/lib.rs && grep -q '= 4' a/src/lib.rs || exit 1\n";
+    write(project.path(), "suite.sh", &(broken.to_owned() + SUITE));
+    let (ok, out) = plain(project.path(), &["--group", "a"]);
     assert!(!ok && out.contains("no edit had its tests run"), "{out}");
 }
 

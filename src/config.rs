@@ -300,6 +300,10 @@ pub struct PlainUnsampledConfig {
 #[serde(deny_unknown_fields)]
 pub struct PlainSuiteConfig {
     pub command: Vec<String>,
+    /// Optional: builds the suite before its clean run, which a command with a limit of its own may need on a cold
+    /// target directory.
+    #[serde(default)]
+    pub build: Vec<String>,
     /// Limit for one edit's run, its build included.
     pub timeout_seconds: u64,
     /// Limit for the clean run, which builds the worker's dependencies.

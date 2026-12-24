@@ -465,7 +465,7 @@ pub struct PlainOptions<'a> {
 
 /// The `plain` campaign: edits of code outside `verus!`, judged by test suites. A report: a survivor, an edit that did
 /// not compile and one that timed out do not fail it. What fails it is a run that could not judge: a stale config, a
-/// suite that does not pass on the clean tree, or edits none of which had its tests run.
+/// suite that does not pass on the clean tree, or edits none of which had its tests run though there was time.
 pub fn plain(options: PlainOptions<'_>) -> Result<()> {
     let started = Instant::now();
     if !options.merge.is_empty() {
@@ -537,24 +537,35 @@ pub fn plain(options: PlainOptions<'_>) -> Result<()> {
         Ok(())
     };
     publish(&summary)?;
+    let mut out_of_time = false;
     for group in plan
         .groups
         .into_iter()
         .filter(|group| !group.edits.is_empty())
     {
-        let suites = Suites::new(&source, &target, &logs, &group.suites, &config.suites)?;
+        let suites = Suites::new(
+            &source,
+            &target,
+            &logs,
+            &group.suites,
+            &config.suites,
+            until,
+        )?;
         let mut longest = Duration::ZERO;
         for edit in group.edits {
             let begun = Instant::now();
-            let result = if until.is_some_and(|until| begun + longest >= until) {
-                PlainResult {
-                    edit,
-                    verdict: Verdict::NotRun,
-                    ran: Vec::new(),
-                    why: Some("the run was out of time".into()),
+            let in_time = until.is_none_or(|until| begun + longest < until);
+            let result = match &suites {
+                Some(suites) if in_time => suites.judge(edit, until)?,
+                _ => {
+                    out_of_time = true;
+                    PlainResult {
+                        edit,
+                        verdict: Verdict::NotRun,
+                        ran: Vec::new(),
+                        why: Some("the run was out of time".into()),
+                    }
                 }
-            } else {
-                suites.judge(edit, until)?
             };
             longest = longest.max(begun.elapsed());
             eprintln!(
@@ -573,6 +584,7 @@ pub fn plain(options: PlainOptions<'_>) -> Result<()> {
     println!("{}", report::plain(&summary));
     anyhow::ensure!(
         summary.results.is_empty()
+            || out_of_time
             || summary
                 .results
                 .iter()

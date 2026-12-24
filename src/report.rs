@@ -191,6 +191,12 @@ pub fn plain(summary: &PlainSummary) -> String {
             count(Verdict::NotRun),
         );
     }
+    for group in summary.possible.keys() {
+        let mut of = summary.results.iter().filter(|r| &r.edit.group == group);
+        if of.clone().next().is_some() && of.all(|r| r.verdict == Verdict::NotRun) {
+            text += &format!("\n**WARNING: group {group}: no edit was judged.**\n");
+        }
+    }
     let section = |title: &str, verdict: Verdict| {
         let of: Vec<_> = summary
             .results

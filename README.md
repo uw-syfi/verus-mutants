@@ -371,6 +371,7 @@ reason = "nothing opens it"
 command = ["cargo", "test", "-p", "driver"]
 timeout_seconds = 60
 baseline_timeout_seconds = 300
+# build = [..]                           # optional, before the clean run: builds a suite that has a limit of its own
 # and [plain_code.suites.end-to-end]
 ```
 
