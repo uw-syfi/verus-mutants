@@ -13,6 +13,7 @@ use crate::baseline;
 use crate::cargo;
 use crate::config;
 use crate::discover;
+use crate::edits;
 use crate::materialize;
 use crate::model::{Mutant, MutantResult, Outcome, PlainResult, PlainSummary, RunSummary, Verdict};
 use crate::oracle;
@@ -990,9 +991,9 @@ fn retain_in_scope(
     Ok(())
 }
 
-/// Runs planted controls one at a time in the project's own tree and Cargo
-/// target directory: they edit no file, so they need no isolated copy, and an
-/// already-built workspace stays warm. Each package is first built with the
+/// Runs planted controls one at a time in the project's Cargo target directory, so
+/// an already-built workspace stays warm: a control behind the cfg in the project's
+/// own tree, a control with edits in a private copy of it (`materialize::Copy`). Each package is first built with the
 /// switch on and no control (`[planted_features] baseline_command`); a planted
 /// kill means nothing if that build fails too. Every command holds the
 /// package's mutant slot (`crate::slots`), so none can replay another's build.
@@ -1010,18 +1011,26 @@ fn execute_planted(
     let verification = &config.verification;
     let log_root = root.join("target/verus-mutants/logs");
     let mut clean = BTreeSet::new();
+    let mut copy = None;
     for mutant in mutants {
         if clean.insert(mutant.package.clone()) {
             planted_baseline(root, &target, &mutant, config, &log_root)?;
         }
         eprintln!("planted {}: {}", mutant.package, mutant.control());
-        let execution = execute_planted_one(
-            root,
-            &target,
-            &mutant,
-            &config.planted_features.scoped_command,
-            verification,
-        )?;
+        let run = |source: &Path| {
+            let scoped = &config.planted_features.scoped_command;
+            execute_planted_one(source, &target, &mutant, scoped, verification)
+        };
+        let execution = if mutant.edits.is_empty() {
+            run(root)?
+        } else {
+            let planted = edits::plant(&mutant.edits, |file| planted::read(root, file))
+                .map_err(|why| anyhow::anyhow!("control {}: {why}", mutant.id))?;
+            if copy.is_none() {
+                copy = Some(materialize::Copy::of(root, &target)?);
+            }
+            copy.as_ref().expect("made above").with(&planted, run)?
+        };
         let log = PathBuf::from(format!("target/verus-mutants/logs/{}.log", mutant.id));
         fs::write(root.join(&log), &execution.output)?;
         eprintln!(
@@ -1880,6 +1889,7 @@ mod tests {
             before_reveals: None,
             needs_package: false,
             inline: Vec::new(),
+            edits: Vec::new(),
             oracle: crate::model::OracleSpec {
                 kind: crate::model::OracleKind::Verus,
                 package: None,

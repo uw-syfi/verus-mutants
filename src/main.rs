@@ -4,6 +4,7 @@ mod cargo;
 mod config;
 mod controls;
 mod discover;
+mod edits;
 mod find;
 mod gate;
 mod materialize;

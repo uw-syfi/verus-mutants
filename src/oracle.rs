@@ -1151,6 +1151,7 @@ mod tests {
             before_reveals: None,
             needs_package: false,
             inline: Vec::new(),
+            edits: Vec::new(),
             oracle: OracleSpec {
                 kind,
                 package: None,

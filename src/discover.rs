@@ -157,6 +157,7 @@ fn discover_file(
         excluded_functions,
         mutants,
         inline: Vec::new(),
+        edits: Vec::new(),
     };
     macros.visit_file(&syntax);
     Ok(())
@@ -205,6 +206,7 @@ impl<'ast> Visit<'ast> for VerusMacroVisitor<'_> {
                         function: None,
                         needs_package: !self.inline.is_empty(),
                         inline: self.inline.clone(),
+                        edits: Vec::new(),
                         code: Code::Verified,
                         unread: None,
                     };
@@ -248,6 +250,7 @@ pub fn plain_mutants(
         function: None,
         needs_package: false,
         inline: Vec::new(),
+        edits: Vec::new(),
         code: Code::Plain { external_bodies },
         unread: None,
     };
@@ -402,6 +405,7 @@ impl ExecVisitor<'_> {
             before_reveals: None,
             needs_package: self.needs_package,
             inline: self.inline.clone(),
+            edits: Vec::new(),
             oracle,
         });
     }
@@ -1423,6 +1427,122 @@ pub struct FnSpan {
     pub end: usize,
     pub bytes: (usize, usize),
     pub cfg: bool,
+}
+
+/// The byte ranges, attributes included, of every item, statement, expression, match arm, field and parameter of
+/// `source` that starts with an attribute, `verus!` bodies too; one of a comma-separated list ends after its comma.
+/// `Err`: why the file does not parse.
+pub fn attributed(source: &str) -> Result<Vec<(usize, usize)>, String> {
+    let syntax = verus_syn::parse_file(source)
+        .map_err(|_| parse_error(source).unwrap_or_else(|| "it does not parse".into()))?;
+    let lines = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    let mut nodes = Nodes {
+        source,
+        lines,
+        found: std::collections::BTreeSet::new(),
+    };
+    nodes.visit_file(&syntax);
+    Ok(nodes.found.into_iter().collect())
+}
+
+struct Nodes<'s> {
+    source: &'s str,
+    /// Where each line starts.
+    lines: Vec<usize>,
+    found: std::collections::BTreeSet<(usize, usize)>,
+}
+
+impl Nodes<'_> {
+    /// `column` counts characters.
+    fn offset(&self, at: LineColumn) -> Option<usize> {
+        let start = *self.lines.get(at.line.checked_sub(1)?)?;
+        let line = &self.source[start..];
+        line.char_indices()
+            .nth(at.column)
+            .map(|(byte, _)| start + byte)
+            .or_else(|| (line.chars().count() == at.column).then_some(self.source.len()))
+    }
+
+    fn add(&mut self, span: Span, listed: bool) {
+        let (Some(start), Some(mut end)) = (self.offset(span.start()), self.offset(span.end()))
+        else {
+            return;
+        };
+        let text = &self.source[start..];
+        if !["#", "/"].iter().any(|first| text.starts_with(first)) {
+            return;
+        }
+        if listed {
+            let rest = &self.source[end..];
+            if rest.trim_start().starts_with(',') {
+                end += rest.len() - rest.trim_start().len() + 1;
+            }
+        }
+        self.found.insert((start, end));
+    }
+}
+
+impl<'ast> Visit<'ast> for Nodes<'_> {
+    fn visit_item(&mut self, node: &'ast verus_syn::Item) {
+        self.add(node.span(), false);
+        visit::visit_item(self, node);
+    }
+    fn visit_impl_item(&mut self, node: &'ast verus_syn::ImplItem) {
+        self.add(node.span(), false);
+        visit::visit_impl_item(self, node);
+    }
+    fn visit_trait_item(&mut self, node: &'ast verus_syn::TraitItem) {
+        self.add(node.span(), false);
+        visit::visit_trait_item(self, node);
+    }
+    fn visit_stmt(&mut self, node: &'ast verus_syn::Stmt) {
+        self.add(node.span(), false);
+        visit::visit_stmt(self, node);
+    }
+    fn visit_expr(&mut self, node: &'ast verus_syn::Expr) {
+        self.add(node.span(), true);
+        visit::visit_expr(self, node);
+    }
+    fn visit_arm(&mut self, node: &'ast verus_syn::Arm) {
+        self.add(node.span(), true);
+        visit::visit_arm(self, node);
+    }
+    fn visit_field_value(&mut self, node: &'ast verus_syn::FieldValue) {
+        self.add(node.span(), true);
+        visit::visit_field_value(self, node);
+    }
+    fn visit_field(&mut self, node: &'ast verus_syn::Field) {
+        self.add(node.span(), true);
+        visit::visit_field(self, node);
+    }
+    fn visit_field_pat(&mut self, node: &'ast verus_syn::FieldPat) {
+        self.add(node.span(), true);
+        visit::visit_field_pat(self, node);
+    }
+    fn visit_variant(&mut self, node: &'ast verus_syn::Variant) {
+        self.add(node.span(), true);
+        visit::visit_variant(self, node);
+    }
+    fn visit_fn_arg(&mut self, node: &'ast verus_syn::FnArg) {
+        self.add(node.span(), true);
+        visit::visit_fn_arg(self, node);
+    }
+    fn visit_item_macro(&mut self, node: &'ast ItemMacro) {
+        if is_verus_macro(&node.mac.path) {
+            if let Ok(file) = verus_syn::parse2::<verus_syn::File>(node.mac.tokens.clone()) {
+                self.visit_file(&file);
+            }
+        }
+    }
+    fn visit_stmt_macro(&mut self, node: &'ast verus_syn::StmtMacro) {
+        if is_verus_macro(&node.mac.path) {
+            if let Ok(file) = verus_syn::parse2::<verus_syn::File>(node.mac.tokens.clone()) {
+                self.visit_file(&file);
+            }
+        }
+    }
 }
 
 /// True when `attributes` hold a `#[cfg(..)]`.

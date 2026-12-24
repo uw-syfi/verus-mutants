@@ -22,6 +22,16 @@ pub struct Found {
     pub faults: Vec<(usize, String)>,
 }
 
+/// Whether `name` can name a control: `prefix`, then `[a-z0-9-]+`.
+pub fn is_name(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix).is_some_and(|own| {
+        !own.is_empty()
+            && own
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+    })
+}
+
 /// Reads one source file. `Err`: its text cannot be split into tokens.
 pub fn read(text: &str, naming: Naming<'_>) -> Result<Found, String> {
     let mut found = Found::default();
@@ -143,12 +153,7 @@ impl Reader<'_> {
         };
         let text = literal.to_string();
         let name = text.strip_prefix('"')?.strip_suffix('"')?;
-        let own = name.strip_prefix(self.naming.prefix)?;
-        let good = !own.is_empty()
-            && own
-                .bytes()
-                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'));
-        good.then(|| name.to_owned())
+        is_name(name, self.naming.prefix).then(|| name.to_owned())
     }
 
     fn faults(&mut self, tokens: &[TokenTree]) {

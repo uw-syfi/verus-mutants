@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use crate::cargo::WorkspacePackage;
 use crate::find;
-use crate::model::{Campaign, Mutant, OracleKind, OracleSpec, RefusedBy};
+use crate::model::{Campaign, Edit, Mutant, OracleKind, OracleSpec, RefusedBy};
 use crate::modules;
 use crate::site::Site;
 
@@ -353,6 +353,9 @@ pub struct ExpectFull {
     pub site: String,
     #[serde(default)]
     pub by: RefusedBy,
+    /// The edits that plant the control, when it is kept outside the source (`crate::edits`).
+    #[serde(default, rename = "edit")]
+    pub edits: Vec<Edit>,
 }
 
 impl ExpectEntry {
@@ -368,6 +371,14 @@ impl ExpectEntry {
         match self {
             ExpectEntry::Site(_) => RefusedBy::Proof,
             ExpectEntry::Full(full) => full.by,
+        }
+    }
+
+    /// The edits that plant the control; none: the source holds it behind the cfg.
+    pub fn edits(&self) -> &[Edit] {
+        match self {
+            ExpectEntry::Site(_) => &[],
+            ExpectEntry::Full(full) => &full.edits,
         }
     }
 }
@@ -764,6 +775,7 @@ impl ManualMutantConfig {
             before_reveals: None,
             needs_package: false,
             inline: Vec::new(),
+            edits: Vec::new(),
             oracle: OracleSpec {
                 kind: oracle.kind,
                 package: oracle_package,

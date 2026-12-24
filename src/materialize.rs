@@ -1,11 +1,89 @@
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use walkdir::WalkDir;
 
 use crate::find;
 use crate::model::{Campaign, Mutant};
+
+/// **A private copy of the project for controls that edit its source.** Every file keeps its modification time, and the
+/// commands build into the project's own target directory. Cargo names a workspace's packages by their paths inside the
+/// workspace, so it finds each package that no control changes as built before, and nothing is written into the project's
+/// own tree. The copy lies in the target directory and goes when it is dropped; what a killed run left there goes with the
+/// next one.
+pub struct Copy {
+    source: PathBuf,
+    /// Held while the copy is in use, so that no other run takes it for a leftover.
+    _lock: fs::File,
+}
+
+impl Copy {
+    pub fn of(root: &Path, target: &Path) -> Result<Copy> {
+        let base = target.join("verus-mutants-sources");
+        fs::create_dir_all(&base).with_context(|| format!("creating {}", base.display()))?;
+        for entry in fs::read_dir(&base)? {
+            let path = entry?.path();
+            let left = path.extension().is_some_and(|e| e == "lock")
+                && fs::File::open(&path).is_ok_and(|lock| lock.try_lock().is_ok());
+            if left {
+                remove_any(&path.with_extension(""))?;
+                remove_any(&path)?;
+            }
+        }
+        let own = tempfile::Builder::new().prefix("run-").tempdir_in(&base)?.keep();
+        let lock = own.with_extension("lock");
+        let lock = fs::File::create(&lock).with_context(|| format!("creating {}", lock.display()))?;
+        lock.lock()?;
+        let copy = Copy { source: own, _lock: lock };
+        copy_project(root, &copy.source)?;
+        for entry in WalkDir::new(root).into_iter().filter_entry(|entry| !excluded(root, entry.path())) {
+            let entry = entry?;
+            if entry.file_type().is_file() {
+                let time = entry.metadata()?.modified()?;
+                set_time(&copy.source.join(entry.path().strip_prefix(root)?), time)?;
+            }
+        }
+        Ok(copy)
+    }
+
+    /// Runs `work` in the copy with each file of `planted` holding its planted text, then puts the copy back as it was.
+    pub fn with<T>(
+        &self,
+        planted: &BTreeMap<PathBuf, String>,
+        work: impl FnOnce(&Path) -> Result<T>,
+    ) -> Result<T> {
+        let mut clean = Vec::new();
+        for (file, text) in planted {
+            let path = self.source.join(file);
+            let time = fs::metadata(&path)?.modified()?;
+            clean.push((path.clone(), fs::read(&path)?, time));
+            fs::write(&path, text).with_context(|| format!("planting {}", path.display()))?;
+        }
+        let result = work(&self.source);
+        for (path, bytes, time) in clean {
+            fs::write(&path, bytes).with_context(|| format!("restoring {}", path.display()))?;
+            set_time(&path, time)?;
+        }
+        result
+    }
+}
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.source);
+        let _ = fs::remove_file(self.source.with_extension("lock"));
+    }
+}
+
+fn set_time(path: &Path, time: std::time::SystemTime) -> Result<()> {
+    fs::File::options()
+        .append(true)
+        .open(path)
+        .and_then(|file| file.set_modified(time))
+        .with_context(|| format!("setting the time of {}", path.display()))
+}
 
 pub fn copy_project(source: &Path, destination: &Path) -> Result<()> {
     for entry in WalkDir::new(source)

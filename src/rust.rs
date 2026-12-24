@@ -117,6 +117,7 @@ fn into_mutant(
         before_reveals: None,
         needs_package: false,
         inline: Vec::new(),
+        edits: Vec::new(),
         oracle: oracle.to_spec(&candidate.package),
     })
 }

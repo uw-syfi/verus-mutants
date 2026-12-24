@@ -82,7 +82,32 @@ pub struct Mutant {
     /// then these.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inline: Vec<String>,
+    /// A planted control kept outside the source: the edits that plant it. Empty: the source holds it behind the cfg.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<Edit>,
     pub oracle: OracleSpec,
+}
+
+/// One edit of a planted control that is kept outside the source (`crate::edits`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    /// The workspace-relative source file.
+    pub file: PathBuf,
+    /// `replace` is looked for inside this function (`name` or `Type::method`) only.
+    #[serde(rename = "fn", default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
+    /// The text that `with` takes the place of, matched as Rust tokens; it must occur exactly once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<String>,
+    /// Instead of `replace`: `with` goes right before the item of this function.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// Instead of `replace`: `with` goes right after the item of this function.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    /// The planted text. Empty: the text of `replace` is taken out.
+    pub with: String,
 }
 
 /// Operators whose survival means redundancy, not a weak check.
