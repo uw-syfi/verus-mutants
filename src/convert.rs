@@ -448,8 +448,9 @@ impl Planter<'_> {
             let previous =
                 self.tokens[..self.tokens.partition_point(|t| t.0 < change.start)].last();
             for f in &self.functions {
-                let inside = f.bytes.0 < change.start && change.start < f.bytes.1;
-                let beside = first_token(&self.tokens, f.bytes.0) == change.start;
+                let first = first_token(&self.tokens, f.bytes.0);
+                let inside = first < change.start && change.start < f.bytes.1;
+                let beside = first == change.start;
                 let behind = previous.is_some_and(|t| t.1 == f.bytes.1);
                 if inside || !(beside || behind) {
                     continue;
