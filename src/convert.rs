@@ -309,13 +309,13 @@ fn render(source: &str, cuts: &[Cut], range: (usize, usize)) -> String {
     out
 }
 
-/// `cuts` with the whole line of each attribute that stood alone on it.
-fn whole_lines(source: &str, cuts: &[Cut]) -> Vec<Cut> {
+/// `cuts` with the whole line of each attribute that stood alone on it, for the text that ends at `until`.
+fn whole_lines(source: &str, cuts: &[Cut], until: usize) -> Vec<Cut> {
     let wide = |cut: &Cut| {
         let mut cut = cut.clone();
         let line = source[..cut.start].rfind('\n').map_or(0, |n| n + 1);
         let after = source[cut.end..].find('\n').map(|n| cut.end + n);
-        if let Some(after) = after.filter(|_| cut.text.is_empty()) {
+        if let Some(after) = after.filter(|after| cut.text.is_empty() && *after < until) {
             if source[line..cut.start].trim().is_empty() && source[cut.end..after].trim().is_empty()
             {
                 (cut.start, cut.end) = (line, after + 1);
@@ -643,7 +643,7 @@ fn convert_file(
             let lead = source[line..node.start].trim().is_empty();
             let shown = (if lead { line } else { node.start }, node.end);
             let was = render(source, &clean, range);
-            let is = render(source, &whole_lines(source, &on), shown);
+            let is = render(source, &whole_lines(source, &on, node.end), shown);
             if find::same_tokens(&was, &is)? {
                 continue;
             }
