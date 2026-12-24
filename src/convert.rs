@@ -908,7 +908,8 @@ fn text_at(root: &Path, at: &str, file: &Path) -> Result<Option<String>> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
 }
 
-/// What the lines `<word>: <id>, <reason>` of `text` name; a `*` in the id stands for any text.
+/// What the lines `<word>: <id>, <reason>` of `text` name; a `*` in the control's name stands for any text. The package is
+/// written out: `PF-app*` would speak for `PF-app-extra` too.
 fn named(text: &str, word: &str) -> Result<globset::GlobSet> {
     let mut ids = globset::GlobSetBuilder::new();
     for line in text.lines() {
@@ -921,6 +922,11 @@ fn named(text: &str, word: &str) -> Result<globset::GlobSet> {
             continue;
         }
         let id = id.trim().trim_matches('`');
+        let package = id.split_once('.').map_or(id, |(package, _)| package);
+        anyhow::ensure!(
+            !package.contains(['*', '?', '[', '{']),
+            "line `{word}: {id}, ..`: a pattern stands behind the package's dot only (`PF-<package>.*`)"
+        );
         ids.add(globset::Glob::new(id).with_context(|| format!("line `{word}: {id}, ..`"))?);
     }
     Ok(ids.build()?)
@@ -968,7 +974,7 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
         }
         if old.edits() == new.edits() {
             // Nothing, or the source holds it at both.
-        } else if only_places_changed(old.edits(), new.edits()) {
+        } else if followed_its_code(&root, old.edits(), new.edits()) {
             followed.push(id.as_str());
         } else if !old.edits().is_empty() {
             differs.push("its edits are not those it had".to_owned());
@@ -1015,14 +1021,22 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// Whether the edits plant the same texts at the same functions, and only the text that they take the place of is another
-/// one: the code around a control changed, and the control followed.
-fn only_places_changed(old: &[Edit], new: &[Edit]) -> bool {
+/// Whether a control only followed its code: its edits plant the same texts at the same functions, and each one that takes
+/// the place of another text now had to, since its old text is not in today's source. An edit that only takes a text out
+/// never follows: that text is all it plants.
+fn followed_its_code(root: &Path, old: &[Edit], new: &[Edit]) -> bool {
     let rest = |edit: &Edit| Edit {
         replace: edit.replace.as_ref().map(|_| String::new()),
         ..edit.clone()
     };
-    !old.is_empty() && old.iter().map(rest).eq(new.iter().map(rest))
+    let gone = |edit: &Edit| {
+        edits::places(std::slice::from_ref(edit), |file| planted::read(root, file)).is_err()
+    };
+    old.len() == new.len()
+        && !old.is_empty()
+        && old.iter().zip(new).all(|(old, new)| {
+            old == new || (rest(old) == rest(new) && !new.with.trim().is_empty() && gone(old))
+        })
 }
 
 /// The source files of the commit `since` that name each control, by its id: the package around the file, then the name.

@@ -381,6 +381,29 @@ fn kept_reads_the_earlier_commits_own_config() {
 }
 
 #[test]
+fn an_edit_that_only_takes_a_text_out_never_follows_its_code() {
+    let out = TAKES_ALL.replace("let r = true;", "");
+    let dir = project(CLEAN, &[("mut-all", &out)]);
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "outside"]);
+    // The code changed, and the edit with it: what it takes out is another text now.
+    for (file, from, to) in [
+        ("app/src/lib.rs", "n > 4;", "4 < n;"),
+        ("controls.d/PF-app.mut-all.toml", "n > 4;", "4 < n;"),
+    ] {
+        let text = fs::read_to_string(root.join(file)).unwrap();
+        fs::write(root.join(file), text.replace(from, to)).unwrap();
+    }
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(
+        !ok && text.contains("PF-app.mut-all: its edits are not those it had"),
+        "{text}"
+    );
+}
+
+#[test]
 fn kept_refuses_changed_edits_unless_a_line_speaks_for_them() {
     let dir = project(CLEAN, &[("mut-all", TAKES_ALL), ("mut-own", OWN)]);
     let root = dir.path();
@@ -409,6 +432,13 @@ fn kept_refuses_changed_edits_unless_a_line_speaks_for_them() {
         "{text}"
     );
     fs::write(&lib, clean).unwrap();
+    // The code is as it was, and the same text is planted in the place of another statement.
+    fs::write(&file, entry.replace("\"let r = n > 4;\"", "\"r\\n}\"")).unwrap();
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(
+        !ok && text.contains("PF-app.mut-all: its edits are not those it had"),
+        "{text}"
+    );
     fs::write(&file, entry.replace("let r = true;", "let r = n > 3;")).unwrap();
     // A pattern speaks for it; one of another crate does not, nor does a line without a reason.
     let body = root.join("body");
@@ -426,6 +456,10 @@ fn kept_refuses_changed_edits_unless_a_line_speaks_for_them() {
         ),
         ("control-changed: PF-other.*, the same", false),
         ("control-changed: PF-app.mut-all,", false),
+        (
+            "control-changed: PF-ap*, the package is not written out",
+            false,
+        ),
     ] {
         write(root, "body", line);
         let (ok, text) = tool(root, &named);
