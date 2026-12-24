@@ -309,6 +309,23 @@ fn render(source: &str, cuts: &[Cut], range: (usize, usize)) -> String {
     out
 }
 
+/// `cuts` with the whole line of each attribute that stood alone on it.
+fn whole_lines(source: &str, cuts: &[Cut]) -> Vec<Cut> {
+    let wide = |cut: &Cut| {
+        let mut cut = cut.clone();
+        let line = source[..cut.start].rfind('\n').map_or(0, |n| n + 1);
+        let after = source[cut.end..].find('\n').map(|n| cut.end + n);
+        if let Some(after) = after.filter(|_| cut.text.is_empty()) {
+            if source[line..cut.start].trim().is_empty() && source[cut.end..after].trim().is_empty()
+            {
+                (cut.start, cut.end) = (line, after + 1);
+            }
+        }
+        cut
+    };
+    cuts.iter().map(wide).collect()
+}
+
 /// The clean text as a person would leave it: a cut that empties its lines takes them along, and so does the comment
 /// right above it that speaks of a control. Returns those comments, each with the byte it stood at in `source`.
 fn tidy(source: &str, cuts: &[Cut]) -> (Vec<Cut>, Vec<(usize, String)>) {
@@ -496,6 +513,10 @@ impl Planter<'_> {
         };
         let unique = |start: usize, end: usize| {
             let text = &self.new[start..end];
+            // Brackets alone name no place that a reader would know again.
+            if !text.contains(char::is_alphanumeric) {
+                return None;
+            }
             let found = find::spans(self.new, text, name.as_deref(), 1).ok()?;
             let first = first_token(&self.tokens, start);
             (found[0].0 == first).then(|| text.to_owned())
@@ -617,7 +638,12 @@ fn convert_file(
             }
             until = node.end;
             let range = (node.start, node.end);
-            let (was, is) = (render(source, &clean, range), render(source, &on, range));
+            // From the start of the node's line, so that its first attribute can go with the line.
+            let line = source[..node.start].rfind('\n').map_or(0, |n| n + 1);
+            let lead = source[line..node.start].trim().is_empty();
+            let shown = (if lead { line } else { node.start }, node.end);
+            let was = render(source, &clean, range);
+            let is = render(source, &whole_lines(source, &on), shown);
             if find::same_tokens(&was, &is)? {
                 continue;
             }
@@ -1170,7 +1196,7 @@ mod tests {
         );
         assert_eq!(
             moving.edits["mut-d"][0].with,
-            "/// Planted: takes all.\n\nfn planted() {}"
+            "/// Planted: takes all.\nfn planted() {}"
         );
         assert_eq!(moving.edits["mut-u"][0].with, "use a::b;");
     }
