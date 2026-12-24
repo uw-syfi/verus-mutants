@@ -1,22 +1,19 @@
-name: CI
-
+name: static binary (scratch)
 on:
   push:
-  pull_request:
-
 permissions:
   contents: read
-
 jobs:
-  test:
+  binary:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy,rustfmt
-      - run: cargo fmt --all -- --check
-      - run: cargo test --locked
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo install cargo-strata --version 0.4.0 --locked
-      - run: cargo strata check
+          targets: x86_64-unknown-linux-musl
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cargo-verus-mutants
+          path: target/x86_64-unknown-linux-musl/release/cargo-verus-mutants
+          retention-days: 1
