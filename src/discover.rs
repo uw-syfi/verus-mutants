@@ -157,7 +157,6 @@ fn discover_file(
         excluded_functions,
         mutants,
         inline: Vec::new(),
-        edits: Vec::new(),
     };
     macros.visit_file(&syntax);
     Ok(())
@@ -206,7 +205,6 @@ impl<'ast> Visit<'ast> for VerusMacroVisitor<'_> {
                         function: None,
                         needs_package: !self.inline.is_empty(),
                         inline: self.inline.clone(),
-                        edits: Vec::new(),
                         code: Code::Verified,
                         unread: None,
                     };
@@ -250,7 +248,6 @@ pub fn plain_mutants(
         function: None,
         needs_package: false,
         inline: Vec::new(),
-        edits: Vec::new(),
         code: Code::Plain { external_bodies },
         unread: None,
     };
