@@ -944,6 +944,7 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
     let earlier = controls_at(&root, since, &config_name(manifest), now)?;
     let holding = holding(&root, since, earlier.prefix.as_deref().unwrap_or_default())?;
     let (mut problems, mut moved, mut gone, mut other) = (Vec::new(), 0, Vec::new(), Vec::new());
+    let mut followed = Vec::new();
     for (id, old) in &earlier.expect {
         let Some(new) = now.get(id) else {
             if retired.is_match(id) {
@@ -967,6 +968,8 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
         }
         if old.edits() == new.edits() {
             // Nothing, or the source holds it at both.
+        } else if only_places_changed(old.edits(), new.edits()) {
+            followed.push(id.as_str());
         } else if !old.edits().is_empty() {
             differs.push("its edits are not those it had".to_owned());
         } else {
@@ -1000,6 +1003,9 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
         gone.len(),
         other.len()
     );
+    for id in followed {
+        println!("  edits another text now, and plants the same: {id}");
+    }
     for id in gone {
         println!("  retired {id}");
     }
@@ -1007,6 +1013,16 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
         println!("  changed {what}");
     }
     Ok(())
+}
+
+/// Whether the edits plant the same texts at the same functions, and only the text that they take the place of is another
+/// one: the code around a control changed, and the control followed.
+fn only_places_changed(old: &[Edit], new: &[Edit]) -> bool {
+    let rest = |edit: &Edit| Edit {
+        replace: edit.replace.as_ref().map(|_| String::new()),
+        ..edit.clone()
+    };
+    !old.is_empty() && old.iter().map(rest).eq(new.iter().map(rest))
 }
 
 /// The source files of the commit `since` that name each control, by its id: the package around the file, then the name.

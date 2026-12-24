@@ -6,7 +6,7 @@
   the files that the edits name were compared.
 - `kept` refuses a control outside the source whose edits changed, as it refuses another site or judge, unless a line `control-changed:
   <id>, <reason>` names it; that line now covers sites and judges too. A `*` in the id of such a line stands for any text. What a line
-  excuses is printed by name.
+  excuses is printed by name, and so is a control whose `replace` alone changed.
 - `compile` plants controls whose edits overlap in different builds from the start; halving found them out one by one.
 - The README says what `compile` does not look at: text planted in ghost code.
 

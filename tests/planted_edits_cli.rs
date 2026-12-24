@@ -398,6 +398,18 @@ fn kept_refuses_changed_edits_unless_a_line_speaks_for_them() {
             && !text.contains("mut-own"),
         "{text}"
     );
+    // The code around it changed, and it plants the same: printed, not refused.
+    let lib = root.join("app/src/lib.rs");
+    let clean = fs::read_to_string(&lib).unwrap();
+    fs::write(&lib, clean.replace("n > 4;", "4 < n;")).unwrap();
+    fs::write(&file, entry.replace("n > 4;", "4 < n;")).unwrap();
+    let (ok, text) = tool(root, &["kept", "--since", "HEAD"]);
+    assert!(
+        ok && text.contains("edits another text now, and plants the same: PF-app.mut-all"),
+        "{text}"
+    );
+    fs::write(&lib, clean).unwrap();
+    fs::write(&file, entry.replace("let r = true;", "let r = n > 3;")).unwrap();
     // A pattern speaks for it; one of another crate does not, nor does a line without a reason.
     let body = root.join("body");
     let named = [
