@@ -392,6 +392,11 @@ and fails the run. Any other failure, such as an unknown feature (a typo in a
 control's name), a manifest error or a missing tool, is an
 `infrastructure-failure` and also fails the run: it is never counted as a kill.
 
+The solver's limit (`Resource limit (rlimit) exceeded`) at the expected site is
+no refusal either: Verus gave up on the function, as it also does on a correct
+one. That control is a `timeout` (no verdict), which fails the run; a limit in
+another function never decides it.
+
 A control that is refused for a reason unrelated to the check it targets (a
 compile error elsewhere, another proof) passes that rule while its check may
 be dead. `[planted_features.expect]` names where each control must be refused:
@@ -601,7 +606,8 @@ Results have distinct meanings:
 - `survived`: the oracle accepted the mutant. This is the result to inspect.
 - `redundant`: a redundancy-operator mutant that still verified (see above).
 - `invalid`: the edit did not produce a type-correct, supported Verus program.
-- `timeout`: inconclusive.
+- `timeout`: inconclusive: the run timed out, or Verus ran into the solver's
+  limit (rlimit) and refused nothing. Never a kill; fails the run.
 - `infrastructure-failure`: the oracle failed without its expected rejection.
 
 Each killed-by-proof result in `summary.json` carries a `kill` object with the

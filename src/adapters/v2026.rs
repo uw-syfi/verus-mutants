@@ -44,6 +44,13 @@ fn diagnostic(message: &str) -> Option<(&'static str, &'static str)> {
         .copied()
 }
 
+/// Whether one diagnostic header (`error: ...`) says the solver ran into its
+/// resource limit (`<what>: Resource limit (rlimit) exceeded`): it proved
+/// nothing and refused nothing.
+pub fn is_solver_limit(header: &str) -> bool {
+    header.starts_with("error: ") && header.contains("Resource limit (rlimit) exceeded")
+}
+
 pub fn proof_failure(output: &str) -> Option<&'static str> {
     if let Some((pattern, _)) = diagnostic(output) {
         return Some(pattern);
