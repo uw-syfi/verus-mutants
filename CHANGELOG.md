@@ -1,13 +1,10 @@
 # Changelog
 
-<<<<<<< HEAD
 ## 0.9.2
 
 - The default of `[planted_features] cfg_key` is `verus_mutant`; it was `coral_mut`, one project's name. A project that
   wrote `coral_mut` in its sources without setting `cfg_key` must now set `cfg_key = "coral_mut"`.
 
-=======
->>>>>>> origin/main
 ## 0.9.1
 
 - A vacuity probe is verified in the module that holds its function, also when that is an inline `mod x { .. }` of its
