@@ -276,7 +276,8 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     let scoped = |mutant: &Mutant| {
         oracle::shares_a_run(&loaded.config.verification, &root.join(&mutant.file))
     };
-    let units = work_units(mutants, scoped);
+    let apart = oracle::one_module_a_run(&loaded.config.verification);
+    let units = work_units(mutants, apart, scoped);
     let worker_count = jobs.min(units.len());
     let mut assignments: Vec<Vec<Vec<Mutant>>> = vec![Vec::new(); worker_count];
     for (index, unit) in units.into_iter().enumerate() {
@@ -657,17 +658,28 @@ const FILES_A_RUN: usize = 16;
 /// The mutants in the units a worker takes whole. Every vacuity probe of one
 /// file is in one unit, and so are the files of one package that `scoped`
 /// accepts, up to `FILES_A_RUN`: one Verus run verifies all their modules, so
-/// the package is read once. Every other mutant is its own unit.
-fn work_units(mutants: Vec<Mutant>, scoped: impl Fn(&Mutant) -> bool) -> Vec<Vec<Mutant>> {
+/// the package is read once. With `apart`, a run answers for one module only, and
+/// a file's probes part by the inline module they are in. Every other mutant is
+/// its own unit.
+fn work_units(
+    mutants: Vec<Mutant>,
+    apart: bool,
+    scoped: impl Fn(&Mutant) -> bool,
+) -> Vec<Vec<Mutant>> {
     let mut units: Vec<Vec<Mutant>> = Vec::new();
-    let mut unit_of: BTreeMap<(String, PathBuf), usize> = BTreeMap::new();
+    let mut unit_of: BTreeMap<(String, PathBuf, Vec<String>), usize> = BTreeMap::new();
     let mut open: BTreeMap<String, (usize, usize)> = BTreeMap::new(); // package: its unit, that unit's files
     for mutant in mutants {
         if !mutant.is_vacuity() {
             units.push(vec![mutant]);
             continue;
         }
-        let key = (mutant.package.clone(), mutant.file.clone());
+        let inline = if apart {
+            mutant.inline.clone()
+        } else {
+            Vec::new()
+        };
+        let key = (mutant.package.clone(), mutant.file.clone(), inline);
         if let Some(&unit) = unit_of.get(&key) {
             units[unit].push(mutant);
             continue;
@@ -1779,6 +1791,7 @@ mod tests {
             scope: Some(scope),
             before_reveals: None,
             needs_package: false,
+            inline: Vec::new(),
             oracle: crate::model::OracleSpec {
                 kind: crate::model::OracleKind::Verus,
                 package: None,
@@ -1806,15 +1819,24 @@ mod tests {
         let ids = |units: &[Vec<crate::model::Mutant>]| -> Vec<usize> {
             units.iter().map(Vec::len).collect()
         };
-        assert_eq!(ids(&super::work_units(two.clone(), |_| true)), [2]);
-        assert_eq!(ids(&super::work_units(two.clone(), |_| false)), [1, 1]);
+        assert_eq!(ids(&super::work_units(two.clone(), false, |_| true)), [2]);
+        assert_eq!(
+            ids(&super::work_units(two.clone(), false, |_| false)),
+            [1, 1]
+        );
         let many: Vec<_> = (0..super::FILES_A_RUN + 1)
             .map(|i| probe_in("a", &format!("src/m{i}.rs")))
             .collect();
         assert_eq!(
-            ids(&super::work_units(many, |_| true)),
+            ids(&super::work_units(many, false, |_| true)),
             [super::FILES_A_RUN, 1]
         );
+
+        // A command that names one module answers for the probes of one: the file's others go into a run of their own.
+        let mut parts = vec![probe_in("a", "src/a.rs"); 3];
+        parts[1].inline = vec!["deep".into()];
+        assert_eq!(ids(&super::work_units(parts.clone(), false, |_| true)), [3]);
+        assert_eq!(ids(&super::work_units(parts, true, |_| false)), [2, 1]);
 
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();

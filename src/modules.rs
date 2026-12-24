@@ -79,6 +79,15 @@ pub fn sources(package: &Path) -> Sources {
     sources
 }
 
+/// The module path of the code inside the modules `inline` of a file mounted at `file` (`a::b`, empty for the crate root).
+pub fn within(file: &str, inline: &[String]) -> String {
+    let file = Some(file).filter(|path| !path.is_empty());
+    file.into_iter()
+        .chain(inline.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
 /// The files the library with the crate root `root` mounts, whatever their `cfg`: the root, and every file its `mod`
 /// declarations reach. Real paths, as `Path::canonicalize` gives them.
 pub fn library(root: &Path) -> BTreeSet<PathBuf> {
@@ -150,8 +159,7 @@ fn declared(
         match item {
             Item::Mod(node) if built && gate::left_out(&node.attrs) => {}
             Item::Mod(node) => {
-                let name = node.ident.to_string();
-                let name = name.strip_prefix("r#").unwrap_or(&name).to_owned();
+                let name = gate::module_name(node);
                 let mut below = path.to_vec();
                 below.push(name.clone());
                 let mapped = path_attribute(&node.attrs);

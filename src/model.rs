@@ -77,6 +77,11 @@ pub struct Mutant {
     /// `mod`, which verifying the file's module leaves out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_package: bool,
+    /// The inline modules around the mutated function in its file, outermost
+    /// first: `mod x { .. }` gives `x`. The function's module is the file's,
+    /// then these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline: Vec<String>,
     pub oracle: OracleSpec,
 }
 

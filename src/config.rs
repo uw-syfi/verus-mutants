@@ -64,7 +64,7 @@ pub struct VerificationConfig {
     /// live in other modules. Defaults to `baseline_command`, then `command`.
     pub redundancy_command: Vec<String>,
     /// Command for one batch of vacuity probes (every probe of one file),
-    /// run once per batch. It may scope to the file's module (`{module}`):
+    /// run once per batch. It may scope to the functions' modules (`{module}`):
     /// whether a function's requires prove false does not depend on other
     /// modules. Defaults to `redundancy_command`, `baseline_command`, then
     /// `command`.
@@ -763,6 +763,7 @@ impl ManualMutantConfig {
             scope: None,
             before_reveals: None,
             needs_package: false,
+            inline: Vec::new(),
             oracle: OracleSpec {
                 kind: oracle.kind,
                 package: oracle_package,
