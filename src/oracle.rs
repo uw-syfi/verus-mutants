@@ -426,9 +426,10 @@ fn probe_module(source: &std::path::Path, probe: &Mutant) -> String {
 
 /// Whether the vacuity command names modules with a flag Verus takes more than once.
 fn takes_modules(verification: &VerificationConfig) -> bool {
-    vacuity_template(verification)
-        .windows(2)
-        .any(|pair| pair[0] == "--verify-module" && pair[1] == "{module}")
+    vacuity_template(verification).windows(2).any(|pair| {
+        matches!(pair[0].as_str(), "--verify-module" | "--verify-only-module")
+            && pair[1] == "{module}"
+    })
 }
 
 /// Whether `file`'s probes can share a run with other files: the command takes
@@ -1861,6 +1862,7 @@ mod tests {
             })
         };
         assert!(!one(&["focus", "--verify-module", "{module}"]));
+        assert!(!one(&["focus", "--verify-only-module", "{module}"]));
         assert!(!one(&["build", "-p", "{package}"]), "the whole package");
         assert!(one(&["focus", "--verify-module={module}"]));
         assert!(one(&["./verify", "{module}"]));
@@ -1894,6 +1896,19 @@ mod tests {
             ]
         );
         assert_eq!(super::scope_to_modules(&unscoped, &several), unscoped);
+        // each module without those below it
+        let alone = ["focus", "--verify-only-module", "{module}"].map(str::to_owned);
+        assert_eq!(
+            super::scope_to_modules(&alone, &several),
+            [
+                "focus",
+                "--verify-only-module",
+                "a",
+                "--verify-root",
+                "--verify-only-module",
+                "b::c"
+            ]
+        );
     }
 
     fn vacuity_mutant() -> Mutant {
