@@ -28,7 +28,7 @@ fn project(metadata: &str, controls: &[Control<'_>]) -> tempfile::TempDir {
     write(
         root,
         "app/Cargo.toml",
-        &format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{metadata}"),
+        &format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{metadata}\n[features]\nmutant = []\n"),
     );
     write(root, "app/src/lib.rs", SOURCE);
     write(
