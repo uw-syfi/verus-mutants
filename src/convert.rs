@@ -1217,10 +1217,18 @@ fn package_folders(root: &Path, since: Option<&str>) -> Result<Vec<(PathBuf, Str
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["grep", "-z", "--no-color", "-E", "^name *= *\"[^\"]+\""])
-        .args([since.unwrap_or("--untracked"), "--", "*Cargo.toml"])
+        .args(["grep", "-z", "--no-color"])
+        .args(since.is_none().then_some("--untracked"))
+        .args(["-E", "^name *= *\"[^\"]+\""])
+        .args(since)
+        .args(["--", "*Cargo.toml"])
         .output()
         .context("running git grep")?;
+    anyhow::ensure!(
+        output.status.code().is_some_and(|code| code < 2),
+        "git grep for the packages: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let mut folders: Vec<(PathBuf, String)> = Vec::new();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
         let Some((file, name)) = line.split_once('\0') else {
@@ -1251,9 +1259,11 @@ fn holding(
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["grep", "-z", "-o", "--no-color", "-E"])
-        .arg(format!("\"{prefix}[a-z0-9-]+\""))
-        .args([since.unwrap_or("--untracked"), "--", "*.rs"])
+        .args(["grep", "-z", "-o", "--no-color"])
+        .args(since.is_none().then_some("--untracked"))
+        .args(["-E", &format!("\"{prefix}[a-z0-9-]+\"")])
+        .args(since)
+        .args(["--", "*.rs"])
         .output()
         .context("running git grep")?;
     // Exit 1: nothing matches.
