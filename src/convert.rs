@@ -1099,9 +1099,17 @@ impl Moves<'_> {
     fn moved(&self, old: &ExpectEntry, new: &ExpectEntry) -> bool {
         let site = |entry: &ExpectEntry| Site::parse(entry.site());
         let same_site = old.site() == new.site()
-            || site(old).zip(site(new)).is_some_and(|(old, new)| {
-                old.function == new.function
-                    && self.function(&old.function, old.file.as_ref(), new.file.as_ref())
+            || site(old).zip(site(new)).is_some_and(|(was, is)| {
+                // A planted function is in no source: it stands where its edit does.
+                let short = was.function.rsplit("::").next().unwrap_or(&was.function);
+                let planted = old.edits().iter().zip(new.edits()).any(|(a, b)| {
+                    declares(&a.with, short)
+                        && a.file == Path::new(&was.file)
+                        && b.file == Path::new(&is.file)
+                });
+                was.function == is.function
+                    && (planted
+                        || self.function(&was.function, was.file.as_ref(), is.file.as_ref()))
             });
         same_site
             && old.by() == new.by()
