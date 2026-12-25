@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.1
+
+- Finding the place of every control kept outside the source, which each command does first, takes a fraction of the time: a source file is
+  parsed once however many controls edit it, and the controls are looked at on up to 8 cores. What is found and refused is the same.
+
 ## 0.13.0
 
 - The edits of a control may stand in a package that its own package depends on: a definition is changed there, and the package of the proof

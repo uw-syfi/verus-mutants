@@ -8,7 +8,9 @@
 //! (its attributes, signature, contract and body) count; the same text
 //! elsewhere in the file is neither matched nor edited.
 
-use crate::discover::{functions, parse_error};
+use std::sync::Arc;
+
+use crate::discover::{functions, functions_kept, parse_error};
 use crate::site::named;
 
 /// One token: its byte range in the text it was read from.
@@ -205,8 +207,8 @@ fn occurrences(
 /// `Type::method`) in `source`: one, or several same-named `#[cfg]`
 /// alternatives of one function (see [`crate::site::named`]).
 fn function_ranges(source: &str, function: &str) -> Result<Vec<(usize, usize)>, String> {
-    let fns = functions(source)
-        .or_else(|| plain_rust_functions(source, function))
+    let fns = functions_kept(source)
+        .or_else(|| plain_rust_functions(source, function).map(Arc::new))
         .ok_or_else(|| {
             let why = parse_error(source).unwrap_or_default();
             format!("names fn {function}, but its file does not parse ({why})")
