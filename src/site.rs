@@ -410,6 +410,56 @@ const _: () = pins();
         assert!(!hit("app/src/lib.rs::S::method", &other));
     }
 
+    /// Two reports of Verus as they were printed (Coral, 2026-12-25): the clause and the body in two files, and in one.
+    #[test]
+    fn the_end_of_the_body_is_read_from_real_reports() {
+        let places = |report: &str| -> Vec<(String, usize)> {
+            let spans = error_spans(report).into_iter();
+            spans.map(|(_, file, row)| (file, row)).collect()
+        };
+        let two_files = "\
+error: postcondition not satisfied
+  --> std/engine/plan-values/src/stores.rs:35:13
+   |
+35 |               r == Self::is_about(*a),
+   |               ^^^^^^^^^^^^^^^^^^^^^^^ failed this postcondition
+   |
+  ::: std/engine/plan-values/src/std_stores.rs:72:65
+   |
+72 |       fn is_about_x(a: &AssertData, steps: &mut u64) -> (r: bool) {
+   |  _________________________________________________________________-
+73 | |         true
+74 | |     }
+   | |_____- at the end of the function body
+
+note: automatically chose triggers for this expression:
+   --> std/engine/plan-values/src/reindex_gather.rs:220:9
+    |
+220 |         forall|k: int| 0 <= k < w.va.rank ==> aug(m, args, pt, w.at)[k] == pt[k],
+";
+        assert_eq!(
+            places(two_files),
+            [
+                ("std/engine/plan-values/src/stores.rs".to_owned(), 35),
+                ("std/engine/plan-values/src/std_stores.rs".to_owned(), 74)
+            ]
+        );
+        let one_file = "\
+error: postcondition not satisfied
+   --> std/engine/engine-facts/src/store_driver.rs:251:13
+    |
+251 |             ok == self.takes(*rows, after),
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ failed this postcondition
+...
+383 |         self.first.check(&rows.first, after)
+    |         ------------------------------------ at the end of the function body
+
+note: verifying module store_driver::multi_cell
+";
+        let file = "std/engine/engine-facts/src/store_driver.rs".to_owned();
+        assert_eq!(places(one_file), [(file.clone(), 251), (file, 383)]);
+    }
+
     #[test]
     fn a_refusal_matches_only_at_the_expected_function() {
         let dir = workspace();
