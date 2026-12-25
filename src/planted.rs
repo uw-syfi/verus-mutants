@@ -14,7 +14,7 @@ use walkdir::WalkDir;
 
 use crate::cargo::{self, WorkspacePackage};
 use crate::config::PlantedFeaturesConfig;
-use crate::controls::{self, Naming};
+use crate::controls::{self, Found, Naming};
 use crate::edits;
 use crate::model::{Campaign, Mutant, OracleKind, OracleSpec};
 use crate::modules;
@@ -43,14 +43,28 @@ pub fn mutants(
     prefix: &str,
     config: &PlantedFeaturesConfig,
 ) -> Result<Vec<Mutant>> {
+    Ok(controls(root, packages, prefix, config)?.0)
+}
+
+/// What the source holds, by the real path of each file with a control: its package, and the places.
+pub type Inside = BTreeMap<PathBuf, (String, Found)>;
+
+/// The controls as `mutants` gives them, and the places in the source that hold those behind the cfg.
+pub fn controls(
+    root: &Path,
+    packages: &[WorkspacePackage],
+    prefix: &str,
+    config: &PlantedFeaturesConfig,
+) -> Result<(Vec<Mutant>, Inside)> {
     let naming = Naming {
         key: &config.cfg_key,
         prefix,
     };
     let mut found = Vec::new();
     let mut problems = Vec::new();
+    let mut inside = Inside::new();
     for package in packages {
-        let names = names(root, package, naming, &mut problems)?;
+        let names = names(root, package, naming, &mut inside, &mut problems)?;
         let file = relative(root, &package.root.join("Cargo.toml"));
         for name in names {
             // Package names cannot contain `.`, so the id is unambiguous.
@@ -76,7 +90,7 @@ pub fn mutants(
         problems.join("\n  ")
     );
     found.sort_by(|a, b| (&a.package, &a.replacement).cmp(&(&b.package, &b.replacement)));
-    Ok(found)
+    Ok((found, inside))
 }
 
 /// The control `id` of `package`, whose manifest is `file`.
@@ -187,6 +201,7 @@ fn names(
     root: &Path,
     package: &WorkspacePackage,
     naming: Naming<'_>,
+    inside: &mut Inside,
     problems: &mut Vec<String>,
 ) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
@@ -240,7 +255,8 @@ fn names(
                 package.name
             ));
         }
-        names.extend(found.names.into_iter().map(|(_, name)| name));
+        names.extend(found.names.iter().map(|(_, name)| name.clone()));
+        inside.insert(file, (package.name.clone(), found));
     }
     Ok(names)
 }
