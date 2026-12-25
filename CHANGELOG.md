@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.13.0
+
+- The edits of a control may stand in a package that its own package depends on: a definition is changed there, and the package of the proof
+  has to refuse it. Such a control builds in an empty target directory inside the private copy, so no build that holds the planted text is
+  ever found as a clean one. `compile` builds the package that holds the text. All edits of a control stand in one library.
+- `kept` takes a control that moved with its function for the same: the function of its site, and that of each edit, stands in another file
+  now, none of that name is left in the old file, and none was in the new one before; judge and planted text are the same. A control under
+  another package's name counts as the old one when one control of that name is new. They are printed; anything else still needs its line.
+
+## 0.12.0
+
+- `list --planted-only --none-new-inside REF` refuses a planted control in the source that was not there at the merge base with REF, with an
+  example of one kept outside and the command that converts it. It counts the places that name a control, so a second place under an old name
+  is refused too. A control that moved, or was renamed with the same planted code, passes; one that left the source makes no room for another.
+  No list of the old ones is kept.
+
+## 0.11.1
+
+- `kept` looks at every file that named a control at REF. One that held a part of the control and has no edit now is an error; before, only
+  the files that the edits name were compared.
+- `kept` refuses a control outside the source whose edits changed, as it refuses another site or judge, unless a line `control-changed:
+  <id>, <reason>` names it; that line now covers sites and judges too. A `*` behind the package's dot in such a line stands for any text. What a line
+  excuses is printed by name, and so is a control that followed its code (its old text is gone, it plants the same).
+- `compile` plants controls whose edits overlap in different builds from the start; halving found them out one by one.
+- The README says what `compile` does not look at: text planted in ghost code.
+
+## 0.11.0
+
+- `compile` builds the libraries with the planted controls that are kept outside the source, by plain cargo and without Verus. A control
+  whose planted text no longer compiles after a change is refused by name in seconds. One that a proof must refuse has to compile; one that
+  the compiler must refuse has to fail inside its expected site, or compile where Verus checks more than rustc does. A package's controls
+  are built together, and halved when that fails.
+- `kept` reads the controls of REF by REF's own config: a renamed `include` directory hid every control in it. A REF without controls is an
+  error.
+- `kept` compares a control that left the source by making its edits in REF's source, so another change of the same file neither hides nor
+  faults it. A control that plants something else, or whose place REF's source does not have, is an error unless a line
+  `control-changed: <id>, <reason>` names it; before, one whose file had changed otherwise was only listed. Controls that were outside the
+  source at REF already and whose edits changed are listed by name.
+- The private copy is made by several threads, and its time is printed.
+
 ## 0.10.0
 
 - A planted control can be kept outside the source: its `[planted_features.expect]` entry holds the edits that plant it (`edit`:

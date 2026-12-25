@@ -475,6 +475,10 @@ Instead of `replace` (and `fn`), `before = "f"` or `after = "f"` puts `with` nex
 which may be the expected site itself. An entry may hold several `edit` tables; all places are found in the clean text. A place that is
 gone, or found twice, is an error with the control's name in `list` and `run`: a change of the source never makes a control do nothing.
 
+The edits of a control stand in one library: its own package's, or that of a package its own depends on (the id names the package that has to
+refuse it). In the second case the planted text is in every build between the two, so such a control builds in a target directory of its own
+inside the private copy, which starts empty and goes with it.
+
 The control's commands are the same as those of a control behind the cfg, `--cfg` included (it then names the control in the command and
 turns nothing on), and run in a private copy of the project under the target directory. The copy keeps every file's modification time and
 builds into the project's own target directory, so Cargo finds the dependencies built. The project's own tree is never written.
@@ -484,9 +488,35 @@ builds into the project's own target directory, so Cargo finds the dependencies 
 on, and for each control the same source with its edits is what the old source was with it on. A comment above a block that speaks of the
 control moves to the control's file.
 
-`cargo verus-mutants kept --since REF` is the check for such a change: every control of REF's `include` directories is there with the same
-site and the same `by`, or `--retired FILE` names it in a line `control-retired: <id>, <reason>`; and a control that left the source since
-REF plants the source that it planted there.
+`cargo verus-mutants kept --since REF` is the check for such a change, and for every later one: each control of REF is there, with the same
+site, the same `by` and the same edits; and one that left the source since REF plants what it planted there: its edits, made in REF's source,
+give REF's source with the control on, by Rust tokens. What is meant to differ is named in a text, `--retired FILE` (a pull request's), by a
+line `control-retired: <id>, <reason>` or `control-changed: <id>, <reason>`; a `*` behind the package's dot stands for any text, so
+`PF-my-crate.*` speaks for a crate that moved. A control that moved with its function needs no line: the function of its site and of each edit stands in
+another file now, none of that name is left in the old one and none was in the new one before, and judge and planted text are the same (a function that
+the control itself plants stands where its edit does); its id may name
+another package, the one that holds the file of its site now. Those are printed by name, and so is a control that
+followed its code: only its `replace` is another one, the text it had is gone from the source, and it plants the same text at the same function.
+An edit with an empty `with` never counts as that, since the text it takes out is all it plants. Which controls REF has is read from REF's own config.
+
+`cargo verus-mutants list --planted-only --none-new-inside REF` lets the controls in the source only become fewer, without a list of them: it
+compares the places that name a control now with those at the merge base of REF and HEAD, and names each one that is new, with an example of a
+control outside the source and the command that converts it. Two places under one name are two. These are not new: a place under a name that
+had as many places before (it moved to another file or package, or its code changed); a place whose control was renamed, where one with the same
+planted code went away; and a file that is byte for byte an earlier version of its own in REF's history (a revert). A control that is kept outside the
+source now makes no room for another one in it. What this count cannot see is no control: `list` refuses every other form of the cfg,
+and an `expect` entry without edits whose control it does not see. Its limit is code that a macro or an `include!` adds to a control
+that is counted already.
+
+`cargo verus-mutants compile [-p PACKAGE] [--mutant ID]` builds the planted code of these controls with plain cargo, without Verus (a
+package's library, `--profile check`). An edit can find its place and still plant code that names a function the project has renamed; `run`
+says so too, but later. A control that a proof must refuse has to compile. One with `by = "compiler"` has to fail inside its expected site,
+or compile, since Verus's own mode and visibility checks refuse more than rustc does; in a package with `verify = false` it has to fail. Lints
+do not count. The controls of a package are planted together, those whose edits overlap in different builds, and halved when a build fails, so each broken
+one is named alone. One that compiles only beside another one passes here, and is caught by `run`.
+
+This check does not look at everything. Plain cargo erases ghost code, so what is planted inside a proof, a `proof` block or a contract is not
+compiled here: a lemma that was renamed there is seen by `run` alone.
 
 #### Which build a result belongs to
 

@@ -98,6 +98,21 @@ pub fn workspace_packages(root: &Path) -> Result<Vec<WorkspacePackage>> {
     Ok(packages)
 }
 
+/// The workspace packages whose manifest says `[package.metadata.verus] verify = false`.
+pub fn unverified(root: &Path) -> Result<BTreeSet<String>> {
+    let metadata = metadata(root).no_deps().exec();
+    let packages = metadata.context("running cargo metadata")?.packages;
+    let off = |package: &&Package| {
+        let verify = package.metadata.get("verus").and_then(|v| v.get("verify"));
+        verify.and_then(|v| v.as_bool()) == Some(false)
+    };
+    Ok(packages
+        .iter()
+        .filter(off)
+        .map(|p| p.name.to_string())
+        .collect())
+}
+
 fn source_uses_verus(root: &Path) -> bool {
     WalkDir::new(root)
         .follow_links(false)

@@ -1,6 +1,7 @@
 mod adapters;
 mod baseline;
 mod cargo;
+mod compiled;
 mod config;
 mod controls;
 mod convert;
@@ -8,6 +9,7 @@ mod discover;
 mod edits;
 mod find;
 mod gate;
+mod inside;
 mod materialize;
 mod model;
 mod modules;
@@ -42,7 +44,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Discover mutants without executing their oracles.
-    List(CommonArgs),
+    List(ListArgs),
     /// Execute mutants. This is the default command.
     Run(Box<RunArgs>),
     /// Move planted controls from the source into their expect entries, as edits. Nothing is written unless the clean
@@ -51,6 +53,9 @@ enum Command {
     /// Check that every planted control of an earlier commit is still there with its site, and that one that left the
     /// source since plants what it planted.
     Kept(KeptArgs),
+    /// Check that the planted controls kept outside the source still compile under plain cargo, or are refused by the
+    /// compiler where their entry says so. No Verus runs.
+    Compile(CompileArgs),
     /// Edit code outside `verus!` in the files `[plain_code]` names, and report which edits no test notices.
     Plain(PlainArgs),
 }
@@ -86,9 +91,23 @@ struct KeptArgs {
     /// The earlier commit.
     #[arg(long, value_name = "REF")]
     since: String,
-    /// A text (a pull request's) whose lines `control-retired: <id>, <reason>` name controls that may be gone.
+    /// A text (a pull request's) whose lines `control-retired: <id>, <reason>` name controls that may be gone, and whose
+    /// lines `control-changed: <id>, <reason>` name controls that may differ. A `*` behind the package's dot stands for any text.
     #[arg(long, value_name = "FILE")]
     retired: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+struct CompileArgs {
+    /// Workspace directory, Cargo.toml, or .verus-mutants.toml.
+    #[arg(long, default_value = ".")]
+    manifest_path: PathBuf,
+    /// Only controls of this workspace package. May be repeated.
+    #[arg(short = 'p', long = "package", value_name = "NAME")]
+    packages: Vec<String>,
+    /// Only this control. May be repeated. One that the source holds behind the cfg is an error.
+    #[arg(long = "mutant", value_name = "ID")]
+    mutants: Vec<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -152,6 +171,15 @@ struct CommonArgs {
     /// number of times, with no build: a fast anchor check.
     #[arg(long, conflicts_with = "planted_only")]
     manual_only: bool,
+}
+
+#[derive(Debug, clap::Args)]
+struct ListArgs {
+    #[command(flatten)]
+    common: CommonArgs,
+    /// Refuse a planted control in the source that was not there at the merge base with REF: a new one stands outside it.
+    #[arg(long, value_name = "REF", requires = "planted_only")]
+    none_new_inside: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -254,20 +282,27 @@ fn main() -> Result<()> {
             worker_root: None,
         }))
     }) {
-        Command::List(args) => runner::list(
-            &args.manifest_path,
-            args.json,
-            args.redundancy,
-            args.feature_prefix.as_deref(),
-            &args.packages,
-            if args.planted_only {
-                runner::Selection::PlantedOnly
-            } else if args.manual_only {
-                runner::Selection::ManualOnly
-            } else {
-                runner::Selection::All
-            },
-        ),
+        Command::List(args) => {
+            let ListArgs {
+                common,
+                none_new_inside,
+            } = args;
+            runner::list(
+                &common.manifest_path,
+                common.json,
+                common.redundancy,
+                common.feature_prefix.as_deref(),
+                &common.packages,
+                if common.planted_only {
+                    runner::Selection::PlantedOnly
+                } else if common.manual_only {
+                    runner::Selection::ManualOnly
+                } else {
+                    runner::Selection::All
+                },
+                none_new_inside.as_deref(),
+            )
+        }
         Command::ConvertPlanted(args) => {
             let mut ids: std::collections::BTreeSet<String> = args.mutants.into_iter().collect();
             if let Some(file) = &args.ids {
@@ -289,6 +324,9 @@ fn main() -> Result<()> {
         }
         Command::Kept(args) => {
             convert::kept(&args.manifest_path, &args.since, args.retired.as_deref())
+        }
+        Command::Compile(args) => {
+            runner::compile(&args.manifest_path, &args.packages, &args.mutants)
         }
         Command::Plain(args) => runner::plain(runner::PlainOptions {
             manifest: &args.manifest_path,

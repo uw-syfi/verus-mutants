@@ -14,7 +14,7 @@ use walkdir::WalkDir;
 
 use crate::cargo::{self, WorkspacePackage};
 use crate::config::PlantedFeaturesConfig;
-use crate::controls::{self, Naming};
+use crate::controls::{self, Found, Naming};
 use crate::edits;
 use crate::model::{Campaign, Mutant, OracleKind, OracleSpec};
 use crate::modules;
@@ -43,14 +43,28 @@ pub fn mutants(
     prefix: &str,
     config: &PlantedFeaturesConfig,
 ) -> Result<Vec<Mutant>> {
+    Ok(controls(root, packages, prefix, config)?.0)
+}
+
+/// What the source holds, by the real path of each file with a control: its package, and the places.
+pub type Inside = BTreeMap<PathBuf, (String, Found)>;
+
+/// The controls as `mutants` gives them, and the places in the source that hold those behind the cfg.
+pub fn controls(
+    root: &Path,
+    packages: &[WorkspacePackage],
+    prefix: &str,
+    config: &PlantedFeaturesConfig,
+) -> Result<(Vec<Mutant>, Inside)> {
     let naming = Naming {
         key: &config.cfg_key,
         prefix,
     };
     let mut found = Vec::new();
     let mut problems = Vec::new();
+    let mut inside = Inside::new();
     for package in packages {
-        let names = names(root, package, naming, &mut problems)?;
+        let names = names(root, package, naming, &mut inside, &mut problems)?;
         let file = relative(root, &package.root.join("Cargo.toml"));
         for name in names {
             // Package names cannot contain `.`, so the id is unambiguous.
@@ -67,7 +81,15 @@ pub fn mutants(
             }
             found.push(control(id, name, &package.name, &file, config));
         }
-        outside(root, package, prefix, config, &mut found, &mut problems)?;
+        outside(
+            root,
+            packages,
+            package,
+            prefix,
+            config,
+            &mut found,
+            &mut problems,
+        )?;
     }
     anyhow::ensure!(
         problems.is_empty(),
@@ -76,7 +98,7 @@ pub fn mutants(
         problems.join("\n  ")
     );
     found.sort_by(|a, b| (&a.package, &a.replacement).cmp(&(&b.package, &b.replacement)));
-    Ok(found)
+    Ok((found, inside))
 }
 
 /// The control `id` of `package`, whose manifest is `file`.
@@ -121,10 +143,28 @@ fn control(
     }
 }
 
+/// The package whose library the edits of `control` change: its own, or one that its own depends on.
+pub fn planted_in<'p>(
+    root: &Path,
+    packages: &'p [WorkspacePackage],
+    control: &Mutant,
+) -> Option<&'p str> {
+    let file = root.join(&control.edits.first()?.file);
+    let owner = packages.iter().filter(|p| file.starts_with(&p.root));
+    let owner = owner.max_by_key(|p| p.root.components().count())?;
+    // A file that the package's library takes from elsewhere (`#[path]`) is its own.
+    let below = cargo::dependency_closure(packages, &control.package);
+    let own = || packages.iter().find(|p| p.name == control.package);
+    let owner = Some(owner).filter(|p| below.contains(&p.name)).or_else(own);
+    owner.map(|p| p.name.as_str())
+}
+
 /// The controls of `package` that are kept outside its source: the expect entries with edits. Each edit changes a file of
-/// the package's library (no control run compiles another file), and every place is found now, before any build.
+/// the library of one package, this one or one it depends on (no control run compiles another file), and every place is
+/// found now, before any build.
 fn outside(
     root: &Path,
+    packages: &[WorkspacePackage],
     package: &WorkspacePackage,
     prefix: &str,
     config: &PlantedFeaturesConfig,
@@ -133,7 +173,8 @@ fn outside(
 ) -> Result<()> {
     let start = format!("PF-{}.", package.name);
     let manifest = relative(root, &package.root.join("Cargo.toml"));
-    let mut library = None;
+    let mut libraries: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+    let mut below = None;
     for (id, entry) in &config.expect {
         let Some(name) = id
             .strip_prefix(&start)
@@ -147,30 +188,35 @@ fn outside(
             ));
             continue;
         }
-        let library = library.get_or_insert_with(|| {
-            let file = package.library.as_deref();
+        let made = control(
+            id.clone(),
+            name.to_owned(),
+            &package.name,
+            &manifest,
+            config,
+        );
+        let below = below.get_or_insert_with(|| cargo::dependency_closure(packages, &package.name));
+        let owner = planted_in(root, packages, &made).filter(|owner| below.contains(*owner));
+        let owner = owner.unwrap_or(&package.name);
+        let library = libraries.entry(owner.to_owned()).or_insert_with(|| {
+            let owner = packages.iter().find(|p| p.name == owner);
+            let file = owner.and_then(|p| p.library.as_deref());
             file.map(modules::library).unwrap_or_default()
         });
         for edit in entry.edits() {
             let real = root.join(&edit.file).canonicalize();
             if real.as_ref().map_or(true, |file| !library.contains(file)) {
                 problems.push(format!(
-                    "expect entry {id}: {} is no file of the library of {}",
+                    "expect entry {id}: {} is no file of the library of {owner}; the edits of a control stand in one library, \
+                     of its own package or of one it depends on",
                     edit.file.display(),
-                    package.name
                 ));
             }
         }
         if let Err(why) = edits::plant(entry.edits(), |file| read(root, file)) {
             problems.push(format!("control {id}: {why}"));
         }
-        found.push(control(
-            id.clone(),
-            name.to_owned(),
-            &package.name,
-            &manifest,
-            config,
-        ));
+        found.push(made);
     }
     Ok(())
 }
@@ -187,6 +233,7 @@ fn names(
     root: &Path,
     package: &WorkspacePackage,
     naming: Naming<'_>,
+    inside: &mut Inside,
     problems: &mut Vec<String>,
 ) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
@@ -240,7 +287,8 @@ fn names(
                 package.name
             ));
         }
-        names.extend(found.names.into_iter().map(|(_, name)| name));
+        names.extend(found.names.iter().map(|(_, name)| name.clone()));
+        inside.insert(file, (package.name.clone(), found));
     }
     Ok(names)
 }

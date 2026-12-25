@@ -11,9 +11,11 @@ use walkdir::WalkDir;
 
 use crate::baseline;
 use crate::cargo;
+use crate::compiled;
 use crate::config;
 use crate::discover;
 use crate::edits;
+use crate::inside;
 use crate::materialize;
 use crate::model::{Mutant, MutantResult, Outcome, PlainResult, PlainSummary, RunSummary, Verdict};
 use crate::oracle;
@@ -74,11 +76,12 @@ pub fn list(
     feature_prefix: Option<&str>,
     selected_packages: &[String],
     selection: Selection,
+    none_new_inside: Option<&str>,
 ) -> Result<()> {
     let mut loaded = config::load(manifest)?;
     enable_redundancy(&mut loaded, redundancy, &[]);
     set_feature_prefix(&mut loaded, feature_prefix, selection)?;
-    let mut mutants = discover_all(&loaded, selection)?;
+    let mut mutants = discover_since(&loaded, selection, none_new_inside)?;
     check_before_reveals(&loaded)?;
     retain_packages(&mut mutants, &loaded.root, selected_packages)?;
     report::print_list(&mutants, json)
@@ -101,6 +104,57 @@ fn retain_packages(mutants: &mut Vec<Mutant>, root: &Path, selected: &[String]) 
         .collect();
     anyhow::ensure!(unknown.is_empty(), "not workspace packages: {unknown:?}");
     mutants.retain(|mutant| selected.contains(&mutant.package));
+    Ok(())
+}
+
+/// `compile`: the controls kept outside the source, of `selected` packages (all when empty) and `ids` (all when empty).
+pub fn compile(manifest: &Path, selected: &[String], ids: &[String]) -> Result<()> {
+    let started = Instant::now();
+    let mut loaded = config::load(manifest)?;
+    set_feature_prefix(&mut loaded, None, Selection::PlantedOnly)?;
+    let mut controls = discover_all(&loaded, Selection::PlantedOnly)?;
+    let outside: BTreeSet<&String> = controls
+        .iter()
+        .filter(|c| !c.edits.is_empty())
+        .map(|c| &c.id)
+        .collect();
+    let wrong: Vec<_> = ids.iter().filter(|id| !outside.contains(id)).collect();
+    anyhow::ensure!(
+        wrong.is_empty(),
+        "no controls kept outside the source: {wrong:?}"
+    );
+    controls.retain(|c| !c.edits.is_empty() && (ids.is_empty() || ids.contains(&c.id)));
+    retain_packages(&mut controls, &loaded.root, selected)?;
+    let target = cargo::target_directory(&loaded.root)?;
+    let unverified = cargo::unverified(&loaded.root)?;
+    let packages = cargo::workspace_packages(&loaded.root)?;
+    let timeout = loaded.config.verification.timeout_seconds;
+    let report = compiled::check(
+        &loaded.root,
+        &target,
+        &packages,
+        &controls,
+        &unverified,
+        timeout,
+    )?;
+    for (id, why) in &report.broken {
+        println!("\n{id}: {why}");
+    }
+    println!(
+        "\nplain cargo: {} of {} control(s) kept outside the source broken ({} refused by the compiler, {} package(s), \
+         {} build(s), {:.1} s)",
+        report.broken.len(),
+        report.controls,
+        report.by_compiler,
+        report.packages,
+        report.runs,
+        started.elapsed().as_secs_f64()
+    );
+    anyhow::ensure!(
+        report.broken.is_empty(),
+        "{} control(s) are broken under plain cargo",
+        report.broken.len()
+    );
     Ok(())
 }
 
@@ -1012,24 +1066,40 @@ fn execute_planted(
     let log_root = root.join("target/verus-mutants/logs");
     let mut clean = BTreeSet::new();
     let mut copy = None;
+    let mut apart = None;
+    let packages = if mutants.iter().any(|m| !m.edits.is_empty()) {
+        cargo::workspace_packages(root)?
+    } else {
+        Vec::new()
+    };
     for mutant in mutants {
         if clean.insert(mutant.package.clone()) {
             planted_baseline(root, &target, &mutant, config, &log_root)?;
         }
         eprintln!("planted {}: {}", mutant.package, mutant.control());
-        let run = |source: &Path| {
+        let run = |source: &Path, target: &Path| {
             let scoped = &config.planted_features.scoped_command;
-            execute_planted_one(source, &target, &mutant, scoped, verification)
+            execute_planted_one(source, target, &mutant, scoped, verification)
         };
+        let owner = planted::planted_in(root, &packages, &mutant);
         let execution = if mutant.edits.is_empty() {
-            run(root)?
+            run(root, &target)?
         } else {
             let planted = edits::plant(&mutant.edits, |file| planted::read(root, file))
                 .map_err(|why| anyhow::anyhow!("control {}: {why}", mutant.id))?;
-            if copy.is_none() {
-                copy = Some(materialize::Copy::of(root, &target)?);
+            if owner == Some(mutant.package.as_str()) {
+                if copy.is_none() {
+                    copy = Some(materialize::Copy::of(root, &target)?);
+                }
+                let copy = copy.as_ref().expect("made above");
+                copy.with(&planted, |source| run(source, &target))?
+            } else {
+                if apart.is_none() {
+                    apart = Some(materialize::Copy::apart(root, &target)?);
+                }
+                let (copy, own) = apart.as_ref().expect("made above");
+                copy.with(&planted, |source| run(source, own))?
             }
-            copy.as_ref().expect("made above").with(&planted, run)?
         };
         let log = PathBuf::from(format!("target/verus-mutants/logs/{}.log", mutant.id));
         fs::write(root.join(&log), &execution.output)?;
@@ -1612,6 +1682,15 @@ fn check_before_reveals(loaded: &config::LoadedConfig) -> Result<()> {
 }
 
 fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<Vec<Mutant>> {
+    discover_since(loaded, selection, None)
+}
+
+/// `none_new_inside`: a commit since which no planted control may have come into the source.
+fn discover_since(
+    loaded: &config::LoadedConfig,
+    selection: Selection,
+    none_new_inside: Option<&str>,
+) -> Result<Vec<Mutant>> {
     let manual_only = selection == Selection::ManualOnly;
     let automatic = matches!(selection, Selection::All | Selection::AutomaticOnly);
     let manual = matches!(selection, Selection::All | Selection::ManualOnly);
@@ -1632,7 +1711,7 @@ fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<V
         Vec::new()
     };
     if let (true, Some(prefix)) = (planted, prefix) {
-        let found = planted::mutants(
+        let (found, inside) = planted::controls(
             &loaded.root,
             &packages,
             prefix,
@@ -1644,6 +1723,9 @@ fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<V
             &loaded.config.planted_features,
             &loaded.config.include,
         )?;
+        if let Some(since) = none_new_inside {
+            inside::none_new(loaded, &packages, &found, &inside, since)?;
+        }
         mutants.extend(found);
     }
     if automatic {

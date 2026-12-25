@@ -15,6 +15,8 @@ use crate::model::{Campaign, Mutant};
 /// next one.
 pub struct Copy {
     source: PathBuf,
+    /// Whether a file that is put back gets a new time, so that the next build of the copy builds its package again.
+    renewed: bool,
     /// Held while the copy is in use, so that no other run takes it for a leftover.
     _lock: fs::File,
 }
@@ -42,6 +44,7 @@ impl Copy {
         lock.lock()?;
         let copy = Copy {
             source: own,
+            renewed: false,
             _lock: lock,
         };
         // The target directory may lie in the project under any name; the copy lies in it.
@@ -51,15 +54,56 @@ impl Copy {
                 && !(entry.file_type().is_dir()
                     && entry.path().canonicalize().is_ok_and(|path| path == target))
         };
+        let started = std::time::Instant::now();
+        let mut files = Vec::new();
         for entry in WalkDir::new(root).into_iter().filter_entry(kept) {
             let entry = entry?;
             let own = copy.source.join(entry.path().strip_prefix(root)?);
-            copy_entry(&entry, &own)?;
             if entry.file_type().is_file() {
-                set_time(&own, entry.metadata()?.modified()?)?;
+                files.push((entry, own));
+            } else {
+                copy_entry(&entry, &own)?;
             }
         }
+        // Many small files: most of the time is waiting, so several are copied at once.
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let share = files.len().div_ceil(threads).max(1);
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = files
+                .chunks(share)
+                .map(|part| {
+                    scope.spawn(move || -> Result<()> {
+                        for (entry, own) in part {
+                            copy_entry(entry, own)?;
+                            set_time(own, entry.metadata()?.modified()?)?;
+                        }
+                        Ok(())
+                    })
+                })
+                .collect();
+            for part in parts {
+                part.join().expect("a copying thread panicked")?;
+            }
+            anyhow::Ok(())
+        })?;
+        eprintln!(
+            "private copy: {} files in {:.1} s",
+            files.len(),
+            started.elapsed().as_secs_f64()
+        );
         Ok(copy)
+    }
+
+    /// **A copy with a target directory of its own, inside it.** For controls that change a package their own package
+    /// depends on: the build of that package holds the planted text, and so does each one between the two. In the project's
+    /// target directory Cargo would later take them for clean builds, since the file it compares is as old as before. Here
+    /// they go with the copy, and between two controls each file that was changed is newer than any build of it.
+    pub fn apart(root: &Path, target: &Path) -> Result<(Copy, PathBuf)> {
+        let mut copy = Copy::of(root, target)?;
+        copy.renewed = true;
+        let own = copy.source.join("target");
+        fs::create_dir_all(&own).with_context(|| format!("creating {}", own.display()))?;
+        Ok((copy, own))
     }
 
     /// Runs `work` in the copy with each file of `planted` holding its planted text, then puts the copy back as it was.
@@ -78,10 +122,26 @@ impl Copy {
         let result = work(&self.source);
         for (path, bytes, time) in clean {
             fs::write(&path, bytes).with_context(|| format!("restoring {}", path.display()))?;
-            set_time(&path, time)?;
+            if !self.renewed {
+                set_time(&path, time)?;
+            }
         }
         result
     }
+}
+
+/// Waits until no other run on `target` holds `name`, and holds it until the file is dropped.
+pub fn turn(target: &Path, name: &str) -> Result<fs::File> {
+    fs::create_dir_all(target).with_context(|| format!("creating {}", target.display()))?;
+    let path = target.join(format!(".verus-mutants-{name}.lock"));
+    let locking = || format!("locking {}", path.display());
+    let file = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(locking)?;
+    file.lock().with_context(locking)?;
+    Ok(file)
 }
 
 impl Drop for Copy {
