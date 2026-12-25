@@ -594,14 +594,11 @@ fn a_control_that_moved_with_its_function_needs_no_line_and_nothing_else_passes_
         "{head}{}",
         TAKES_ALL.replace("app/src/lib.rs", "app/src/guard.rs")
     );
-    let (_, text) = guard_moves(&there, "");
+    let (ok, text) = guard_moves(&there, "");
+    // The site of the second one is the function that it plants, which no source holds.
     assert!(
-        text.contains("moved with its function: PF-app.mut-all") || !text.contains("mut-all"),
-        "{text}"
-    );
-    // The site of the other one is the planted function itself, which no file holds: it needs its line.
-    assert!(
-        text.contains("control PF-app.mut-own: refused at"),
+        ok && text.contains("moved with its function: PF-app.mut-all")
+            && text.contains("moved with its function: PF-app.mut-own"),
         "{text}"
     );
     let red = "control PF-app.mut-all: refused at";

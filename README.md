@@ -493,8 +493,8 @@ site, the same `by` and the same edits; and one that left the source since REF p
 give REF's source with the control on, by Rust tokens. What is meant to differ is named in a text, `--retired FILE` (a pull request's), by a
 line `control-retired: <id>, <reason>` or `control-changed: <id>, <reason>`; a `*` behind the package's dot stands for any text, so
 `PF-my-crate.*` speaks for a crate that moved. A control that moved with its function needs no line: the function of its site and of each edit stands in
-another file now, none of that name is left in the old one and none was in the new one before, and judge and planted text are the same; its id
-may name another package. Those are printed by name, and so is a control that
+another file now, none of that name is left in the old one and none was in the new one before, and judge and planted text are the same (a function that
+the control itself plants stands where its edit does); its id may name another package. Those are printed by name, and so is a control that
 followed its code: only its `replace` is another one, the text it had is gone from the source, and it plants the same text at the same function.
 An edit with an empty `with` never counts as that, since the text it takes out is all it plants. Which controls REF has is read from REF's own config.
 
