@@ -81,10 +81,7 @@ pub fn list(
     let mut loaded = config::load(manifest)?;
     enable_redundancy(&mut loaded, redundancy, &[]);
     set_feature_prefix(&mut loaded, feature_prefix, selection)?;
-    let mut mutants = discover_all(&loaded, selection)?;
-    if let Some(since) = none_new_inside {
-        inside::none_new(&loaded, since)?;
-    }
+    let mut mutants = discover_since(&loaded, selection, none_new_inside)?;
     check_before_reveals(&loaded)?;
     retain_packages(&mut mutants, &loaded.root, selected_packages)?;
     report::print_list(&mutants, json)
@@ -1661,6 +1658,15 @@ fn check_before_reveals(loaded: &config::LoadedConfig) -> Result<()> {
 }
 
 fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<Vec<Mutant>> {
+    discover_since(loaded, selection, None)
+}
+
+/// `none_new_inside`: a commit since which no planted control may have come into the source.
+fn discover_since(
+    loaded: &config::LoadedConfig,
+    selection: Selection,
+    none_new_inside: Option<&str>,
+) -> Result<Vec<Mutant>> {
     let manual_only = selection == Selection::ManualOnly;
     let automatic = matches!(selection, Selection::All | Selection::AutomaticOnly);
     let manual = matches!(selection, Selection::All | Selection::ManualOnly);
@@ -1681,7 +1687,7 @@ fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<V
         Vec::new()
     };
     if let (true, Some(prefix)) = (planted, prefix) {
-        let found = planted::mutants(
+        let (found, inside) = planted::controls(
             &loaded.root,
             &packages,
             prefix,
@@ -1693,6 +1699,9 @@ fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<V
             &loaded.config.planted_features,
             &loaded.config.include,
         )?;
+        if let Some(since) = none_new_inside {
+            inside::none_new(loaded, &packages, &found, &inside, since)?;
+        }
         mutants.extend(found);
     }
     if automatic {

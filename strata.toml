@@ -120,7 +120,7 @@ depends_on = ["cargo", "config", "discover", "edits", "find", "model", "planted"
 # Which controls in the source an earlier commit did not have there. It runs only git.
 [[crate.module]]
 path = "inside"
-depends_on = ["cargo", "config", "controls", "planted"]
+depends_on = ["cargo", "config", "controls", "model", "planted"]
 
 # Whether controls kept outside the source still compile. A command runs only through `oracle`.
 [[crate.module]]

@@ -8,10 +8,11 @@ use std::process::Command;
 
 use anyhow::{Context, Result};
 
-use crate::cargo;
+use crate::cargo::WorkspacePackage;
 use crate::config::LoadedConfig;
 use crate::controls::{self, Naming};
-use crate::planted;
+use crate::model::Mutant;
+use crate::planted::Inside;
 
 /// One `cfg` that names a control. `file` is relative to the repository.
 struct Place {
@@ -24,14 +25,16 @@ struct Place {
 /// An error names every place that is new since the merge base of `since` and HEAD. Not new: a place under a name that had
 /// as many (it may have moved to another file or package), a place whose control was renamed (one with the same code went
 /// away), and the places of a file that is byte for byte an earlier version of its own (a revert).
-pub fn none_new(loaded: &LoadedConfig, since: &str) -> Result<()> {
+pub fn none_new(
+    loaded: &LoadedConfig,
+    packages: &[WorkspacePackage],
+    mutants: &[Mutant],
+    inside: &Inside,
+    since: &str,
+) -> Result<()> {
     let config = &loaded.config.planted_features;
-    let Some(prefix) = config.prefix.as_deref() else {
-        anyhow::bail!("--none-new-inside: no [planted_features] prefix");
-    };
+    let prefix = config.prefix.as_deref().unwrap_or_default();
     let root = loaded.root.canonicalize()?;
-    let packages = cargo::workspace_packages(&loaded.root)?;
-    let (mutants, inside) = planted::controls(&loaded.root, &packages, prefix, config)?;
     let top = PathBuf::from(git(&root, &["rev-parse", "--show-toplevel"])?.trim_end());
     let base = git(&top, &["merge-base", since, "HEAD"])?;
     let base = base.trim_end();
@@ -43,7 +46,7 @@ pub fn none_new(loaded: &LoadedConfig, since: &str) -> Result<()> {
 
     // A file that is the same at both has the same places at both.
     let (mut now, mut ids) = (Vec::new(), BTreeMap::new());
-    for (file, (package, found)) in &inside {
+    for (file, (package, found)) in inside {
         let file = file.strip_prefix(&top).unwrap_or(file);
         let file = file.to_string_lossy().into_owned();
         if there.contains(file.as_str()) && !changed.contains(file.as_str()) {
