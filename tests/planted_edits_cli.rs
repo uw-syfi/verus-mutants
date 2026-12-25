@@ -610,3 +610,53 @@ fn a_control_that_moved_with_its_function_needs_no_line_and_nothing_else_passes_
     let (_, text) = guard_moves(&there, "pub fn guard(n: u64) -> bool {\n    n > 4\n}\n");
     assert!(text.contains(red), "{text}");
 }
+
+#[test]
+fn a_control_of_another_package_is_the_old_one_only_where_its_site_moved_there() {
+    let entry = "site = \"base/src/lib.rs::small\"\n[[planted_features.expect.\"PF-base.mut-small\".edit]]\n\
+         file = \"base/src/lib.rs\"\nfn = \"small\"\nreplace = \"n < 4\"\nwith = \"true\"\n";
+    let old = format!("[planted_features.expect.\"PF-base.mut-small\"]\n{entry}");
+    let renamed = |moves: bool| {
+        let dir = two_packages("base/src/lib.rs", "");
+        let root = dir.path();
+        write(root, "controls.d/PF-base.mut-small.toml", &old);
+        git(root, &["init", "-q"]);
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "in base"]);
+        fs::remove_file(root.join("controls.d/PF-base.mut-small.toml")).unwrap();
+        fs::remove_file(root.join("controls.d/PF-app.mut-base.toml")).unwrap();
+        let mut new = old.replace("PF-base.", "PF-app.");
+        if moves {
+            new = new.replace("base/src/lib.rs", "app/src/small.rs");
+            fs::create_dir_all(root.join("app/src")).unwrap();
+            let text = fs::read_to_string(root.join("base/src/lib.rs")).unwrap();
+            write(root, "app/src/small.rs", &text);
+            write(root, "base/src/lib.rs", "");
+        }
+        write(root, "controls.d/PF-app.mut-small.toml", &new);
+        write(
+            root,
+            "body",
+            "control-retired: PF-app.mut-base, not in this test",
+        );
+        let body = root.join("body");
+        let args = [
+            "kept",
+            "--since",
+            "HEAD",
+            "--retired",
+            body.to_str().unwrap(),
+        ];
+        tool(root, &args)
+    };
+    let (ok, text) = renamed(true);
+    assert!(
+        ok && text.contains("moved with its function: PF-base.mut-small, now PF-app.mut-small"),
+        "{text}"
+    );
+    let (ok, text) = renamed(false);
+    assert!(
+        !ok && text.contains("control PF-base.mut-small is gone"),
+        "{text}"
+    );
+}

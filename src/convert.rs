@@ -959,15 +959,20 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
         since,
         texts: RefCell::new(BTreeMap::new()),
     };
+    let packages = cargo::workspace_packages(&root)?;
     let own = |id: &str| id.split_once('.').map(|(_, name)| name.to_owned());
     let mut fresh: BTreeMap<Option<String>, Vec<&String>> = BTreeMap::new();
     for id in now.keys().filter(|id| !earlier.expect.contains_key(*id)) {
         fresh.entry(own(id)).or_default().push(id);
     }
     for (id, old) in &earlier.expect {
-        // The same control under the name of another package.
+        // The same control under the name of another package, which holds the file of its site now.
         let renamed = match fresh.get(&own(id)).map(Vec::as_slice) {
-            Some([only]) if !now.contains_key(id) => Some(*only),
+            Some([only])
+                if !now.contains_key(id) && in_package(&root, &packages, only, &now[*only]) =>
+            {
+                Some(*only)
+            }
             _ => None,
         };
         if let Some(new) = now.get(renamed.unwrap_or(id)) {
@@ -1120,6 +1125,23 @@ impl Moves<'_> {
                 .zip(new.edits())
                 .all(|(old, new)| self.edit(old, new))
     }
+}
+
+/// Whether the file of the site of `id` lies in the package that `id` names.
+fn in_package(
+    root: &Path,
+    packages: &[cargo::WorkspacePackage],
+    id: &str,
+    entry: &ExpectEntry,
+) -> bool {
+    let Some(site) = Site::parse(entry.site()) else {
+        return false;
+    };
+    let file = root.join(site.file);
+    let holders = packages.iter().filter(|p| file.starts_with(&p.root));
+    holders
+        .max_by_key(|p| p.root.components().count())
+        .is_some_and(|p| id.starts_with(&format!("PF-{}.", p.name)))
 }
 
 /// Whether `text` holds a function called `name`, by its words alone.
