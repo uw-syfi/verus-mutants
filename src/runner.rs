@@ -1755,6 +1755,7 @@ fn discover_since(
         )?;
         planted::check_sites(
             &loaded.root,
+            &packages,
             &found,
             &loaded.config.planted_features,
             &loaded.config.include,

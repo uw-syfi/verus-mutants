@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.0
+
+- A planted control that breaks a promise is refused at the promise and at the body that broke it, and may name either as its site. A trait's
+  `ensures` stands in the trait, so Verus reports a fault in an `impl` there: a control that named the `impl`'s function was refused as it
+  should and counted as refused elsewhere. The body is read from Verus's own label ("at the end of the function body", "at this exit"), so
+  a control on one `impl` is not taken for one on another `impl` of the trait.
+- `list` refuses a planted control whose package lacks a Cargo feature that the planted commands turn on. Cargo ended such a run before Verus,
+  and with it the job's other controls.
+- The threads that look for controls have the main thread's stack, so a deeply nested file parses on them too.
+
 ## 0.14.1
 
 - A `vacuity_command` with `--verify-only-module {module}` takes the probes of up to 16 files in one run, as one with `--verify-module` does:

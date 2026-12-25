@@ -5,6 +5,8 @@ use std::sync::Mutex;
 
 /// At most this many threads: a build host runs other work beside this.
 const THREADS: usize = 8;
+/// As much stack as the main thread has: parsing a file recurses as deep as its nesting.
+const STACK: usize = 8 << 20;
 
 /// `work` of each of `items`, in their order, on as many threads as there are cores, at most [`THREADS`].
 pub fn map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
@@ -14,14 +16,18 @@ pub fn map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<
     let done = Mutex::new(Vec::with_capacity(items.len()));
     std::thread::scope(|scope| {
         for _ in 0..threads {
-            scope.spawn(|| loop {
+            let pieces = || loop {
                 let at = next.fetch_add(1, Ordering::Relaxed);
                 let Some(item) = items.get(at) else { break };
                 let result = work(item);
                 done.lock()
                     .expect("another piece panicked")
                     .push((at, result));
-            });
+            };
+            let thread = std::thread::Builder::new().stack_size(STACK);
+            thread
+                .spawn_scoped(scope, pieces)
+                .expect("starting a thread");
         }
     });
     let mut done = done.into_inner().expect("a piece panicked");
