@@ -15,6 +15,7 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 use crate::cargo;
 use crate::config::{self, ExpectEntry, LoadedConfig};
+use crate::controls::{self, Naming};
 use crate::discover;
 use crate::edits;
 use crate::find;
@@ -950,7 +951,8 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
     );
     let now = &config.planted_features.expect;
     let earlier = controls_at(&root, since, &config_name(manifest), now)?;
-    let holding = holding(&root, since, earlier.prefix.as_deref().unwrap_or_default())?;
+    let prefix = earlier.prefix.as_deref().unwrap_or_default();
+    let holding = holding(&root, Some(since), prefix)?;
     let (mut problems, mut moved, mut gone, mut other) = (Vec::new(), 0, Vec::new(), Vec::new());
     let mut followed = Vec::new();
     let mut along = Vec::new();
@@ -958,6 +960,12 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
         root: &root,
         since,
         texts: RefCell::new(BTreeMap::new()),
+        naming: Naming {
+            key: &earlier.cfg_key,
+            prefix,
+        },
+        then: &holding,
+        today: self::holding(&root, None, prefix)?,
     };
     let packages = cargo::workspace_packages(&root)?;
     let own = |id: &str| id.split_once('.').map(|(_, name)| name.to_owned());
@@ -965,18 +973,25 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
     for id in now.keys().filter(|id| !earlier.expect.contains_key(*id)) {
         fresh.entry(own(id)).or_default().push(id);
     }
+    let mut left: BTreeMap<Option<String>, usize> = BTreeMap::new();
+    for id in earlier.expect.keys().filter(|id| !now.contains_key(*id)) {
+        *left.entry(own(id)).or_default() += 1;
+    }
     for (id, old) in &earlier.expect {
         // The same control under the name of another package, which holds the file of its site now.
         let renamed = match fresh.get(&own(id)).map(Vec::as_slice) {
             Some([only])
-                if !now.contains_key(id) && in_package(&root, &packages, only, &now[*only]) =>
+                if left.get(&own(id)) == Some(&1)
+                    && !now.contains_key(id)
+                    && in_package(&root, &packages, only, &now[*only]) =>
             {
                 Some(*only)
             }
             _ => None,
         };
-        if let Some(new) = now.get(renamed.unwrap_or(id)) {
-            if (renamed.is_some() || old != new) && moves.moved(old, new) {
+        let new_id = renamed.unwrap_or(id);
+        if let Some(new) = now.get(new_id) {
+            if old != new && moves.moved(old, new) && moves.same_code(id, new_id) {
                 along.push(match renamed {
                     Some(new) => format!("{id}, now {new}"),
                     None => id.clone(),
@@ -1062,6 +1077,10 @@ struct Moves<'a> {
     since: &'a str,
     /// Each file's text now (`true`) or then, when it was there.
     texts: RefCell<BTreeMap<(PathBuf, bool), Option<String>>>,
+    naming: Naming<'a>,
+    /// The files that hold each control's name, then and now.
+    then: &'a BTreeMap<String, Vec<PathBuf>>,
+    today: BTreeMap<String, Vec<PathBuf>>,
 }
 
 impl Moves<'_> {
@@ -1098,6 +1117,24 @@ impl Moves<'_> {
         let of = of.or(old.after.as_ref());
         old == new
             || (there == *new && of.is_some_and(|of| self.function(of, &old.file, &new.file)))
+    }
+
+    /// Whether the source switches the same code for the control now as it did then, in any files of its package; both
+    /// nothing for one that is kept outside. What cannot be read proves nothing.
+    fn same_code(&self, old: &str, new: &str) -> bool {
+        let code = |files: &BTreeMap<String, Vec<PathBuf>>, id: &str, now: bool| {
+            let name = id.split_once('.').map_or(id, |(_, name)| name);
+            let mut code = Vec::new();
+            for file in files.get(id).into_iter().flatten() {
+                let found = controls::read(&self.text(file, now)?, self.naming).ok()?;
+                let all = found.names.into_iter().zip(found.code);
+                code.extend(all.filter(|((_, n), _)| n == name).map(|(_, code)| code));
+            }
+            code.sort();
+            Some(code)
+        };
+        let then = code(self.then, old, false);
+        then.is_some() && then == code(&self.today, new, true)
     }
 
     /// Whether `new` is the control `old`, moved with the function it is refused in or the ones it changes.
@@ -1174,34 +1211,71 @@ fn followed_its_code(root: &Path, old: &[Edit], new: &[Edit]) -> bool {
         })
 }
 
+/// The folder and the name of each package, at the commit `since` or now: by the first `name` line of its `Cargo.toml`, since
+/// Cargo reads no commit.
+fn package_folders(root: &Path, since: Option<&str>) -> Result<Vec<(PathBuf, String)>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["grep", "-z", "--no-color", "-E", "^name *= *\"[^\"]+\""])
+        .args([since.unwrap_or("--untracked"), "--", "*Cargo.toml"])
+        .output()
+        .context("running git grep")?;
+    let mut folders: Vec<(PathBuf, String)> = Vec::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let Some((file, name)) = line.split_once('\0') else {
+            continue;
+        };
+        let file = match since {
+            Some(since) => file.strip_prefix(since).and_then(|f| f.strip_prefix(':')),
+            None => Some(file),
+        };
+        let folder = file.and_then(|f| Path::new(f).parent());
+        let name = name.split('"').nth(1);
+        if let (Some(folder), Some(name)) = (folder, name) {
+            if folders.last().is_none_or(|(last, _)| last != folder) {
+                folders.push((folder.to_path_buf(), name.to_owned()));
+            }
+        }
+    }
+    Ok(folders)
+}
+
 /// The source files of the commit `since` that name each control, by its id: the package around the file, then the name.
-fn holding(root: &Path, since: &str, prefix: &str) -> Result<BTreeMap<String, Vec<PathBuf>>> {
-    let packages = cargo::workspace_packages(root)?;
+fn holding(
+    root: &Path,
+    since: Option<&str>,
+    prefix: &str,
+) -> Result<BTreeMap<String, Vec<PathBuf>>> {
+    let packages = package_folders(root, since)?;
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
         .args(["grep", "-z", "-o", "--no-color", "-E"])
-        .args([&format!("\"{prefix}[a-z0-9-]+\""), since, "--", "*.rs"])
+        .arg(format!("\"{prefix}[a-z0-9-]+\""))
+        .args([since.unwrap_or("--untracked"), "--", "*.rs"])
         .output()
         .context("running git grep")?;
     // Exit 1: nothing matches.
     anyhow::ensure!(
         output.status.code().is_some_and(|code| code < 2),
-        "git grep at {since}: {}",
+        "git grep at {}: {}",
+        since.unwrap_or("the files"),
         String::from_utf8_lossy(&output.stderr)
     );
     let mut files: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let named = line
-            .split_once('\0')
-            .and_then(|(file, name)| Some((file.strip_prefix(since)?.strip_prefix(':')?, name)));
+        let named = line.split_once('\0').and_then(|(file, name)| {
+            let there = |since| file.strip_prefix(since)?.strip_prefix(':');
+            Some((since.map_or(Some(file), there)?, name))
+        });
         let (file, name) = named.with_context(|| format!("git grep printed {line:?}"))?;
         let own = packages
             .iter()
-            .filter(|package| root.join(file).starts_with(&package.root))
-            .max_by_key(|package| package.root.components().count());
-        if let Some(package) = own {
-            let id = format!("PF-{}.{}", package.name, name.trim_matches('"'));
+            .filter(|(folder, _)| Path::new(file).starts_with(folder))
+            .max_by_key(|(folder, _)| folder.components().count());
+        if let Some((_, package)) = own {
+            let id = format!("PF-{package}.{}", name.trim_matches('"'));
             files.entry(id).or_default().insert(file.into());
         }
     }

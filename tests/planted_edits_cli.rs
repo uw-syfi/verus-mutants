@@ -660,3 +660,44 @@ fn a_control_of_another_package_is_the_old_one_only_where_its_site_moved_there()
         "{text}"
     );
 }
+
+#[test]
+fn a_control_in_the_source_moves_only_with_the_text_it_plants() {
+    let moved = |plant: &str| {
+        let dir = inline_project();
+        let root = dir.path();
+        let (guard, rest) = INLINE.split_once("\n\n").unwrap();
+        // The whole package goes to another folder too, and `guard` to a file of its own.
+        fs::rename(root.join("app"), root.join("moved")).unwrap();
+        write(
+            root,
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"moved\"]\nresolver = \"2\"\n",
+        );
+        let guard = guard.replace("let r = true;", plant);
+        write(root, "moved/src/guard.rs", &format!("{guard}\n"));
+        write(
+            root,
+            "moved/src/lib.rs",
+            &format!("mod guard;\nmod other;\n{rest}"),
+        );
+        for (name, file) in [("mut-all", "guard.rs"), ("mut-own", "lib.rs")] {
+            let path = root.join(format!("controls.d/PF-app.{name}.toml"));
+            let entry = fs::read_to_string(&path).unwrap();
+            let there = format!("moved/src/{file}");
+            fs::write(&path, entry.replace("app/src/lib.rs", &there)).unwrap();
+        }
+        tool(root, &["kept", "--since", "HEAD"])
+    };
+    let (ok, text) = moved("let r = true;");
+    assert!(
+        ok && text.contains("moved with its function: PF-app.mut-all")
+            && text.contains("moved with its function: PF-app.mut-own"),
+        "{text}"
+    );
+    let (ok, text) = moved("let r = n > 3;");
+    assert!(
+        !ok && text.contains("control PF-app.mut-all: refused at") && !text.contains("mut-own:"),
+        "{text}"
+    );
+}

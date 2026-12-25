@@ -115,7 +115,7 @@ depends_on = ["find", "model"]
 # Moves controls from the source into their expect entries, and says which ones a change lost. It runs only `git show`.
 [[crate.module]]
 path = "convert"
-depends_on = ["cargo", "config", "discover", "edits", "find", "model", "planted", "site"]
+depends_on = ["cargo", "config", "controls", "discover", "edits", "find", "model", "planted", "site"]
 
 # Which controls in the source an earlier commit did not have there. It runs only git.
 [[crate.module]]

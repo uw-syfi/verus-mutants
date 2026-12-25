@@ -151,9 +151,12 @@ pub fn planted_in<'p>(
 ) -> Option<&'p str> {
     let file = root.join(&control.edits.first()?.file);
     let owner = packages.iter().filter(|p| file.starts_with(&p.root));
-    owner
-        .max_by_key(|p| p.root.components().count())
-        .map(|p| p.name.as_str())
+    let owner = owner.max_by_key(|p| p.root.components().count())?;
+    // A file that the package's library takes from elsewhere (`#[path]`) is its own.
+    let below = cargo::dependency_closure(packages, &control.package);
+    let own = || packages.iter().find(|p| p.name == control.package);
+    let owner = Some(owner).filter(|p| below.contains(&p.name)).or_else(own);
+    owner.map(|p| p.name.as_str())
 }
 
 /// The controls of `package` that are kept outside its source: the expect entries with edits. Each edit changes a file of
