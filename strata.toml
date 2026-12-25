@@ -105,7 +105,12 @@ depends_on = []
 # through `site`.
 [[crate.module]]
 path = "planted"
-depends_on = ["cargo", "config", "controls", "edits", "model", "modules", "site", "slots"]
+depends_on = ["cargo", "config", "controls", "edits", "model", "modules", "parallel", "site", "slots"]
+
+# Pieces of work on several cores. It knows nothing of what they do.
+[[crate.module]]
+path = "parallel"
+depends_on = []
 
 # The edits of a control kept outside the source: texts in, texts out.
 [[crate.module]]

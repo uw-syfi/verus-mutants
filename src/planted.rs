@@ -18,6 +18,7 @@ use crate::controls::{self, Found, Naming};
 use crate::edits;
 use crate::model::{Campaign, Mutant, OracleKind, OracleSpec};
 use crate::modules;
+use crate::parallel;
 use crate::slots::SWITCH;
 
 /// The operator name of every planted mutant.
@@ -175,13 +176,16 @@ fn outside(
     let manifest = relative(root, &package.root.join("Cargo.toml"));
     let mut libraries: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
     let mut below = None;
-    for (id, entry) in &config.expect {
-        let Some(name) = id
-            .strip_prefix(&start)
-            .filter(|_| !entry.edits().is_empty())
-        else {
-            continue;
-        };
+    let own = config.expect.iter().filter_map(|(id, entry)| {
+        let name = id.strip_prefix(&start)?;
+        (!entry.edits().is_empty()).then_some((id, name, entry))
+    });
+    let own: Vec<_> = own.collect();
+    // Each place is looked for in its whole file, which is most of the time that a listing takes.
+    let misplaced = parallel::map(&own, |(_, _, entry)| {
+        edits::plant(entry.edits(), |file| read(root, file)).err()
+    });
+    for ((id, name, entry), misplaced) in own.into_iter().zip(misplaced) {
         if !controls::is_name(name, prefix) {
             problems.push(format!(
                 "expect entry {id}: a control's name is `{prefix}` and then [a-z0-9-]+"
@@ -213,7 +217,7 @@ fn outside(
                 ));
             }
         }
-        if let Err(why) = edits::plant(entry.edits(), |file| read(root, file)) {
+        if let Some(why) = misplaced {
             problems.push(format!("control {id}: {why}"));
         }
         found.push(made);
@@ -339,24 +343,23 @@ pub fn check_sites(
     include: &[PathBuf],
 ) -> Result<()> {
     let mut problems = Vec::new();
-    for (id, entry) in &config.expect {
+    let entries: Vec<_> = config.expect.iter().collect();
+    let checked = parallel::map(&entries, |(_, entry)| {
         let site = entry.site();
-        match crate::site::Site::parse(site) {
-            None => problems.push(format!(
-                "expect entry {id} = {site:?} is not `path.rs::function`"
-            )),
-            Some(parsed) => {
-                // A control may plant the very function that must refuse, so its site is looked up in the planted text.
-                let planted =
-                    edits::plant(entry.edits(), |file| read(root, file)).unwrap_or_default();
-                let checked = match planted.get(Path::new(&parsed.file)) {
-                    Some(text) => parsed.check_in(text),
-                    None => parsed.check(root),
-                };
-                if let Err(problem) = checked {
-                    problems.push(format!("expect entry {id}: {problem}"));
-                }
-            }
+        let Some(parsed) = crate::site::Site::parse(site) else {
+            return Err(format!(" = {site:?} is not `path.rs::function`"));
+        };
+        // A control may plant the very function that must refuse, so its site is looked up in the planted text.
+        let planted = edits::plant(entry.edits(), |file| read(root, file)).unwrap_or_default();
+        let checked = match planted.get(Path::new(&parsed.file)) {
+            Some(text) => parsed.check_in(text),
+            None => parsed.check(root),
+        };
+        checked.map_err(|problem| format!(": {problem}"))
+    });
+    for ((id, _), checked) in entries.into_iter().zip(checked) {
+        if let Err(problem) = checked {
+            problems.push(format!("expect entry {id}{problem}"));
         }
         if !found.iter().any(|mutant| &mutant.id == id) {
             let file = config.expect_files.get(id);

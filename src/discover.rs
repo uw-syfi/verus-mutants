@@ -1,6 +1,7 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context, Result};
 use globset::{Glob, GlobSet, GlobSetBuilder};
@@ -1556,6 +1557,21 @@ pub fn parse_error(source: &str) -> Option<String> {
         let at = error.span().start();
         format!("line {}, column {}: {error}", at.line, at.column + 1)
     })
+}
+
+/// [`functions`] of a text that is asked for again and again, such as a source file that many controls edit: parsed once
+/// and kept as long as the process runs.
+pub fn functions_kept(source: &str) -> Option<Arc<Vec<FnSpan>>> {
+    type Kept = HashMap<String, Option<Arc<Vec<FnSpan>>>>;
+    static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
+    let kept = || KEPT.lock().expect("a parse panicked");
+    if let Some(known) = kept().get(source) {
+        return known.clone();
+    }
+    // Two threads may parse one text side by side; both read the same.
+    let found = functions(source).map(Arc::new);
+    kept().insert(source.to_owned(), found.clone());
+    found
 }
 
 /// Every function of `source`, free functions, impl and trait methods,
