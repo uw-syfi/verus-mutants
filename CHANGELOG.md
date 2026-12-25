@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.0
+
+- The edits of a control may stand in a package that its own package depends on: a definition is changed there, and the package of the proof
+  has to refuse it. Such a control builds in an empty target directory inside the private copy, so no build that holds the planted text is
+  ever found as a clean one. `compile` builds the package that holds the text. All edits of a control stand in one library.
+
 ## 0.11.1
 
 - `kept` looks at every file that named a control at REF. One that held a part of the control and has no edit now is an error; before, only

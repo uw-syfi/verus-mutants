@@ -16,6 +16,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
+use crate::cargo::WorkspacePackage;
 use crate::edits;
 use crate::materialize;
 use crate::model::{Edit, Mutant, RefusedBy};
@@ -40,6 +41,7 @@ pub struct Report {
 pub fn check(
     root: &Path,
     target: &Path,
+    packages: &[WorkspacePackage],
     controls: &[Mutant],
     unverified: &BTreeSet<String>,
     timeout_seconds: u64,
@@ -47,14 +49,16 @@ pub fn check(
     let mut groups: BTreeMap<(&str, Option<&str>), Vec<&Mutant>> = BTreeMap::new();
     for control in controls {
         let alone = by_compiler(control).then_some(control.id.as_str());
-        let group = groups.entry((control.package.as_str(), alone));
+        // What holds the planted text is built: the control's own package, or the one it is planted in.
+        let built = planted::planted_in(root, packages, control).unwrap_or(&control.package);
+        let group = groups.entry((built, alone));
         group.or_default().push(control);
     }
-    let packages: BTreeSet<&str> = controls.iter().map(|c| c.package.as_str()).collect();
+    let built: BTreeSet<&str> = groups.keys().map(|(package, _)| *package).collect();
     let mut report = Report {
         controls: controls.len(),
         by_compiler: controls.iter().filter(|c| by_compiler(c)).count(),
-        packages: packages.len(),
+        packages: built.len(),
         ..Report::default()
     };
     if controls.is_empty() {

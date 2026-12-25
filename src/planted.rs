@@ -67,7 +67,15 @@ pub fn mutants(
             }
             found.push(control(id, name, &package.name, &file, config));
         }
-        outside(root, package, prefix, config, &mut found, &mut problems)?;
+        outside(
+            root,
+            packages,
+            package,
+            prefix,
+            config,
+            &mut found,
+            &mut problems,
+        )?;
     }
     anyhow::ensure!(
         problems.is_empty(),
@@ -121,10 +129,25 @@ fn control(
     }
 }
 
+/// The package whose library the edits of `control` change: its own, or one that its own depends on.
+pub fn planted_in<'p>(
+    root: &Path,
+    packages: &'p [WorkspacePackage],
+    control: &Mutant,
+) -> Option<&'p str> {
+    let file = root.join(&control.edits.first()?.file);
+    let owner = packages.iter().filter(|p| file.starts_with(&p.root));
+    owner
+        .max_by_key(|p| p.root.components().count())
+        .map(|p| p.name.as_str())
+}
+
 /// The controls of `package` that are kept outside its source: the expect entries with edits. Each edit changes a file of
-/// the package's library (no control run compiles another file), and every place is found now, before any build.
+/// the library of one package, this one or one it depends on (no control run compiles another file), and every place is
+/// found now, before any build.
 fn outside(
     root: &Path,
+    packages: &[WorkspacePackage],
     package: &WorkspacePackage,
     prefix: &str,
     config: &PlantedFeaturesConfig,
@@ -133,7 +156,8 @@ fn outside(
 ) -> Result<()> {
     let start = format!("PF-{}.", package.name);
     let manifest = relative(root, &package.root.join("Cargo.toml"));
-    let mut library = None;
+    let mut libraries: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+    let mut below = None;
     for (id, entry) in &config.expect {
         let Some(name) = id
             .strip_prefix(&start)
@@ -147,30 +171,35 @@ fn outside(
             ));
             continue;
         }
-        let library = library.get_or_insert_with(|| {
-            let file = package.library.as_deref();
+        let made = control(
+            id.clone(),
+            name.to_owned(),
+            &package.name,
+            &manifest,
+            config,
+        );
+        let below = below.get_or_insert_with(|| cargo::dependency_closure(packages, &package.name));
+        let owner = planted_in(root, packages, &made).filter(|owner| below.contains(*owner));
+        let owner = owner.unwrap_or(&package.name);
+        let library = libraries.entry(owner.to_owned()).or_insert_with(|| {
+            let owner = packages.iter().find(|p| p.name == owner);
+            let file = owner.and_then(|p| p.library.as_deref());
             file.map(modules::library).unwrap_or_default()
         });
         for edit in entry.edits() {
             let real = root.join(&edit.file).canonicalize();
             if real.as_ref().map_or(true, |file| !library.contains(file)) {
                 problems.push(format!(
-                    "expect entry {id}: {} is no file of the library of {}",
+                    "expect entry {id}: {} is no file of the library of {owner}; the edits of a control stand in one library, \
+                     of its own package or of one it depends on",
                     edit.file.display(),
-                    package.name
                 ));
             }
         }
         if let Err(why) = edits::plant(entry.edits(), |file| read(root, file)) {
             problems.push(format!("control {id}: {why}"));
         }
-        found.push(control(
-            id.clone(),
-            name.to_owned(),
-            &package.name,
-            &manifest,
-            config,
-        ));
+        found.push(made);
     }
     Ok(())
 }

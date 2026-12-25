@@ -470,3 +470,95 @@ fn kept_refuses_changed_edits_unless_a_line_speaks_for_them() {
         );
     }
 }
+
+/// `app` depends on `base`; `lone` stands beside them. The stand-in refuses `app` for a weakened `base`, and writes down its
+/// target directory and whether `base/src/lib.rs` is newer than what it left there the last time.
+fn two_packages(edit_file: &str, second: &str) -> tempfile::TempDir {
+    let entry = format!(
+        "site = \"app/src/lib.rs::guard\"\n[[planted_features.expect.\"PF-app.mut-base\".edit]]\n\
+         file = \"{edit_file}\"\nfn = \"small\"\nreplace = \"n < 4\"\nwith = \"true\"\n{second}"
+    );
+    let dir = project(CLEAN, &[("mut-base", &entry)]);
+    let root = dir.path();
+    for name in ["base", "lone"] {
+        write(
+            root,
+            &format!("{name}/Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        );
+        write(
+            root,
+            &format!("{name}/src/lib.rs"),
+            "pub fn small(n: u64) -> bool {\n    n < 4\n}\n",
+        );
+    }
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let base = fs::File::options()
+        .append(true)
+        .open(root.join("base/src/lib.rs"));
+    base.unwrap().set_modified(old).unwrap();
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"base\", \"lone\"]\nresolver = \"2\"\n",
+    );
+    let manifest = fs::read_to_string(root.join("app/Cargo.toml")).unwrap();
+    write(
+        root,
+        "app/Cargo.toml",
+        &format!("{manifest}\n[dependencies]\nbase = {{ path = \"../base\" }}\n"),
+    );
+    let config = fs::read_to_string(root.join(".verus-mutants.toml")).unwrap();
+    let verify = "echo $CARGO_TARGET_DIR >> $OUT/targets; if grep -q true base/src/lib.rs; then \
+         echo 'error: postcondition not satisfied'; echo ' --> app/src/lib.rs:2:5'; exit 1; fi; exit 3";
+    let line = toml::Value::String(VERIFY.to_owned()).to_string();
+    let verify = verify.replace("$OUT", root.to_str().unwrap());
+    let verify = toml::Value::String(verify).to_string();
+    write(root, ".verus-mutants.toml", &config.replace(&line, &verify));
+    dir
+}
+
+#[test]
+fn an_edit_in_a_dependency_builds_in_a_target_directory_that_goes_with_the_copy() {
+    let dir = two_packages("base/src/lib.rs", "");
+    let root = dir.path();
+    let (ok, text) = tool(root, &["run", "--planted-only"]);
+    assert!(ok, "{text}");
+    assert_eq!(
+        outcomes(root),
+        [("mut-base".to_owned(), "killed-by-proof".to_owned())]
+    );
+    let targets = fs::read_to_string(root.join("targets")).unwrap();
+    assert!(
+        !targets.is_empty()
+            && targets
+                .lines()
+                .all(|t| t.contains("build/verus-mutants-sources/run-") && t.ends_with("/target")),
+        "never the project's own: {targets}"
+    );
+    let left = fs::read_dir(root.join("build/verus-mutants-sources"));
+    assert_eq!(left.unwrap().count(), 0, "it is gone with the copy");
+    // Plain cargo builds the package that holds the planted text.
+    let (ok, text) = tool(root, &["compile"]);
+    assert!(ok && text.contains("1 package(s), 1 build(s)"), "{text}");
+    let base = fs::read_to_string(root.join("base/src/lib.rs")).unwrap();
+    assert!(base.contains("n < 4"));
+}
+
+#[test]
+fn edits_in_a_package_that_is_no_dependency_or_in_two_packages_are_refused() {
+    let dir = two_packages("lone/src/lib.rs", "");
+    let (ok, text) = tool(dir.path(), &["list", "--planted-only"]);
+    assert!(
+        !ok && text.contains("lone/src/lib.rs is no file of the library of app"),
+        "{text}"
+    );
+    let second = "[[planted_features.expect.\"PF-app.mut-base\".edit]]\nfile = \"app/src/lib.rs\"\nfn = \"guard\"\n\
+         replace = \"n > 4\"\nwith = \"true\"\n";
+    let dir = two_packages("base/src/lib.rs", second);
+    let (ok, text) = tool(dir.path(), &["list", "--planted-only"]);
+    assert!(
+        !ok && text.contains("app/src/lib.rs is no file of the library of base"),
+        "{text}"
+    );
+}

@@ -125,8 +125,16 @@ pub fn compile(manifest: &Path, selected: &[String], ids: &[String]) -> Result<(
     retain_packages(&mut controls, &loaded.root, selected)?;
     let target = cargo::target_directory(&loaded.root)?;
     let unverified = cargo::unverified(&loaded.root)?;
+    let packages = cargo::workspace_packages(&loaded.root)?;
     let timeout = loaded.config.verification.timeout_seconds;
-    let report = compiled::check(&loaded.root, &target, &controls, &unverified, timeout)?;
+    let report = compiled::check(
+        &loaded.root,
+        &target,
+        &packages,
+        &controls,
+        &unverified,
+        timeout,
+    )?;
     for (id, why) in &report.broken {
         println!("\n{id}: {why}");
     }
@@ -1056,24 +1064,40 @@ fn execute_planted(
     let log_root = root.join("target/verus-mutants/logs");
     let mut clean = BTreeSet::new();
     let mut copy = None;
+    let mut apart = None;
+    let packages = if mutants.iter().any(|m| !m.edits.is_empty()) {
+        cargo::workspace_packages(root)?
+    } else {
+        Vec::new()
+    };
     for mutant in mutants {
         if clean.insert(mutant.package.clone()) {
             planted_baseline(root, &target, &mutant, config, &log_root)?;
         }
         eprintln!("planted {}: {}", mutant.package, mutant.control());
-        let run = |source: &Path| {
+        let run = |source: &Path, target: &Path| {
             let scoped = &config.planted_features.scoped_command;
-            execute_planted_one(source, &target, &mutant, scoped, verification)
+            execute_planted_one(source, target, &mutant, scoped, verification)
         };
+        let owner = planted::planted_in(root, &packages, &mutant);
         let execution = if mutant.edits.is_empty() {
-            run(root)?
+            run(root, &target)?
         } else {
             let planted = edits::plant(&mutant.edits, |file| planted::read(root, file))
                 .map_err(|why| anyhow::anyhow!("control {}: {why}", mutant.id))?;
-            if copy.is_none() {
-                copy = Some(materialize::Copy::of(root, &target)?);
+            if owner == Some(mutant.package.as_str()) {
+                if copy.is_none() {
+                    copy = Some(materialize::Copy::of(root, &target)?);
+                }
+                let copy = copy.as_ref().expect("made above");
+                copy.with(&planted, |source| run(source, &target))?
+            } else {
+                if apart.is_none() {
+                    apart = Some(materialize::Copy::apart(root, &target)?);
+                }
+                let (copy, own) = apart.as_ref().expect("made above");
+                copy.with(&planted, |source| run(source, own))?
             }
-            copy.as_ref().expect("made above").with(&planted, run)?
         };
         let log = PathBuf::from(format!("target/verus-mutants/logs/{}.log", mutant.id));
         fs::write(root.join(&log), &execution.output)?;

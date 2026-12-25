@@ -120,7 +120,7 @@ depends_on = ["cargo", "config", "discover", "edits", "find", "model", "planted"
 # Whether controls kept outside the source still compile. A command runs only through `oracle`.
 [[crate.module]]
 path = "compiled"
-depends_on = ["edits", "materialize", "model", "oracle", "planted", "site"]
+depends_on = ["cargo", "edits", "materialize", "model", "oracle", "planted", "site"]
 
 [[crate.module]]
 path = "materialize"

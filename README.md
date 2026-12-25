@@ -475,6 +475,10 @@ Instead of `replace` (and `fn`), `before = "f"` or `after = "f"` puts `with` nex
 which may be the expected site itself. An entry may hold several `edit` tables; all places are found in the clean text. A place that is
 gone, or found twice, is an error with the control's name in `list` and `run`: a change of the source never makes a control do nothing.
 
+The edits of a control stand in one library: its own package's, or that of a package its own depends on (the id names the package that has to
+refuse it). In the second case the planted text is in every build between the two, so such a control builds in a target directory of its own
+inside the private copy, which starts empty and goes with it.
+
 The control's commands are the same as those of a control behind the cfg, `--cfg` included (it then names the control in the command and
 turns nothing on), and run in a private copy of the project under the target directory. The copy keeps every file's modification time and
 builds into the project's own target directory, so Cargo finds the dependencies built. The project's own tree is never written.
