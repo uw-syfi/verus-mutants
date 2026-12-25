@@ -426,14 +426,10 @@ fn probe_module(source: &std::path::Path, probe: &Mutant) -> String {
 
 /// Whether the vacuity command names modules with a flag Verus takes more than once.
 fn takes_modules(verification: &VerificationConfig) -> bool {
-    vacuity_template(verification)
-        .windows(2)
-        .any(|pair| {
-            matches!(
-                pair[0].as_str(),
-                "--verify-module" | "--verify-only-module"
-            ) && pair[1] == "{module}"
-        })
+    vacuity_template(verification).windows(2).any(|pair| {
+        matches!(pair[0].as_str(), "--verify-module" | "--verify-only-module")
+            && pair[1] == "{module}"
+    })
 }
 
 /// Whether `file`'s probes can share a run with other files: the command takes
