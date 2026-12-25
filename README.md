@@ -457,6 +457,9 @@ A control edits no file, so these run one at a time in place: in the project's o
 `--jobs` applies to the source-editing campaigns. Each package is first built once with `baseline_command`: the switch
 on, no control. It must succeed.
 
+When the controls are spread over several jobs, `run --planted-only --baseline-only -p NAME` runs that first build alone, with no control, so
+it can have a job of its own; the other jobs name a profile whose `baseline_command` does not verify again.
+
 #### Controls kept outside the source
 
 A control needs no code in the source: its `expect` entry can hold the edits that plant it.

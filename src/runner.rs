@@ -182,6 +182,8 @@ pub struct RunOptions<'a> {
     /// `--planted-profile`: the planted controls' commands from
     /// `[planted_features.profiles.NAME]`.
     pub planted_profile: Option<&'a str>,
+    /// `--baseline-only`: the baseline of each selected package's planted controls, and no control.
+    pub baseline_only: bool,
     /// `--worker-root`: where each worker keeps its source copy and target directory across runs.
     pub worker_root: Option<&'a Path>,
 }
@@ -221,6 +223,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         baseline,
         jobs,
         planted_profile,
+        baseline_only,
         worker_root,
     } = options;
     anyhow::ensure!(jobs > 0, "--jobs must be greater than zero");
@@ -305,6 +308,19 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     }
     if let Some(limit) = limit {
         mutants.truncate(limit);
+    }
+    if baseline_only {
+        // A package without a control has no baseline to run: it must not pass for one that was verified.
+        let having: BTreeSet<_> = mutants.iter().map(|mutant| &mutant.package).collect();
+        let without: Vec<_> = selected_packages
+            .iter()
+            .filter(|package| !having.contains(package))
+            .collect();
+        anyhow::ensure!(
+            without.is_empty(),
+            "--baseline-only: no planted control in {without:?}"
+        );
+        return planted_baselines(root, &mutants, &loaded.config);
     }
     if mutants.is_empty() && scoped {
         // A change that touches no mutable code is not a failure.
@@ -1124,6 +1140,26 @@ fn execute_planted(
         }
     }
     Ok(results)
+}
+
+/// `--baseline-only`: the baseline of every package of `mutants` once, as a run of its controls has it.
+fn planted_baselines(root: &Path, mutants: &[Mutant], config: &config::Config) -> Result<()> {
+    let target = cargo::target_directory(root)?;
+    let log_root = root.join("target/verus-mutants/logs");
+    fs::create_dir_all(&log_root)?;
+    let mut done = BTreeSet::new();
+    for mutant in mutants {
+        if done.insert(&mutant.package) {
+            let started = Instant::now();
+            planted_baseline(root, &target, mutant, config, &log_root)?;
+            let seconds = started.elapsed().as_secs_f64();
+            eprintln!(
+                "planted {}: baseline passed ({seconds:.2}s)",
+                mutant.package
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The baseline of `mutant`'s package. Every baseline starts from an empty
