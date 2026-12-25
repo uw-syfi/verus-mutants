@@ -234,6 +234,35 @@ fn a_refusal_at_the_expected_site_passes_the_run() {
     );
 }
 
+/// A control that no run can build is refused before one starts: Cargo ends such a run, and with it the job's other controls.
+#[test]
+fn a_control_in_a_package_without_the_commands_feature_is_refused_by_list() {
+    let project = project(&["mut-proof"]);
+    let config = project.path().join(".verus-mutants.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    let with = |command: &str| {
+        let line = format!("baseline_command = {command}");
+        fs::write(
+            &config,
+            text.replace("baseline_command = [\"true\"]", &line),
+        )
+        .unwrap();
+        run(project.path(), &["list", "--planted-only"])
+    };
+    let (ok, stdout, _) = with(r#"["true", "--features", "mutant"]"#);
+    assert!(ok, "{stdout}");
+    let (ok, stdout, _) = with(r#"["true", "--", "--features", "other"]"#);
+    assert!(ok, "the words behind `--` are not Cargo's: {stdout}");
+    for command in [
+        r#"["true", "--features", "mutant,other"]"#,
+        r#"["true", "--features=other"]"#,
+    ] {
+        let (ok, stdout, _) = with(command);
+        assert!(!ok, "{stdout}");
+        assert!(stdout.contains("planted control PF-app.mut-proof can never run: its package app has no feature `other`"), "{stdout}");
+    }
+}
+
 /// The planted test of the site check: a control rigged to be refused at
 /// another site than the one it declares must fail the run and be named.
 #[test]

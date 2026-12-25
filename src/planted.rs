@@ -335,9 +335,12 @@ fn relative(root: &Path, path: &Path) -> PathBuf {
 /// (`crate::site::Site::check`) and names a control, and with `require_sites`
 /// every control has an entry, in a file of its own in the first directory of
 /// `include` if there is one. A run never starts with a control whose refusal
-/// site is unchecked.
+/// site is unchecked. A control whose package lacks a Cargo feature that the
+/// commands turn on is refused too: Cargo would end its run before Verus, and
+/// with it the job's other controls.
 pub fn check_sites(
     root: &Path,
+    packages: &[WorkspacePackage],
     found: &[Mutant],
     config: &PlantedFeaturesConfig,
     include: &[PathBuf],
@@ -370,6 +373,17 @@ pub fn check_sites(
             ));
         }
     }
+    let needed = features(config);
+    for mutant in found {
+        let package = packages.iter().find(|p| p.name == mutant.package);
+        let has = |feature: &&&str| package.is_none_or(|p| p.features.contains_key(**feature));
+        if let Some(feature) = needed.iter().find(|feature| !has(feature)) {
+            problems.push(format!(
+                "planted control {} can never run: its package {} has no feature `{feature}`, which the planted commands turn on",
+                mutant.id, mutant.package
+            ));
+        }
+    }
     if config.require_sites {
         for mutant in found
             .iter()
@@ -391,6 +405,28 @@ pub fn check_sites(
         problems.join("\n  ")
     );
     Ok(())
+}
+
+/// The Cargo features of the control's own package that the planted commands name: after `--features` or `-F`, before `--`.
+fn features(config: &PlantedFeaturesConfig) -> BTreeSet<&str> {
+    let commands = [
+        &config.command,
+        &config.baseline_command,
+        &config.scoped_command,
+    ];
+    let named = commands.into_iter().flat_map(|command| {
+        let cargo = command.split(|word| word == "--").next().unwrap_or(command);
+        let after = |pair: &'_ [String]| matches!(pair[0].as_str(), "--features" | "-F");
+        let apart = cargo.windows(2).filter(move |pair| after(pair));
+        let joined = cargo
+            .iter()
+            .filter_map(|word| word.strip_prefix("--features="));
+        apart.map(|pair| pair[1].as_str()).chain(joined)
+    });
+    named
+        .flat_map(|words| words.split([',', ' ']))
+        .filter(|name| !name.is_empty() && !name.contains(['/', '{']))
+        .collect()
 }
 
 /// The packages whose planted controls a change to `changed`

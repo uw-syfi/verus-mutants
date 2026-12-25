@@ -95,6 +95,8 @@ impl std::fmt::Display for Site {
 /// frame it carries. Those notes are rustc's backtrace of a failed constant
 /// evaluation: a `const _: () = f();` whose `f` panics is reported at the
 /// `const` item, and only the note names the line inside `f` that failed.
+/// A failed postcondition also has the place where the failing body ends
+/// ([`ends`]): the promise can stand in a trait, and the body in an `impl`.
 /// Other notes and secondary spans are not locations of the error (a Verus
 /// note can point at a callee's ensures).
 pub fn error_spans(output: &str) -> Vec<(String, String, usize)> {
@@ -119,6 +121,13 @@ pub fn error_spans(output: &str) -> Vec<(String, String, usize)> {
         if let Some((file, row)) = location(i + 1) {
             spans.push((line.to_string(), file, row));
         }
+        let after = lines.iter().skip(i + 1);
+        let len =
+            after.take_while(|next| !(next.starts_with("error") || next.starts_with("warning")));
+        let report = &lines[i + 1..i + 1 + len.count()];
+        if line.contains("postcondition not satisfied") {
+            spans.extend(ends(report).map(|(file, row)| (line.to_string(), file, row)));
+        }
         for (j, next) in lines.iter().enumerate().skip(i + 1) {
             if next.starts_with("error") || next.starts_with("warning") {
                 break;
@@ -131,6 +140,28 @@ pub fn error_spans(output: &str) -> Vec<(String, String, usize)> {
         }
     }
     spans
+}
+
+/// Where the body that broke its postcondition ends, in one error's report: each line that Verus labels as an exit, in the file that
+/// the report last named (`-->`, or `:::` for another file than the postcondition's).
+fn ends<'a>(report: &'a [&'a str]) -> impl Iterator<Item = (String, usize)> + 'a {
+    let (mut file, mut row) = (None, None);
+    report.iter().filter_map(move |line| {
+        if let Some(span) = line.strip_prefix("--> ").or(line.strip_prefix("::: ")) {
+            file = span.trim_end().rsplitn(3, ':').nth(2);
+        }
+        if let Some((number, _)) = line.split_once(" |") {
+            row = number.trim_end().parse::<usize>().ok().or(row);
+        }
+        // A label's row has no number: the same words behind one are the source's own.
+        let exit = line.starts_with('|')
+            && (line.ends_with("at the end of the function body")
+                || line.ends_with("at this exit"));
+        match (exit, file, row) {
+            (true, Some(file), Some(row)) => Some((file.to_owned(), row)),
+            _ => None,
+        }
+    })
 }
 
 /// The innermost of `fns` whose item holds `line`.
@@ -345,6 +376,99 @@ const _: () = pins();
         let later = "error: x\n --> app/src/lib.rs:26:5\nwarning: y\n --> app/src/lib.rs:1:1\nnote: inside `pins`\n --> app/src/lib.rs:49:9\n";
         assert_eq!(error_spans(later).len(), 1);
         assert!(!refusal_matches(dir.path(), later, &site, |_| true).0);
+    }
+
+    /// A trait's promise that the body of an `impl` breaks, as rustc renders it: the clause is in the trait's file, the exit in the impl's.
+    #[test]
+    fn a_broken_promise_is_refused_at_the_promise_and_at_the_body() {
+        let dir = workspace();
+        std::fs::write(
+            dir.path().join("app/src/kind.rs"),
+            "pub trait Kind {\n    fn told() -> (r: bool)\n        ensures\n            r == false,\n    ;\n}\n",
+        )
+        .unwrap();
+        let report = |label: &str| {
+            format!(
+                "error: postcondition not satisfied\n  --> app/src/kind.rs:4:13\n   |\n4  |             r == false,\n   |             ^^^^^^^^^^ failed this postcondition\n   |\n  ::: app/src/lib.rs:13:5\n   |\n13 | /     x\n14 | |     y\n   | |_____- {label}\n\nerror: aborting due to 1 previous error\n"
+            )
+        };
+        let hit = |text: &str, output: &str| {
+            refusal_matches(dir.path(), output, &Site::parse(text).unwrap(), |_| true).0
+        };
+        for label in ["at the end of the function body", "at this exit"] {
+            assert!(
+                hit("app/src/kind.rs::Kind::told", &report(label)),
+                "the promise"
+            );
+            assert!(hit("app/src/lib.rs::S::method", &report(label)), "the body");
+            assert!(
+                !hit("app/src/lib.rs::R::method", &report(label)),
+                "another type's"
+            );
+        }
+        // negative controls: another label there, and another error that carries the same one
+        assert!(!hit("app/src/lib.rs::S::method", &report("a note")));
+        let other = report("at this exit").replace("postcondition not", "invariant not");
+        assert!(!hit("app/src/lib.rs::S::method", &other));
+    }
+
+    /// Two reports of Verus as they were printed (Coral, 2026-12-25): the clause and the body in two files, and in one.
+    #[test]
+    fn the_end_of_the_body_is_read_from_real_reports() {
+        let places = |report: &str| -> Vec<(String, usize)> {
+            let spans = error_spans(report).into_iter();
+            spans.map(|(_, file, row)| (file, row)).collect()
+        };
+        let two_files = "\
+error: postcondition not satisfied
+  --> std/engine/plan-values/src/stores.rs:35:13
+   |
+35 |               r == Self::is_about(*a),
+   |               ^^^^^^^^^^^^^^^^^^^^^^^ failed this postcondition
+   |
+  ::: std/engine/plan-values/src/std_stores.rs:72:65
+   |
+72 |       fn is_about_x(a: &AssertData, steps: &mut u64) -> (r: bool) {
+   |  _________________________________________________________________-
+73 | |         true
+74 | |     }
+   | |_____- at the end of the function body
+
+note: automatically chose triggers for this expression:
+   --> std/engine/plan-values/src/reindex_gather.rs:220:9
+    |
+220 |         forall|k: int| 0 <= k < w.va.rank ==> aug(m, args, pt, w.at)[k] == pt[k],
+";
+        assert_eq!(
+            places(two_files),
+            [
+                ("std/engine/plan-values/src/stores.rs".to_owned(), 35),
+                ("std/engine/plan-values/src/std_stores.rs".to_owned(), 74)
+            ]
+        );
+        let one_file = "\
+error: postcondition not satisfied
+   --> std/engine/engine-facts/src/store_driver.rs:251:13
+    |
+251 |             ok == self.takes(*rows, after),
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ failed this postcondition
+...
+383 |         self.first.check(&rows.first, after)
+    |         ------------------------------------ at the end of the function body
+
+note: verifying module store_driver::multi_cell
+";
+        let file = "std/engine/engine-facts/src/store_driver.rs".to_owned();
+        let both = [(file.clone(), 251), (file.clone(), 383)];
+        assert_eq!(places(one_file), both);
+        // The words in the source itself are no label.
+        let comment = one_file.replace(
+            "rows.first, after)\n",
+            "rows.first, after) // at this exit\n",
+        );
+        let unlabeled = comment.replace(" at the end of the function body", "");
+        assert!(unlabeled.contains("// at this exit") && !unlabeled.contains("function body"));
+        assert_eq!(places(&unlabeled), [(file, 251)]);
     }
 
     #[test]
