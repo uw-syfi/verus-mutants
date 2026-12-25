@@ -252,7 +252,15 @@ pub fn compile(
     ]
     .map(str::to_owned)
     .into();
+    // A measurement: Verus's own front end and rustc's type check of proof text, no solving.
+    let command: Vec<String> = [
+        "cargo", "verus", "focus", "-p", package, "--features", "mutant", "--", "--no-verify", "--cfg", COMPILE_CFG,
+    ]
+    .map(str::to_owned)
+    .into();
+    let started = std::time::Instant::now();
     let raw = run_process(source, target, &command, timeout_seconds)?;
+    println!("BUILD {package} {:.1} s rc {:?}", started.elapsed().as_secs_f64(), raw.returncode);
     let end = || tail(&raw.output, 4000).to_owned();
     Ok(match raw.returncode {
         _ if raw.timed_out => Compiled::Unknown(format!(
