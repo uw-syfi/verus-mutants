@@ -64,16 +64,6 @@ pub fn controls(
     let mut found = Vec::new();
     let mut problems = Vec::new();
     let mut inside = Inside::new();
-    // Every place is looked for in its whole file: most of the time that a listing takes, so on several cores.
-    let entries: Vec<_> = config.expect.iter().collect();
-    let misplaced = parallel::map(&entries, |(_, entry)| {
-        edits::plant(entry.edits(), |file| read(root, file)).err()
-    });
-    let misplaced: BTreeMap<&str, String> = entries
-        .iter()
-        .zip(misplaced)
-        .filter_map(|((id, _), why)| Some((id.as_str(), why?)))
-        .collect();
     for package in packages {
         let names = names(root, package, naming, &mut inside, &mut problems)?;
         let file = relative(root, &package.root.join("Cargo.toml"));
@@ -98,7 +88,6 @@ pub fn controls(
             package,
             prefix,
             config,
-            &misplaced,
             &mut found,
             &mut problems,
         )?;
@@ -173,14 +162,13 @@ pub fn planted_in<'p>(
 
 /// The controls of `package` that are kept outside its source: the expect entries with edits. Each edit changes a file of
 /// the library of one package, this one or one it depends on (no control run compiles another file), and every place is
-/// found now, before any build: `misplaced` says why not, by the control's id.
+/// found now, before any build.
 fn outside(
     root: &Path,
     packages: &[WorkspacePackage],
     package: &WorkspacePackage,
     prefix: &str,
     config: &PlantedFeaturesConfig,
-    misplaced: &BTreeMap<&str, String>,
     found: &mut Vec<Mutant>,
     problems: &mut Vec<String>,
 ) -> Result<()> {
@@ -188,13 +176,16 @@ fn outside(
     let manifest = relative(root, &package.root.join("Cargo.toml"));
     let mut libraries: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
     let mut below = None;
-    for (id, entry) in &config.expect {
-        let Some(name) = id
-            .strip_prefix(&start)
-            .filter(|_| !entry.edits().is_empty())
-        else {
-            continue;
-        };
+    let own = config.expect.iter().filter_map(|(id, entry)| {
+        let name = id.strip_prefix(&start)?;
+        (!entry.edits().is_empty()).then_some((id, name, entry))
+    });
+    let own: Vec<_> = own.collect();
+    // Each place is looked for in its whole file, which is most of the time that a listing takes.
+    let misplaced = parallel::map(&own, |(_, _, entry)| {
+        edits::plant(entry.edits(), |file| read(root, file)).err()
+    });
+    for ((id, name, entry), misplaced) in own.into_iter().zip(misplaced) {
         if !controls::is_name(name, prefix) {
             problems.push(format!(
                 "expect entry {id}: a control's name is `{prefix}` and then [a-z0-9-]+"
@@ -226,7 +217,7 @@ fn outside(
                 ));
             }
         }
-        if let Some(why) = misplaced.get(id.as_str()) {
+        if let Some(why) = misplaced {
             problems.push(format!("control {id}: {why}"));
         }
         found.push(made);
