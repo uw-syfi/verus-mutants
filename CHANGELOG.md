@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.1
+
+- A `vacuity_command` with `--verify-only-module {module}` takes the probes of up to 16 files in one run, as one with `--verify-module` does:
+  Verus takes both flags more than once. With it a module is verified without those below it, so the probes of a parent module do not pay
+  for the whole tree under it.
+
 ## 0.14.0
 
 - `run --planted-only --baseline-only -p NAME` runs the baseline of each named package's controls and no control, for a run that is spread over
