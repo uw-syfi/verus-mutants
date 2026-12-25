@@ -475,6 +475,10 @@ Instead of `replace` (and `fn`), `before = "f"` or `after = "f"` puts `with` nex
 which may be the expected site itself. An entry may hold several `edit` tables; all places are found in the clean text. A place that is
 gone, or found twice, is an error with the control's name in `list` and `run`: a change of the source never makes a control do nothing.
 
+The edits of a control stand in one library: its own package's, or that of a package its own depends on (the id names the package that has to
+refuse it). In the second case the planted text is in every build between the two, so such a control builds in a target directory of its own
+inside the private copy, which starts empty and goes with it.
+
 The control's commands are the same as those of a control behind the cfg, `--cfg` included (it then names the control in the command and
 turns nothing on), and run in a private copy of the project under the target directory. The copy keeps every file's modification time and
 builds into the project's own target directory, so Cargo finds the dependencies built. The project's own tree is never written.
@@ -488,7 +492,10 @@ control moves to the control's file.
 site, the same `by` and the same edits; and one that left the source since REF plants what it planted there: its edits, made in REF's source,
 give REF's source with the control on, by Rust tokens. What is meant to differ is named in a text, `--retired FILE` (a pull request's), by a
 line `control-retired: <id>, <reason>` or `control-changed: <id>, <reason>`; a `*` behind the package's dot stands for any text, so
-`PF-my-crate.*` speaks for a crate that moved. Those are printed by name, and so is a control that
+`PF-my-crate.*` speaks for a crate that moved. A control that moved with its function needs no line: the function of its site and of each edit stands in
+another file now, none of that name is left in the old one and none was in the new one before, and judge and planted text are the same (a function that
+the control itself plants stands where its edit does); its id may name
+another package, the one that holds the file of its site now. Those are printed by name, and so is a control that
 followed its code: only its `replace` is another one, the text it had is gone from the source, and it plants the same text at the same function.
 An edit with an empty `with` never counts as that, since the text it takes out is all it plants. Which controls REF has is read from REF's own config.
 

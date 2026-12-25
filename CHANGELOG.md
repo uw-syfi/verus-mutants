@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.0
+
+- The edits of a control may stand in a package that its own package depends on: a definition is changed there, and the package of the proof
+  has to refuse it. Such a control builds in an empty target directory inside the private copy, so no build that holds the planted text is
+  ever found as a clean one. `compile` builds the package that holds the text. All edits of a control stand in one library.
+- `kept` takes a control that moved with its function for the same: the function of its site, and that of each edit, stands in another file
+  now, none of that name is left in the old file, and none was in the new one before; judge and planted text are the same. A control under
+  another package's name counts as the old one when one control of that name is new. They are printed; anything else still needs its line.
+
 ## 0.12.0
 
 - `list --planted-only --none-new-inside REF` refuses a planted control in the source that was not there at the merge base with REF, with an

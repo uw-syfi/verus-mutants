@@ -15,6 +15,8 @@ use crate::model::{Campaign, Mutant};
 /// next one.
 pub struct Copy {
     source: PathBuf,
+    /// Whether a file that is put back gets a new time, so that the next build of the copy builds its package again.
+    renewed: bool,
     /// Held while the copy is in use, so that no other run takes it for a leftover.
     _lock: fs::File,
 }
@@ -42,6 +44,7 @@ impl Copy {
         lock.lock()?;
         let copy = Copy {
             source: own,
+            renewed: false,
             _lock: lock,
         };
         // The target directory may lie in the project under any name; the copy lies in it.
@@ -91,6 +94,18 @@ impl Copy {
         Ok(copy)
     }
 
+    /// **A copy with a target directory of its own, inside it.** For controls that change a package their own package
+    /// depends on: the build of that package holds the planted text, and so does each one between the two. In the project's
+    /// target directory Cargo would later take them for clean builds, since the file it compares is as old as before. Here
+    /// they go with the copy, and between two controls each file that was changed is newer than any build of it.
+    pub fn apart(root: &Path, target: &Path) -> Result<(Copy, PathBuf)> {
+        let mut copy = Copy::of(root, target)?;
+        copy.renewed = true;
+        let own = copy.source.join("target");
+        fs::create_dir_all(&own).with_context(|| format!("creating {}", own.display()))?;
+        Ok((copy, own))
+    }
+
     /// Runs `work` in the copy with each file of `planted` holding its planted text, then puts the copy back as it was.
     pub fn with<T>(
         &self,
@@ -107,7 +122,9 @@ impl Copy {
         let result = work(&self.source);
         for (path, bytes, time) in clean {
             fs::write(&path, bytes).with_context(|| format!("restoring {}", path.display()))?;
-            set_time(&path, time)?;
+            if !self.renewed {
+                set_time(&path, time)?;
+            }
         }
         result
     }

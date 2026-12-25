@@ -470,3 +470,234 @@ fn kept_refuses_changed_edits_unless_a_line_speaks_for_them() {
         );
     }
 }
+
+/// `app` depends on `base`; `lone` stands beside them. The stand-in refuses `app` for a weakened `base`, and writes down its
+/// target directory and whether `base/src/lib.rs` is newer than what it left there the last time.
+fn two_packages(edit_file: &str, second: &str) -> tempfile::TempDir {
+    let entry = format!(
+        "site = \"app/src/lib.rs::guard\"\n[[planted_features.expect.\"PF-app.mut-base\".edit]]\n\
+         file = \"{edit_file}\"\nfn = \"small\"\nreplace = \"n < 4\"\nwith = \"true\"\n{second}"
+    );
+    let dir = project(CLEAN, &[("mut-base", &entry)]);
+    let root = dir.path();
+    for name in ["base", "lone"] {
+        write(
+            root,
+            &format!("{name}/Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        );
+        write(
+            root,
+            &format!("{name}/src/lib.rs"),
+            "pub fn small(n: u64) -> bool {\n    n < 4\n}\n",
+        );
+    }
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let base = fs::File::options()
+        .append(true)
+        .open(root.join("base/src/lib.rs"));
+    base.unwrap().set_modified(old).unwrap();
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"base\", \"lone\"]\nresolver = \"2\"\n",
+    );
+    let manifest = fs::read_to_string(root.join("app/Cargo.toml")).unwrap();
+    write(
+        root,
+        "app/Cargo.toml",
+        &format!("{manifest}\n[dependencies]\nbase = {{ path = \"../base\" }}\n"),
+    );
+    let config = fs::read_to_string(root.join(".verus-mutants.toml")).unwrap();
+    let verify = "echo $CARGO_TARGET_DIR >> $OUT/targets; if grep -q true base/src/lib.rs; then \
+         echo 'error: postcondition not satisfied'; echo ' --> app/src/lib.rs:2:5'; exit 1; fi; exit 3";
+    let line = toml::Value::String(VERIFY.to_owned()).to_string();
+    let verify = verify.replace("$OUT", root.to_str().unwrap());
+    let verify = toml::Value::String(verify).to_string();
+    write(root, ".verus-mutants.toml", &config.replace(&line, &verify));
+    dir
+}
+
+#[test]
+fn an_edit_in_a_dependency_builds_in_a_target_directory_that_goes_with_the_copy() {
+    let dir = two_packages("base/src/lib.rs", "");
+    let root = dir.path();
+    let (ok, text) = tool(root, &["run", "--planted-only"]);
+    assert!(ok, "{text}");
+    assert_eq!(
+        outcomes(root),
+        [("mut-base".to_owned(), "killed-by-proof".to_owned())]
+    );
+    let targets = fs::read_to_string(root.join("targets")).unwrap();
+    assert!(
+        !targets.is_empty()
+            && targets
+                .lines()
+                .all(|t| t.contains("build/verus-mutants-sources/run-") && t.ends_with("/target")),
+        "never the project's own: {targets}"
+    );
+    let left = fs::read_dir(root.join("build/verus-mutants-sources"));
+    assert_eq!(left.unwrap().count(), 0, "it is gone with the copy");
+    // Plain cargo builds the package that holds the planted text.
+    let (ok, text) = tool(root, &["compile"]);
+    assert!(ok && text.contains("1 package(s), 1 build(s)"), "{text}");
+    let base = fs::read_to_string(root.join("base/src/lib.rs")).unwrap();
+    assert!(base.contains("n < 4"));
+}
+
+#[test]
+fn edits_in_a_package_that_is_no_dependency_or_in_two_packages_are_refused() {
+    let dir = two_packages("lone/src/lib.rs", "");
+    let (ok, text) = tool(dir.path(), &["list", "--planted-only"]);
+    assert!(
+        !ok && text.contains("lone/src/lib.rs is no file of the library of app"),
+        "{text}"
+    );
+    let second = "[[planted_features.expect.\"PF-app.mut-base\".edit]]\nfile = \"app/src/lib.rs\"\nfn = \"guard\"\n\
+         replace = \"n > 4\"\nwith = \"true\"\n";
+    let dir = two_packages("base/src/lib.rs", second);
+    let (ok, text) = tool(dir.path(), &["list", "--planted-only"]);
+    assert!(
+        !ok && text.contains("app/src/lib.rs is no file of the library of base"),
+        "{text}"
+    );
+}
+
+/// `mut-all` changes `guard`, which moves to a file of its own; `entry` is what the control's file says then.
+fn guard_moves(entry: &str, left_behind: &str) -> (bool, String) {
+    let dir = project(CLEAN, &[("mut-all", TAKES_ALL), ("mut-own", OWN)]);
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "in lib.rs"]);
+    let guard = CLEAN.split("\n\n").next().unwrap();
+    write(root, "app/src/guard.rs", &format!("{guard}\n"));
+    write(
+        root,
+        "app/src/lib.rs",
+        &format!("mod guard;\nmod other;\npub fn last() {{}}\n{left_behind}"),
+    );
+    write(root, "controls.d/PF-app.mut-all.toml", entry);
+    let own = OWN.replace("app/src/lib.rs", "app/src/guard.rs");
+    write(
+        root,
+        "controls.d/PF-app.mut-own.toml",
+        &format!("[planted_features.expect.\"PF-app.mut-own\"]\n{own}"),
+    );
+    tool(root, &["kept", "--since", "HEAD"])
+}
+
+#[test]
+fn a_control_that_moved_with_its_function_needs_no_line_and_nothing_else_passes_as_that() {
+    let head = "[planted_features.expect.\"PF-app.mut-all\"]\n";
+    let there = format!(
+        "{head}{}",
+        TAKES_ALL.replace("app/src/lib.rs", "app/src/guard.rs")
+    );
+    let (ok, text) = guard_moves(&there, "");
+    // The site of the second one is the function that it plants, which no source holds.
+    assert!(
+        ok && text.contains("moved with its function: PF-app.mut-all")
+            && text.contains("moved with its function: PF-app.mut-own"),
+        "{text}"
+    );
+    let red = "control PF-app.mut-all: refused at";
+    // Another function, another planted text, a function of that name still in the old file.
+    let other = there.replace("::guard\"", "::last\"");
+    assert!(guard_moves(&other, "").1.contains(red));
+    let weaker = there.replace("let r = true;", "let r = n > 3;");
+    assert!(guard_moves(&weaker, "").1.contains(red));
+    let (_, text) = guard_moves(&there, "pub fn guard(n: u64) -> bool {\n    n > 4\n}\n");
+    assert!(text.contains(red), "{text}");
+}
+
+#[test]
+fn a_control_of_another_package_is_the_old_one_only_where_its_site_moved_there() {
+    let entry = "site = \"base/src/lib.rs::small\"\n[[planted_features.expect.\"PF-base.mut-small\".edit]]\n\
+         file = \"base/src/lib.rs\"\nfn = \"small\"\nreplace = \"n < 4\"\nwith = \"true\"\n";
+    let old = format!("[planted_features.expect.\"PF-base.mut-small\"]\n{entry}");
+    let renamed = |moves: bool| {
+        let dir = two_packages("base/src/lib.rs", "");
+        let root = dir.path();
+        write(root, "controls.d/PF-base.mut-small.toml", &old);
+        git(root, &["init", "-q"]);
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "in base"]);
+        fs::remove_file(root.join("controls.d/PF-base.mut-small.toml")).unwrap();
+        fs::remove_file(root.join("controls.d/PF-app.mut-base.toml")).unwrap();
+        let mut new = old.replace("PF-base.", "PF-app.");
+        if moves {
+            new = new.replace("base/src/lib.rs", "app/src/small.rs");
+            fs::create_dir_all(root.join("app/src")).unwrap();
+            let text = fs::read_to_string(root.join("base/src/lib.rs")).unwrap();
+            write(root, "app/src/small.rs", &text);
+            write(root, "base/src/lib.rs", "");
+        }
+        write(root, "controls.d/PF-app.mut-small.toml", &new);
+        write(
+            root,
+            "body",
+            "control-retired: PF-app.mut-base, not in this test",
+        );
+        let body = root.join("body");
+        let args = [
+            "kept",
+            "--since",
+            "HEAD",
+            "--retired",
+            body.to_str().unwrap(),
+        ];
+        tool(root, &args)
+    };
+    let (ok, text) = renamed(true);
+    assert!(
+        ok && text.contains("moved with its function: PF-base.mut-small, now PF-app.mut-small"),
+        "{text}"
+    );
+    let (ok, text) = renamed(false);
+    assert!(
+        !ok && text.contains("control PF-base.mut-small is gone"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_control_in_the_source_moves_only_with_the_text_it_plants() {
+    let moved = |plant: &str| {
+        let dir = inline_project();
+        let root = dir.path();
+        let (guard, rest) = INLINE.split_once("\n\n").unwrap();
+        // The whole package goes to another folder too, and `guard` to a file of its own.
+        fs::rename(root.join("app"), root.join("moved")).unwrap();
+        write(
+            root,
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"moved\"]\nresolver = \"2\"\n",
+        );
+        let guard = guard.replace("let r = true;", plant);
+        write(root, "moved/src/guard.rs", &format!("{guard}\n"));
+        write(
+            root,
+            "moved/src/lib.rs",
+            &format!("mod guard;\nmod other;\n{rest}"),
+        );
+        for (name, file) in [("mut-all", "guard.rs"), ("mut-own", "lib.rs")] {
+            let path = root.join(format!("controls.d/PF-app.{name}.toml"));
+            let entry = fs::read_to_string(&path).unwrap();
+            let there = format!("moved/src/{file}");
+            fs::write(&path, entry.replace("app/src/lib.rs", &there)).unwrap();
+        }
+        tool(root, &["kept", "--since", "HEAD"])
+    };
+    let (ok, text) = moved("let r = true;");
+    assert!(
+        ok && text.contains("moved with its function: PF-app.mut-all")
+            && text.contains("moved with its function: PF-app.mut-own"),
+        "{text}"
+    );
+    let (ok, text) = moved("let r = n > 3;");
+    assert!(
+        !ok && text.contains("control PF-app.mut-all: refused at") && !text.contains("mut-own:"),
+        "{text}"
+    );
+}
