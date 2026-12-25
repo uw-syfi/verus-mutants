@@ -18,6 +18,7 @@ use crate::controls::{self, Found, Naming};
 use crate::edits;
 use crate::model::{Campaign, Mutant, OracleKind, OracleSpec};
 use crate::modules;
+use crate::parallel;
 use crate::slots::SWITCH;
 
 /// The operator name of every planted mutant.
@@ -63,6 +64,16 @@ pub fn controls(
     let mut found = Vec::new();
     let mut problems = Vec::new();
     let mut inside = Inside::new();
+    // Every place is looked for in its whole file: most of the time that a listing takes, so on several cores.
+    let entries: Vec<_> = config.expect.iter().collect();
+    let misplaced = parallel::map(&entries, |(_, entry)| {
+        edits::plant(entry.edits(), |file| read(root, file)).err()
+    });
+    let misplaced: BTreeMap<&str, String> = entries
+        .iter()
+        .zip(misplaced)
+        .filter_map(|((id, _), why)| Some((id.as_str(), why?)))
+        .collect();
     for package in packages {
         let names = names(root, package, naming, &mut inside, &mut problems)?;
         let file = relative(root, &package.root.join("Cargo.toml"));
@@ -87,6 +98,7 @@ pub fn controls(
             package,
             prefix,
             config,
+            &misplaced,
             &mut found,
             &mut problems,
         )?;
@@ -161,13 +173,14 @@ pub fn planted_in<'p>(
 
 /// The controls of `package` that are kept outside its source: the expect entries with edits. Each edit changes a file of
 /// the library of one package, this one or one it depends on (no control run compiles another file), and every place is
-/// found now, before any build.
+/// found now, before any build: `misplaced` says why not, by the control's id.
 fn outside(
     root: &Path,
     packages: &[WorkspacePackage],
     package: &WorkspacePackage,
     prefix: &str,
     config: &PlantedFeaturesConfig,
+    misplaced: &BTreeMap<&str, String>,
     found: &mut Vec<Mutant>,
     problems: &mut Vec<String>,
 ) -> Result<()> {
@@ -213,7 +226,7 @@ fn outside(
                 ));
             }
         }
-        if let Err(why) = edits::plant(entry.edits(), |file| read(root, file)) {
+        if let Some(why) = misplaced.get(id.as_str()) {
             problems.push(format!("control {id}: {why}"));
         }
         found.push(made);
@@ -339,24 +352,23 @@ pub fn check_sites(
     include: &[PathBuf],
 ) -> Result<()> {
     let mut problems = Vec::new();
-    for (id, entry) in &config.expect {
+    let entries: Vec<_> = config.expect.iter().collect();
+    let checked = parallel::map(&entries, |(_, entry)| {
         let site = entry.site();
-        match crate::site::Site::parse(site) {
-            None => problems.push(format!(
-                "expect entry {id} = {site:?} is not `path.rs::function`"
-            )),
-            Some(parsed) => {
-                // A control may plant the very function that must refuse, so its site is looked up in the planted text.
-                let planted =
-                    edits::plant(entry.edits(), |file| read(root, file)).unwrap_or_default();
-                let checked = match planted.get(Path::new(&parsed.file)) {
-                    Some(text) => parsed.check_in(text),
-                    None => parsed.check(root),
-                };
-                if let Err(problem) = checked {
-                    problems.push(format!("expect entry {id}: {problem}"));
-                }
-            }
+        let Some(parsed) = crate::site::Site::parse(site) else {
+            return Err(format!(" = {site:?} is not `path.rs::function`"));
+        };
+        // A control may plant the very function that must refuse, so its site is looked up in the planted text.
+        let planted = edits::plant(entry.edits(), |file| read(root, file)).unwrap_or_default();
+        let checked = match planted.get(Path::new(&parsed.file)) {
+            Some(text) => parsed.check_in(text),
+            None => parsed.check(root),
+        };
+        checked.map_err(|problem| format!(": {problem}"))
+    });
+    for ((id, _), checked) in entries.into_iter().zip(checked) {
+        if let Err(problem) = checked {
+            problems.push(format!("expect entry {id}{problem}"));
         }
         if !found.iter().any(|mutant| &mutant.id == id) {
             let file = config.expect_files.get(id);

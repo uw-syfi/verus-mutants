@@ -14,6 +14,7 @@ mod materialize;
 mod model;
 mod modules;
 mod oracle;
+mod parallel;
 mod plain;
 mod planted;
 mod process;
