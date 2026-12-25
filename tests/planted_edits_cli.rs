@@ -562,3 +562,54 @@ fn edits_in_a_package_that_is_no_dependency_or_in_two_packages_are_refused() {
         "{text}"
     );
 }
+
+/// `mut-all` changes `guard`, which moves to a file of its own; `entry` is what the control's file says then.
+fn guard_moves(entry: &str, left_behind: &str) -> (bool, String) {
+    let dir = project(CLEAN, &[("mut-all", TAKES_ALL), ("mut-own", OWN)]);
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "in lib.rs"]);
+    let guard = CLEAN.split("\n\n").next().unwrap();
+    write(root, "app/src/guard.rs", &format!("{guard}\n"));
+    write(
+        root,
+        "app/src/lib.rs",
+        &format!("mod guard;\nmod other;\npub fn last() {{}}\n{left_behind}"),
+    );
+    write(root, "controls.d/PF-app.mut-all.toml", entry);
+    let own = OWN.replace("app/src/lib.rs", "app/src/guard.rs");
+    write(
+        root,
+        "controls.d/PF-app.mut-own.toml",
+        &format!("[planted_features.expect.\"PF-app.mut-own\"]\n{own}"),
+    );
+    tool(root, &["kept", "--since", "HEAD"])
+}
+
+#[test]
+fn a_control_that_moved_with_its_function_needs_no_line_and_nothing_else_passes_as_that() {
+    let head = "[planted_features.expect.\"PF-app.mut-all\"]\n";
+    let there = format!(
+        "{head}{}",
+        TAKES_ALL.replace("app/src/lib.rs", "app/src/guard.rs")
+    );
+    let (_, text) = guard_moves(&there, "");
+    assert!(
+        text.contains("moved with its function: PF-app.mut-all") || !text.contains("mut-all"),
+        "{text}"
+    );
+    // The site of the other one is the planted function itself, which no file holds: it needs its line.
+    assert!(
+        text.contains("control PF-app.mut-own: refused at"),
+        "{text}"
+    );
+    let red = "control PF-app.mut-all: refused at";
+    // Another function, another planted text, a function of that name still in the old file.
+    let other = there.replace("::guard\"", "::last\"");
+    assert!(guard_moves(&other, "").1.contains(red));
+    let weaker = there.replace("let r = true;", "let r = n > 3;");
+    assert!(guard_moves(&weaker, "").1.contains(red));
+    let (_, text) = guard_moves(&there, "pub fn guard(n: u64) -> bool {\n    n > 4\n}\n");
+    assert!(text.contains(red), "{text}");
+}

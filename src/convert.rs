@@ -5,6 +5,7 @@
 //! converted control on equals the new source, and the old source with this one on equals the new source with its edits
 //! made (`crate::edits::plant`, the way a run makes them). The nodes that a `cfg` governs come from the Verus parser.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,6 +20,7 @@ use crate::edits;
 use crate::find;
 use crate::model::{Edit, RefusedBy};
 use crate::planted;
+use crate::site::Site;
 
 /// Which controls `convert-planted` moves: any of these that names one.
 #[derive(Default)]
@@ -951,7 +953,32 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
     let holding = holding(&root, since, earlier.prefix.as_deref().unwrap_or_default())?;
     let (mut problems, mut moved, mut gone, mut other) = (Vec::new(), 0, Vec::new(), Vec::new());
     let mut followed = Vec::new();
+    let mut along = Vec::new();
+    let moves = Moves {
+        root: &root,
+        since,
+        texts: RefCell::new(BTreeMap::new()),
+    };
+    let own = |id: &str| id.split_once('.').map(|(_, name)| name.to_owned());
+    let mut fresh: BTreeMap<Option<String>, Vec<&String>> = BTreeMap::new();
+    for id in now.keys().filter(|id| !earlier.expect.contains_key(*id)) {
+        fresh.entry(own(id)).or_default().push(id);
+    }
     for (id, old) in &earlier.expect {
+        // The same control under the name of another package.
+        let renamed = match fresh.get(&own(id)).map(Vec::as_slice) {
+            Some([only]) if !now.contains_key(id) => Some(*only),
+            _ => None,
+        };
+        if let Some(new) = now.get(renamed.unwrap_or(id)) {
+            if (renamed.is_some() || old != new) && moves.moved(old, new) {
+                along.push(match renamed {
+                    Some(new) => format!("{id}, now {new}"),
+                    None => id.clone(),
+                });
+                continue;
+            }
+        }
         let Some(new) = now.get(id) else {
             if retired.is_match(id) {
                 gone.push(id.as_str());
@@ -1009,6 +1036,9 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
         gone.len(),
         other.len()
     );
+    for id in along {
+        println!("  moved with its function: {id}");
+    }
     for id in followed {
         println!("  edits another text now, and plants the same: {id}");
     }
@@ -1019,6 +1049,81 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
         println!("  changed {what}");
     }
     Ok(())
+}
+
+/// Which functions stand in another file now than at the commit `since`.
+struct Moves<'a> {
+    root: &'a Path,
+    since: &'a str,
+    /// Each file's text now (`true`) or then, when it was there.
+    texts: RefCell<BTreeMap<(PathBuf, bool), Option<String>>>,
+}
+
+impl Moves<'_> {
+    fn text(&self, file: &Path, now: bool) -> Option<String> {
+        let mut texts = self.texts.borrow_mut();
+        let text = texts.entry((file.to_path_buf(), now)).or_insert_with(|| {
+            if now {
+                planted::read(self.root, file).ok()
+            } else {
+                text_at(self.root, self.since, file).ok().flatten()
+            }
+        });
+        text.clone()
+    }
+
+    /// Whether the function `name` (`f` or `Type::f`) of `old` is the one in `new`: no function called `f` is left in the old
+    /// file, and none was in the new one before. A name that either file has twice proves nothing, and counts as not moved.
+    fn function(&self, name: &str, old: &Path, new: &Path) -> bool {
+        let short = name.rsplit("::").next().unwrap_or(name);
+        let named = |file: &Path, now: bool| {
+            self.text(file, now)
+                .is_some_and(|text| declares(&text, short))
+        };
+        !named(old, true) && !named(new, false) && named(new, true) && named(old, false)
+    }
+
+    /// The same edit in the file that its function moved to.
+    fn edit(&self, old: &Edit, new: &Edit) -> bool {
+        let there = Edit {
+            file: new.file.clone(),
+            ..old.clone()
+        };
+        let of = old.function.as_ref().or(old.before.as_ref());
+        let of = of.or(old.after.as_ref());
+        old == new
+            || (there == *new && of.is_some_and(|of| self.function(of, &old.file, &new.file)))
+    }
+
+    /// Whether `new` is the control `old`, moved with the function it is refused in or the ones it changes.
+    fn moved(&self, old: &ExpectEntry, new: &ExpectEntry) -> bool {
+        let site = |entry: &ExpectEntry| Site::parse(entry.site());
+        let same_site = old.site() == new.site()
+            || site(old).zip(site(new)).is_some_and(|(old, new)| {
+                old.function == new.function
+                    && self.function(&old.function, old.file.as_ref(), new.file.as_ref())
+            });
+        same_site
+            && old.by() == new.by()
+            && old.edits().len() == new.edits().len()
+            && old
+                .edits()
+                .iter()
+                .zip(new.edits())
+                .all(|(old, new)| self.edit(old, new))
+    }
+}
+
+/// Whether `text` holds a function called `name`, by its words alone.
+fn declares(text: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        let before = text[..at].trim_end();
+        let keyword = before.len() < at
+            && before.ends_with("fn")
+            && !before[..before.len() - 2].ends_with(word);
+        keyword && !text[at + name.len()..].starts_with(word)
+    })
 }
 
 /// Whether a control only followed its code: its edits plant the same texts at the same functions, and each one that takes

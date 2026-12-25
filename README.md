@@ -492,9 +492,20 @@ control moves to the control's file.
 site, the same `by` and the same edits; and one that left the source since REF plants what it planted there: its edits, made in REF's source,
 give REF's source with the control on, by Rust tokens. What is meant to differ is named in a text, `--retired FILE` (a pull request's), by a
 line `control-retired: <id>, <reason>` or `control-changed: <id>, <reason>`; a `*` behind the package's dot stands for any text, so
-`PF-my-crate.*` speaks for a crate that moved. Those are printed by name, and so is a control that
+`PF-my-crate.*` speaks for a crate that moved. A control that moved with its function needs no line: the function of its site and of each edit stands in
+another file now, none of that name is left in the old one and none was in the new one before, and judge and planted text are the same; its id
+may name another package. Those are printed by name, and so is a control that
 followed its code: only its `replace` is another one, the text it had is gone from the source, and it plants the same text at the same function.
 An edit with an empty `with` never counts as that, since the text it takes out is all it plants. Which controls REF has is read from REF's own config.
+
+`cargo verus-mutants list --planted-only --none-new-inside REF` lets the controls in the source only become fewer, without a list of them: it
+compares the places that name a control now with those at the merge base of REF and HEAD, and names each one that is new, with an example of a
+control outside the source and the command that converts it. Two places under one name are two. These are not new: a place under a name that
+had as many places before (it moved to another file or package, or its code changed); a place whose control was renamed, where one with the same
+planted code went away; and a file that is byte for byte an earlier version of its own in REF's history (a revert). A control that is kept outside the
+source now makes no room for another one in it. What this count cannot see is no control: `list` refuses every other form of the cfg,
+and an `expect` entry without edits whose control it does not see. Its limit is code that a macro or an `include!` adds to a control
+that is counted already.
 
 `cargo verus-mutants compile [-p PACKAGE] [--mutant ID]` builds the planted code of these controls with plain cargo, without Verus (a
 package's library, `--profile check`). An edit can find its place and still plant code that names a function the project has renamed; `run`
