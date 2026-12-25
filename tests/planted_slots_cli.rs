@@ -279,6 +279,49 @@ fn the_slot_a_killed_run_left_is_forgotten_first() {
     }
 }
 
+/// `--baseline-only` builds the clean package anew, whatever an earlier build left, and runs no control; a broken package, an
+/// exit 0 that verified nothing and a package without a control fail it.
+#[test]
+fn baseline_only_runs_the_baseline_and_no_control() {
+    let only = ["--baseline-only", "-p", "app"];
+    let project = Project::new(&["mut-gone", "mut-in-a"]);
+    project.slot(MUTANT_SLOT, "[\"mutant\"]");
+    let ran = project.run(&only, &[]);
+    assert!(ran.ok, "{}", ran.text);
+    assert_eq!(project.ran(), ["whole none"]);
+    for line in [
+        "planted baseline: cargo verus focus -p app --features mutant\n",
+        "planted app: baseline passed (",
+    ] {
+        assert!(ran.text.contains(line), "{}", ran.text);
+    }
+    assert!(!project.target().join(MUTANT_SLOT).exists());
+
+    project.slot(MUTANT_SLOT, "[\"mutant\"]");
+    for (env, why) in [
+        (("BROKEN", "1"), "baseline failed: cargo verus focus"),
+        (
+            ("MODE", "replay"),
+            "without a `verification results::` line",
+        ),
+    ] {
+        let ran = project.run(&only, &[env]);
+        assert!(!ran.ok && ran.text.contains(why), "{}", ran.text);
+        assert!(!ran.text.contains("baseline passed"), "{}", ran.text);
+    }
+
+    let project = Project::new(&[]);
+    let ran = project.run(&only, &[]);
+    assert!(
+        !ran.ok && ran.text.contains("no planted control in [\"app\"]"),
+        "{}",
+        ran.text
+    );
+    assert!(project.ran().is_empty());
+    let ran = project.run(&["--baseline-only"], &[]);
+    assert!(!ran.ok && ran.text.contains("--package"), "{}", ran.text);
+}
+
 /// Negative control: a baseline that wraps cargo builds too, so a broken crate does not pass on an old build.
 #[test]
 fn a_wrapped_baseline_does_not_replay_an_old_build() {

@@ -236,6 +236,11 @@ struct RunArgs {
     /// `[planted_features.profiles.NAME]`.
     #[arg(long, value_name = "NAME")]
     planted_profile: Option<String>,
+    /// Run only the baseline of each selected package's planted controls, and no control: for a run spread over jobs
+    /// whose clean build takes one by itself. Every package named by -p must have a planted control.
+    #[arg(long, requires_all = ["planted_only", "packages"], conflicts_with_all = ["mutants", "in_diff", "files", "operators",
+        "limit", "limit_per_operator", "shard", "baseline"])]
+    baseline_only: bool,
     /// Keep each worker's source copy and Cargo target directory in DIR/worker-N across runs, so unchanged
     /// dependencies stay built; every Verus baseline still verifies its own package. One campaign at a time per DIR.
     #[arg(long, value_name = "DIR")]
@@ -280,6 +285,7 @@ fn main() -> Result<()> {
             baseline: None,
             jobs: 1,
             planted_profile: None,
+            baseline_only: false,
             worker_root: None,
         }))
     }) {
@@ -369,6 +375,7 @@ fn main() -> Result<()> {
             baseline: args.baseline.as_deref(),
             jobs: args.jobs,
             planted_profile: args.planted_profile.as_deref(),
+            baseline_only: args.baseline_only,
             worker_root: args.worker_root.as_deref(),
         }),
     }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.0
+
+- `run --planted-only --baseline-only -p NAME` runs the baseline of each named package's controls and no control, for a run that is spread over
+  jobs and whose clean build fills one of them. It fails as the baseline of a run with controls does, and on a package without a control.
+
 ## 0.13.1
 
 - Finding the place of every control kept outside the source, which each command does first, takes a fraction of the time: a source file is
