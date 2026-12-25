@@ -153,8 +153,10 @@ fn ends<'a>(report: &'a [&'a str]) -> impl Iterator<Item = (String, usize)> + 'a
         if let Some((number, _)) = line.split_once(" |") {
             row = number.trim_end().parse::<usize>().ok().or(row);
         }
-        let exit =
-            line.ends_with("at the end of the function body") || line.ends_with("at this exit");
+        // A label's row has no number: the same words behind one are the source's own.
+        let exit = line.starts_with('|')
+            && (line.ends_with("at the end of the function body")
+                || line.ends_with("at this exit"));
         match (exit, file, row) {
             (true, Some(file), Some(row)) => Some((file.to_owned(), row)),
             _ => None,
@@ -457,7 +459,16 @@ error: postcondition not satisfied
 note: verifying module store_driver::multi_cell
 ";
         let file = "std/engine/engine-facts/src/store_driver.rs".to_owned();
-        assert_eq!(places(one_file), [(file.clone(), 251), (file, 383)]);
+        let both = [(file.clone(), 251), (file.clone(), 383)];
+        assert_eq!(places(one_file), both);
+        // The words in the source itself are no label.
+        let comment = one_file.replace(
+            "rows.first, after)\n",
+            "rows.first, after) // at this exit\n",
+        );
+        let unlabeled = comment.replace(" at the end of the function body", "");
+        assert!(unlabeled.contains("// at this exit") && !unlabeled.contains("function body"));
+        assert_eq!(places(&unlabeled), [(file, 251)]);
     }
 
     #[test]
