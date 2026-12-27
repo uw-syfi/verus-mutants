@@ -76,7 +76,7 @@ impl Reader<'_> {
                     }
                     let new = &self.found.names[self.found.code.len()..];
                     let code = switched(&tokens[at + 1..]);
-                    let imports = has_use(code);
+                    let imports = !new.is_empty() && has_use(code);
                     let new_imports = new.iter().map(|_| imports);
                     self.found.imports.extend(new_imports);
                     let code: Vec<_> = new.iter().map(|(_, name)| unnamed(code, name)).collect();
