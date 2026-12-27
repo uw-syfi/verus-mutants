@@ -2,28 +2,67 @@
 //! of its crate. A file's path does not say it: `#[path = "x.rs"]` mounts a
 //! file under any parent, and the crate root has no name at all.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use verus_syn::{Expr, ExprLit, Item, Lit, Meta};
 
 use crate::gate;
+use crate::parallel;
 
 /// The module path of `file` below its crate root (`a::b`), empty for the
 /// root itself. `None` when no `mod` declaration reached from `src/lib.rs` or
 /// `src/main.rs` mounts it (or a file on the way does not parse).
 pub fn mounted_at(file: &Path) -> Option<String> {
-    let src = file
-        .ancestors()
-        .skip(1)
-        .find(|dir| dir.file_name().is_some_and(|name| name == "src"))?;
     let wanted = file.canonicalize().ok()?;
-    ["lib.rs", "main.rs"]
-        .iter()
+    roots(src_of(file)?).find_map(|root| find(&root, &wanted))
+}
+
+/// The nearest directory `src` above `file`.
+fn src_of(file: &Path) -> Option<&Path> {
+    file.ancestors()
+        .skip(1)
+        .find(|dir| dir.file_name().is_some_and(|name| name == "src"))
+}
+
+/// The crate roots in the directory `src`, in the order in which [`mounted_at`] asks them.
+fn roots(src: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    let roots = ["lib.rs", "main.rs"].into_iter();
+    roots
         .map(|root| src.join(root))
         .filter(|root| root.is_file())
-        .find_map(|root| find(&root, &wanted))
+}
+
+/// What [`mounted_at`] says of every file below some `src` directories, each crate there read once. By directory: another crate can mount the same file under
+/// another name.
+#[derive(Default)]
+pub struct Mounts(BTreeMap<PathBuf, BTreeMap<PathBuf, String>>);
+
+impl Mounts {
+    /// Of the crates that hold `files`.
+    pub fn of<'f>(files: impl IntoIterator<Item = &'f Path>) -> Mounts {
+        let crates: BTreeSet<&Path> = files.into_iter().filter_map(src_of).collect();
+        let crates: Vec<&Path> = crates.into_iter().collect();
+        let read = |src: &&Path| {
+            let mut mounts = BTreeMap::new();
+            for root in roots(src) {
+                walk(&root, false, |real, path| {
+                    // A file that is mounted twice has its first place, as `mounted_at` says.
+                    let place = mounts.entry(real.to_path_buf());
+                    place.or_insert_with(|| path.join("::"));
+                    true
+                });
+            }
+            (src.to_path_buf(), mounts)
+        };
+        Mounts(parallel::map(&crates, read).into_iter().collect())
+    }
+
+    pub fn at(&self, file: &Path) -> Option<&str> {
+        let mounts = self.0.get(src_of(file)?)?;
+        mounts.get(&file.canonicalize().ok()?).map(String::as_str)
+    }
 }
 
 /// A file still to read: where it is, the directory its plain `mod x;` files
@@ -279,6 +318,8 @@ mod tests {
             ("src/stray.rs", ""),
         ]);
         let at = |name: &str| mounted_at(&dir.path().join(name));
+        // The crate read once says the same.
+        let mounts = Mounts::of([dir.path().join("src/old/deep.rs").as_path()]);
         for (file, module) in [
             ("src/lib.rs", ""),
             ("src/a/mod.rs", "a"),
@@ -294,6 +335,7 @@ mod tests {
             ("src/theorem/plain.rs", "theorem::premises::compose::plain"),
         ] {
             assert_eq!(at(file).as_deref(), Some(module), "{file}");
+            assert_eq!(mounts.at(&dir.path().join(file)), Some(module), "{file}");
         }
         let sources = sources(dir.path());
         let has = |set: &BTreeSet<PathBuf>, name: &str| {
@@ -304,6 +346,53 @@ mod tests {
         assert!(!has(&sources.mounted, "src/stray.rs"));
         assert_eq!(library(&dir.path().join("src/lib.rs")), sources.mounted);
         assert_eq!(at("src/stray.rs"), None);
+        assert_eq!(mounts.at(&dir.path().join("src/stray.rs")), None);
         assert_eq!(at("src/missing.rs"), None);
+    }
+
+    /// Crates that mount files of each other, a file outside every `src`, a `src` below `src` and links, as the reader read-24373-neon gave them on 2026-12-27:
+    /// the crates read once say of each file what `mounted_at` says, whichever other crates are read beside.
+    #[test]
+    fn crates_read_once_say_what_mounted_at_says_of_shared_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |file: &str, text: &str| {
+            let path = dir.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write(
+            "a/src/lib.rs",
+            "#[path = \"../../b/src/x.rs\"]\nmod from_a;\n#[path = \"../../shared/y.rs\"]\nmod shared_y;\nmod own;\nmod src;\n",
+        );
+        write("a/src/own.rs", "");
+        write("a/src/src/mod.rs", "mod foo;\n");
+        write("a/src/src/foo.rs", "");
+        write("b/src/lib.rs", "mod x;\nmod link;\n");
+        write("b/src/main.rs", "mod x;\nmod only_main;\n");
+        write("b/src/x.rs", "");
+        write("b/src/only_main.rs", "");
+        write("shared/y.rs", "");
+        let link = |to: &str, at: &str| {
+            fs::create_dir_all(dir.path().join(at).parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(dir.path().join(to), dir.path().join(at)).unwrap();
+        };
+        link("a/src/own.rs", "b/src/link.rs");
+        link("a/src/own.rs", "other/link.rs");
+        let wanted = [
+            ("a/src/lib.rs", Some("")),
+            ("a/src/own.rs", Some("own")),
+            ("a/src/src/foo.rs", None),
+            ("b/src/x.rs", Some("x")),
+            ("b/src/only_main.rs", Some("only_main")),
+            ("b/src/link.rs", Some("link")),
+            ("other/link.rs", None),
+            ("shared/y.rs", None),
+        ];
+        let files: Vec<PathBuf> = wanted.iter().map(|(f, _)| dir.path().join(f)).collect();
+        let mounts = Mounts::of(files.iter().map(PathBuf::as_path));
+        for ((name, module), file) in wanted.iter().zip(&files) {
+            assert_eq!(mounted_at(file).as_deref(), *module, "{name}");
+            assert_eq!(mounts.at(file), *module, "{name}, read once");
+        }
     }
 }

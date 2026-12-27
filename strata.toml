@@ -33,10 +33,10 @@ path = "oracle"
 depends_on = ["adapters", "config", "model", "modules", "process", "site"]
 deny = ["adapters::*"]
 
-# Where a crate mounts a source file. It reads `mod` declarations only.
+# Where a crate mounts a source file. It reads `mod` declarations only, several crates side by side.
 [[crate.module]]
 path = "modules"
-depends_on = ["gate"]
+depends_on = ["gate", "parallel"]
 
 # What the build that runs the tests of plain code holds: its parser and its `cfg`s.
 [[crate.module]]
@@ -158,7 +158,7 @@ depends_on = ["model"]
 # The orchestrator. It reaches Verus output only through `oracle`.
 [[crate.module]]
 path = "runner"
-depends_on = ["baseline", "cargo", "compiled", "config", "discover", "edits", "inside", "materialize", "model", "oracle", "plain", "planted", "report", "rust", "site", "slots", "suites", "together"]
+depends_on = ["baseline", "cargo", "compiled", "config", "discover", "edits", "inside", "materialize", "model", "modules", "oracle", "parallel", "plain", "planted", "report", "rust", "site", "slots", "suites", "together"]
 
 # Source syntax: one `verus_syn` release parses every supported Verus release,
 # and only discovery, the reader of `mod` declarations, the reader of `cfg`s and that of imports may use it.
