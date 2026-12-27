@@ -105,7 +105,12 @@ depends_on = []
 # through `site`.
 [[crate.module]]
 path = "planted"
-depends_on = ["cargo", "config", "controls", "edits", "model", "modules", "parallel", "site", "slots"]
+depends_on = ["cargo", "config", "controls", "edits", "find", "gate", "imports", "model", "modules", "parallel", "site", "slots"]
+
+# Which names a planted text imports twice: a text in, sentences out. It reads no file.
+[[crate.module]]
+path = "imports"
+depends_on = ["gate"]
 
 # Pieces of work on several cores. It knows nothing of what they do.
 [[crate.module]]
@@ -151,11 +156,11 @@ path = "runner"
 depends_on = ["baseline", "cargo", "compiled", "config", "discover", "edits", "inside", "materialize", "model", "oracle", "plain", "planted", "report", "rust", "site", "slots", "suites"]
 
 # Source syntax: one `verus_syn` release parses every supported Verus release,
-# and only discovery, the reader of `mod` declarations and the reader of `cfg`s may use it.
+# and only discovery, the reader of `mod` declarations, the reader of `cfg`s and that of imports may use it.
 [[forbid]]
 name = "verus-syntax"
 patterns = ["verus_syn"]
-allow = ["src/discover.rs", "src/gate.rs", "src/modules.rs"]
+allow = ["src/discover.rs", "src/gate.rs", "src/imports.rs", "src/modules.rs"]
 
 # Oracle commands must stop their whole process group on timeout; waiting on a
 # child anywhere else would bring back orphaned verifier processes.

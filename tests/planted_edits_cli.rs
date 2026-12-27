@@ -170,6 +170,87 @@ fn edits_in_no_library_file_or_of_a_control_in_the_source_too_are_refused() {
     assert!(!ok && text.contains("one of the two"), "{text}");
 }
 
+const KEYS: &str = "mod key { pub struct Key; pub struct Lock; }\n";
+
+/// A control that plants `with` in place of the line that imports `Key`.
+fn imports(name: &str, with: &str) -> String {
+    let edit =
+        format!("[[planted_features.expect.\"PF-app.{name}\".edit]]\nfile = \"app/src/lib.rs\"\n");
+    format!(
+        "site = \"app/src/lib.rs::control_own\"\n{edit}replace = \"use key::Key;\"\nwith = '''\n{with}\n'''\n\
+         {edit}after = \"guard\"\nwith = \"proof fn control_own() {{\\n    assert(false);\\n}}\"\n"
+    )
+}
+
+/// Coral's `mut-build-rows-swapped`, 2026-12-27: the source had come to import a name that the control imports, behind a
+/// cfg that plain cargo leaves out. Every run was red at the `use`, and none asked the proof.
+#[test]
+fn a_control_that_imports_a_name_twice_is_refused_and_the_one_beside_it_is_listed() {
+    let source = format!("{KEYS}use key::Key;\n{CLEAN}");
+    let ghost = "#[cfg(verus_keep_ghost)]\n";
+    let twice = imports("mut-twice", &format!("{ghost}use key::Key;\nuse key::Key;"));
+    let once = imports("mut-once", &format!("{ghost}use key::Lock;\nuse key::Key;"));
+    let list = ["list", "--planted-only"];
+
+    let (ok, text) = tool(project(&source, &[("mut-once", &once)]).path(), &list);
+    assert!(ok && text.contains("mut-once"), "{text}");
+
+    let dir = project(&source, &[("mut-once", &once), ("mut-twice", &twice)]);
+    let (ok, text) = tool(dir.path(), &list);
+    assert!(
+        !ok && text.contains("control PF-app.mut-twice: edit of app/src/lib.rs: line 5 of the planted text imports `Key`, and line 4 imports it already"),
+        "{text}"
+    );
+    assert!(!text.contains("PF-app.mut-once"), "{text}");
+}
+
+#[test]
+fn a_control_in_the_source_that_imports_a_name_twice_is_refused() {
+    let source = |name: &str| {
+        format!(
+            "{KEYS}use key::Key;\n#[cfg(all(feature = \"mutant\", verus_mutant = \"mut-in\"))]\nuse key::{name};\n{CLEAN}"
+        )
+    };
+    let site = "site = \"app/src/lib.rs::guard\"\n";
+    let list = |name: &str| {
+        let dir = project(&source(name), &[("mut-in", site)]);
+        tool(dir.path(), &["list", "--planted-only"])
+    };
+    let (ok, text) = list("Lock");
+    assert!(ok, "{text}");
+    let (ok, text) = list("Key");
+    assert!(
+        !ok && text.contains("control PF-app.mut-in: ") && text.contains("imports `Key`"),
+        "{text}"
+    );
+}
+
+/// The listing judges every control; a run that names some is a part of it and judges those alone.
+#[test]
+fn a_run_that_names_its_controls_asks_nothing_about_the_others() {
+    let gone = TAKES_ALL
+        .replace("mut-all", "mut-gone")
+        .replace("n > 4", "n > 5");
+    let dir = project(CLEAN, &[("mut-all", TAKES_ALL), ("mut-gone", &gone)]);
+    let root = dir.path();
+    fs::create_dir(root.join("build")).unwrap();
+    let (ok, text) = tool(root, &["list", "--planted-only"]);
+    assert!(!ok && text.contains("PF-app.mut-gone"), "{text}");
+    let run = |id: &str| tool(root, &["run", "--planted-only", "--mutant", id]);
+    let (ok, text) = run("PF-app.mut-all");
+    assert!(ok, "{text}");
+    assert_eq!(
+        outcomes(root),
+        [("mut-all".to_owned(), "killed-by-proof".to_owned())]
+    );
+    let (ok, text) = run("PF-app.mut-gone");
+    assert!(!ok && text.contains("found 0"), "{text}");
+    for unknown in ["PF-app.mut-none", "PF-none.mut-all"] {
+        let (ok, text) = run(unknown);
+        assert!(!ok && text.contains("were not found"), "{text}");
+    }
+}
+
 /// A source with both controls behind the cfg.
 const INLINE: &str = "pub fn guard(n: u64) -> bool {\n    // Planted control `mut-all`: takes everything.\n    \
      #[cfg(not(all(feature = \"mutant\", verus_mutant = \"mut-all\")))]\n    let r = n > 4;\n    \
