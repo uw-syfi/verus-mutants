@@ -70,16 +70,30 @@ fn set_feature_prefix(
     Ok(())
 }
 
-pub fn list(
-    manifest: &Path,
-    json: bool,
-    redundancy: bool,
-    feature_prefix: Option<&str>,
-    selected_packages: &[String],
-    selection: Selection,
-    none_new_inside: Option<&str>,
-    together: bool,
-) -> Result<()> {
+pub struct ListOptions<'a> {
+    pub manifest: &'a Path,
+    pub json: bool,
+    pub redundancy: bool,
+    pub feature_prefix: Option<&'a str>,
+    pub selected_packages: &'a [String],
+    pub selection: Selection,
+    /// `--none-new-inside`: refuse a planted control in the source that was not there at the merge base with this Git revision.
+    pub none_new_inside: Option<&'a str>,
+    /// `--together`: say which planted controls share a run.
+    pub together: bool,
+}
+
+pub fn list(options: ListOptions<'_>) -> Result<()> {
+    let ListOptions {
+        manifest,
+        json,
+        redundancy,
+        feature_prefix,
+        selected_packages,
+        selection,
+        none_new_inside,
+        together,
+    } = options;
     let mut loaded = config::load(manifest)?;
     enable_redundancy(&mut loaded, redundancy, &[]);
     set_feature_prefix(&mut loaded, feature_prefix, selection)?;

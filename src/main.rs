@@ -305,22 +305,22 @@ fn main() -> Result<()> {
                 none_new_inside,
                 together,
             } = args;
-            runner::list(
-                &common.manifest_path,
-                common.json,
-                common.redundancy,
-                common.feature_prefix.as_deref(),
-                &common.packages,
-                if common.planted_only {
+            runner::list(runner::ListOptions {
+                manifest: &common.manifest_path,
+                json: common.json,
+                redundancy: common.redundancy,
+                feature_prefix: common.feature_prefix.as_deref(),
+                selected_packages: &common.packages,
+                selection: if common.planted_only {
                     runner::Selection::PlantedOnly
                 } else if common.manual_only {
                     runner::Selection::ManualOnly
                 } else {
                     runner::Selection::All
                 },
-                none_new_inside.as_deref(),
+                none_new_inside: none_new_inside.as_deref(),
                 together,
-            )
+            })
         }
         Command::ConvertPlanted(args) => {
             let mut ids: std::collections::BTreeSet<String> = args.mutants.into_iter().collect();
