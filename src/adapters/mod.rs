@@ -62,6 +62,11 @@ pub fn is_solver_limit(header: &str) -> bool {
     v2026::is_solver_limit(header)
 }
 
+/// Whether one diagnostic header says that calls or a loop may not end.
+pub fn is_termination(header: &str) -> bool {
+    v2026::is_termination(header)
+}
+
 /// Whether `output` shows Verus verifying the program and failing an
 /// obligation: every error it reports is then a proof failure, listed
 /// diagnostic or not (`by(compute)`), or the solver's limit

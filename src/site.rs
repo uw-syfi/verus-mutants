@@ -8,6 +8,7 @@
 //! that no rejecting error falls in is a failure (`KilledElsewhere`). Sources
 //! are parsed by `crate::discover::functions`.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::discover::{functions, functions_kept, FnSpan};
@@ -104,6 +105,16 @@ impl std::fmt::Display for Site {
 /// Other notes and secondary spans are not locations of the error (a Verus
 /// note can point at a callee's ensures).
 pub fn error_spans(output: &str) -> Vec<(String, String, usize)> {
+    let each = errors(output).into_iter().flat_map(|(header, spans)| {
+        let named = move |(file, row)| (header.clone(), file, row);
+        spans.into_iter().map(named)
+    });
+    each.collect()
+}
+
+/// Every `error` diagnostic of `output`, in its order: the header line, and its locations as [`error_spans`] has them (none, for one
+/// that names no `.rs` file).
+pub fn errors(output: &str) -> Vec<(String, Vec<(String, usize)>)> {
     let lines: Vec<&str> = output.lines().map(str::trim_start).collect();
     let location = |i: usize| -> Option<(String, usize)> {
         let span = lines.get(i)?.strip_prefix("--> ")?;
@@ -117,33 +128,66 @@ pub fn error_spans(output: &str) -> Vec<(String, String, usize)> {
             _ => None,
         }
     };
-    let mut spans = Vec::new();
+    let mut found = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         if !(line.starts_with("error:") || line.starts_with("error[")) {
             continue;
         }
-        if let Some((file, row)) = location(i + 1) {
-            spans.push((line.to_string(), file, row));
-        }
+        let mut spans: Vec<(String, usize)> = location(i + 1).into_iter().collect();
         let after = lines.iter().skip(i + 1);
         let len =
             after.take_while(|next| !(next.starts_with("error") || next.starts_with("warning")));
         let report = &lines[i + 1..i + 1 + len.count()];
         if line.contains("postcondition not satisfied") {
-            spans.extend(ends(report).map(|(file, row)| (line.to_string(), file, row)));
+            spans.extend(ends(report));
         }
         for (j, next) in lines.iter().enumerate().skip(i + 1) {
             if next.starts_with("error") || next.starts_with("warning") {
                 break;
             }
             if next.starts_with("note: inside `") {
-                if let Some((file, row)) = location(j + 1) {
-                    spans.push((line.to_string(), file, row));
-                }
+                spans.extend(location(j + 1));
             }
         }
+        found.push((line.to_string(), spans));
     }
-    spans
+    found
+}
+
+/// The place in `sites` of the one site that an error with the locations `spans` ([`errors`]) lies at. Where a body broke its promise, the exits of that body
+/// say it, all of them: the promise can stand in a trait. Without an exit, the first location says it. `None`: at none of them, at several, or nowhere.
+pub fn blamed(
+    root: &Path,
+    header: &str,
+    spans: &[(String, usize)],
+    sites: &[Site],
+) -> Option<usize> {
+    let exits = header.contains("postcondition not satisfied") && spans.len() > 1;
+    let places = if exits { &spans[1..] } else { spans.get(..1)? };
+    let mut at = places.iter().map(|place| {
+        let mut held = holding(root, std::slice::from_ref(place), sites).into_iter();
+        held.next().filter(|_| held.next().is_none())
+    });
+    let first = at.next()??;
+    at.all(|other| other == Some(first)).then_some(first)
+}
+
+/// Which of `sites` hold a location of `spans`, by their place in `sites`. A file is read under `root`, as [`refusal_matches`] reads it.
+fn holding(root: &Path, spans: &[(String, usize)], sites: &[Site]) -> BTreeSet<usize> {
+    let mut held = BTreeSet::new();
+    for (file, line) in spans {
+        let source = std::fs::read_to_string(root.join(file)).ok();
+        let fns = source.and_then(|source| functions(&source));
+        let Some(function) = fns.as_deref().and_then(|fns| innermost(fns, *line)) else {
+            continue;
+        };
+        let here = |site: &Site| {
+            let at_file = *file == site.file || file.ends_with(&format!("/{}", site.file));
+            at_file && site.names(function)
+        };
+        held.extend((0..sites.len()).filter(|i| here(&sites[*i])));
+    }
+    held
 }
 
 /// Where the body that broke its postcondition ends, in one error's report: each line that Verus labels as an exit, in the file that

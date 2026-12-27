@@ -25,6 +25,7 @@ use crate::report;
 use crate::rust;
 use crate::slots::Slot;
 use crate::suites::Suites;
+use crate::together;
 
 /// Turns on the redundancy operators named by `--redundancy` or `--operator`.
 fn enable_redundancy(loaded: &mut config::LoadedConfig, all: bool, selected: &[String]) {
@@ -184,6 +185,8 @@ pub struct RunOptions<'a> {
     pub planted_profile: Option<&'a str>,
     /// `--baseline-only`: the baseline of each selected package's planted controls, and no control.
     pub baseline_only: bool,
+    /// `--together`: planted controls that may share a Verus run do.
+    pub together: bool,
     /// `--worker-root`: where each worker keeps its source copy and target directory across runs.
     pub worker_root: Option<&'a Path>,
 }
@@ -224,6 +227,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         jobs,
         planted_profile,
         baseline_only,
+        together,
         worker_root,
     } = options;
     anyhow::ensure!(jobs > 0, "--jobs must be greater than zero");
@@ -343,7 +347,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     fs::create_dir_all(&log_root)?;
     let (planted_mutants, mutants): (Vec<_>, Vec<_>) =
         mutants.into_iter().partition(Mutant::is_planted);
-    let mut results = execute_planted(root, planted_mutants, &loaded.config, fail_fast)?;
+    let mut results = execute_planted(root, planted_mutants, &loaded.config, fail_fast, together)?;
     let stopped = fail_fast && results.iter().any(stops_fail_fast);
     let mutants = if stopped { Vec::new() } else { mutants };
     let dependents = dependents_of(&mutants, root)?;
@@ -1075,6 +1079,7 @@ fn execute_planted(
     mutants: Vec<Mutant>,
     config: &config::Config,
     fail_fast: bool,
+    share: bool,
 ) -> Result<Vec<MutantResult>> {
     let mut results = Vec::new();
     if mutants.is_empty() {
@@ -1086,6 +1091,13 @@ fn execute_planted(
     let mut clean = BTreeSet::new();
     let mut copy = None;
     let mut apart = None;
+    let mutants = if share && !fail_fast {
+        let shared = execute_together(root, &target, mutants, config, &mut clean, &mut copy)?;
+        results = shared.0;
+        shared.1
+    } else {
+        mutants
+    };
     let packages = if mutants.iter().any(|m| !m.edits.is_empty()) {
         cargo::workspace_packages(root)?
     } else {
@@ -1142,7 +1154,121 @@ fn execute_planted(
             break;
         }
     }
+    results.sort_by(|a, b| a.mutant.id.cmp(&b.mutant.id));
     Ok(results)
+}
+
+/// `--together`: the controls that may share a run (`together::may`) in runs of one a module, each package's after its baseline. The results of those that such
+/// a run judged, and the controls that have to be asked alone: those that may not share, those without another beside them, all of a run that speaks for none
+/// (`oracle::together`), and each that its run did not refuse. So a run of several never says that a control survives, and only a refusal at the control's own
+/// place says that it does not.
+fn execute_together(
+    root: &Path,
+    target: &Path,
+    mutants: Vec<Mutant>,
+    config: &config::Config,
+    clean: &mut BTreeSet<String>,
+    copy: &mut Option<materialize::Copy>,
+) -> Result<(Vec<MutantResult>, Vec<Mutant>)> {
+    let planted = &config.planted_features;
+    let log_root = root.join("target/verus-mutants/logs");
+    let (mut results, mut alone) = (Vec::new(), Vec::new());
+    let mut packages: BTreeMap<String, Vec<(String, Mutant)>> = BTreeMap::new();
+    let mut scoped = planted.scoped_command.iter();
+    let by_module = scoped.any(|part| part.contains("{site_module}"));
+    for mutant in mutants {
+        match oracle::site_module(&mutant).filter(|_| by_module) {
+            Some(module) if together::may(root, &mutant, &module) => {
+                let package = packages.entry(mutant.package.clone()).or_default();
+                package.push((module, mutant));
+            }
+            _ => alone.push(mutant),
+        }
+    }
+    for (package, controls) in packages {
+        for (turn, round) in together::rounds(controls).into_iter().enumerate() {
+            let (modules, group): (Vec<String>, Vec<Mutant>) = round.into_iter().unzip();
+            if group.len() < 2 {
+                alone.extend(group);
+                continue;
+            }
+            if clean.insert(package.clone()) {
+                planted_baseline(root, target, &group[0], config, &log_root)?;
+            }
+            let all: Vec<_> = group.iter().flat_map(|c| c.edits.clone()).collect();
+            let texts = edits::plant(&all, |file| planted::read(root, file))
+                .map_err(|why| anyhow::anyhow!("controls of {package} together: {why}"))?;
+            let sites = group
+                .iter()
+                .filter_map(|c| c.oracle.expected_pattern.as_deref());
+            let sites: Vec<_> = sites.filter_map(crate::site::Site::parse).collect();
+            anyhow::ensure!(sites.len() == group.len(), "a control without a site");
+            // The run names no control: with this name the cfg turns nothing on.
+            let mut run = group[0].clone();
+            run.replacement = "together".into();
+            run.oracle.expected_pattern = None;
+            let modules: Vec<&str> = modules.iter().map(String::as_str).collect();
+            let command = oracle::expand_modules(&planted.scoped_command, &run, &modules);
+            eprintln!(
+                "together {package}, run {}: {} controls, one a module",
+                turn + 1,
+                group.len()
+            );
+            if copy.is_none() {
+                *copy = Some(materialize::Copy::of(root, target)?);
+            }
+            let copy = copy.as_ref().expect("made above");
+            let (execution, said) = copy.with(&texts, |source| {
+                let command = command.clone();
+                let execution =
+                    execute_in_slot(source, target, &run, command, &config.verification)?;
+                let failed =
+                    execution.outcome != Outcome::Timeout && execution.returncode != Some(0);
+                let said = failed.then(|| oracle::together(source, &execution.output, &sites));
+                Ok((execution, said.flatten()))
+            })?;
+            let log = PathBuf::from(format!(
+                "target/verus-mutants/logs/together-{package}-{}.log",
+                turn + 1
+            ));
+            fs::write(root.join(&log), &execution.output)?;
+            let beside = group.len() - 1;
+            let each = execution.elapsed_seconds / group.len() as f64;
+            let said = said.unwrap_or_else(|| vec![false; group.len()]);
+            let refused = said.iter().filter(|refused| **refused).count();
+            eprintln!(
+                "together {package}, run {}: {refused} refused, each at its site ({:.2}s); {} to be asked alone",
+                turn + 1,
+                execution.elapsed_seconds,
+                group.len() - refused
+            );
+            for (mutant, refused) in group.into_iter().zip(said) {
+                if !refused {
+                    alone.push(mutant);
+                    continue;
+                }
+                eprintln!("planted {}: {}", mutant.package, mutant.control());
+                eprintln!("planted   refused at its site, with {beside} others in one run");
+                eprintln!("planted   {:?} ({each:.2}s)", Outcome::KilledByProof);
+                results.push(MutantResult {
+                    mutant,
+                    outcome: Outcome::KilledByProof,
+                    command: execution.command.clone(),
+                    returncode: execution.returncode,
+                    elapsed_seconds: each,
+                    diagnostic: Some(format!(
+                        "refused at its site, with {beside} others in one run"
+                    )),
+                    kill: None,
+                    verified_packages: Vec::new(),
+                    verified: None,
+                    log: log.clone(),
+                });
+            }
+        }
+    }
+    alone.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok((results, alone))
 }
 
 /// `--baseline-only`: the baseline of every package of `mutants` once, as a run of its controls has it.

@@ -112,6 +112,11 @@ depends_on = ["cargo", "config", "controls", "edits", "find", "gate", "imports",
 path = "imports"
 depends_on = ["gate"]
 
+# Which controls may be planted beside others, by what each of them changes. It never runs anything.
+[[crate.module]]
+path = "together"
+depends_on = ["discover", "edits", "model", "modules", "site"]
+
 # Pieces of work on several cores. It knows nothing of what they do.
 [[crate.module]]
 path = "parallel"
@@ -153,7 +158,7 @@ depends_on = ["model"]
 # The orchestrator. It reaches Verus output only through `oracle`.
 [[crate.module]]
 path = "runner"
-depends_on = ["baseline", "cargo", "compiled", "config", "discover", "edits", "inside", "materialize", "model", "oracle", "plain", "planted", "report", "rust", "site", "slots", "suites"]
+depends_on = ["baseline", "cargo", "compiled", "config", "discover", "edits", "inside", "materialize", "model", "oracle", "plain", "planted", "report", "rust", "site", "slots", "suites", "together"]
 
 # Source syntax: one `verus_syn` release parses every supported Verus release,
 # and only discovery, the reader of `mod` declarations, the reader of `cfg`s and that of imports may use it.

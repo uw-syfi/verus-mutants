@@ -51,6 +51,13 @@ pub fn is_solver_limit(header: &str) -> bool {
     header.starts_with("error: ") && header.contains("Resource limit (rlimit) exceeded")
 }
 
+/// Verus's words for it: `decreases not satisfied at ..`, `recursive function must have a decreases clause`, `.. termination ..`.
+pub fn is_termination(header: &str) -> bool {
+    ["decreases", "recursive", "terminat"]
+        .iter()
+        .any(|word| header.contains(word))
+}
+
 pub fn proof_failure(output: &str) -> Option<&'static str> {
     if let Some((pattern, _)) = diagnostic(output) {
         return Some(pattern);

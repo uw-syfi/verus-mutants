@@ -13,7 +13,8 @@ use verus_syn::visit::{self, Visit};
 use verus_syn::{
     Assert, AssertForall, Assume, BinOp, Block, Expr, ExprBinary, ExprCall, ExprClosure, ExprIf,
     ExprLit, ExprMatch, ExprStruct, ExprUnary, ExprWhile, FnMode, ImplItemFn, ItemFn, ItemImpl,
-    ItemMacro, ItemMod, Lit, Local, Meta, Pat, RevealHide, Stmt, Token, Type, UnOp, Visibility,
+    ItemMacro, ItemMod, Lit, Local, Meta, Pat, ReturnType, RevealHide, Signature, Stmt, Token,
+    Type, UnOp, Visibility,
 };
 use walkdir::WalkDir;
 
@@ -1425,6 +1426,9 @@ pub struct FnSpan {
     pub end: usize,
     pub bytes: (usize, usize),
     pub cfg: bool,
+    /// The byte range of its body, braces included, when its own proof alone reads it. `None`: it has no body, or others may read it: a
+    /// spec function's, a `const fn`'s, one whose type is `impl ..`, which the body decides, and one with an attribute that is not [`QUIET`], on it or around it.
+    pub own_body: Option<(usize, usize)>,
 }
 
 /// The byte ranges, attributes included, of every item, statement, expression, match arm, field and parameter of
@@ -1583,10 +1587,110 @@ pub fn functions(source: &str) -> Option<Vec<FnSpan>> {
         source,
         owner: None,
         in_cfg: false,
+        in_spoken: false,
         found: Vec::new(),
     };
     collector.visit_file(&syntax);
     Some(collector.found)
+}
+
+/// What the body of one function can reach beyond itself, by its text.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// Each callee, method with its receiver, path that stands for a value, and macro with its arguments.
+    pub named: BTreeSet<String>,
+    /// The items inside the body, in their order: an `impl` or a `use` there is nobody's own.
+    pub items: Vec<String>,
+}
+
+/// The [`Reach`] of the function whose item is `item`; `None` when it is no function that parses by itself.
+pub fn reach(item: &str) -> Option<Reach> {
+    let mut reader = ReachReader {
+        source: item,
+        found: Reach::default(),
+    };
+    let block = if let Ok(node) = verus_syn::parse_str::<ItemFn>(item) {
+        *node.block
+    } else if let Ok(node) = verus_syn::parse_str::<ImplItemFn>(item) {
+        node.block
+    } else {
+        verus_syn::parse_str::<verus_syn::TraitItemFn>(item)
+            .ok()?
+            .default?
+    };
+    reader.visit_block(&block);
+    Some(reader.found)
+}
+
+struct ReachReader<'s> {
+    source: &'s str,
+    found: Reach,
+}
+
+impl ReachReader<'_> {
+    /// The text at `span`, whatever its white space.
+    fn text(&self, span: Span) -> String {
+        let text = byte_range(self.source, span).map_or("", |(from, to)| &self.source[from..to]);
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+}
+
+impl<'ast> Visit<'ast> for ReachReader<'_> {
+    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
+        let callee = self.text(node.func.span());
+        self.found.named.insert(format!("{callee}(..)"));
+        visit::visit_expr_call(self, node);
+    }
+
+    fn visit_expr_method_call(&mut self, node: &'ast verus_syn::ExprMethodCall) {
+        let receiver = self.text(node.receiver.span());
+        self.found
+            .named
+            .insert(format!("{receiver}.{}(..)", node.method));
+        visit::visit_expr_method_call(self, node);
+    }
+
+    fn visit_expr_path(&mut self, node: &'ast verus_syn::ExprPath) {
+        let path = self.text(node.span());
+        self.found.named.insert(path);
+    }
+
+    fn visit_macro(&mut self, node: &'ast verus_syn::Macro) {
+        let call = self.text(node.span());
+        self.found.named.insert(format!("{call} (macro)"));
+    }
+
+    fn visit_item(&mut self, node: &'ast verus_syn::Item) {
+        let item = self.text(node.span());
+        self.found.items.push(item);
+    }
+}
+
+/// Attributes that say nothing about what other proofs read of a function: any other may make the body its contract (`auto_spec`) or give the function
+/// another part (`external_fn_specification`, `via_fn`).
+const QUIET: &[&str] = &[
+    "allow",
+    "cfg",
+    "cold",
+    "doc",
+    "expect",
+    "inline",
+    "must_use",
+    "track_caller",
+    "verifier::exec_allows_no_decreases_clause",
+    "verifier::loop_isolation",
+    "verifier::rlimit",
+    "verifier::spinoff_prover",
+    "warn",
+];
+
+fn speaks(attributes: &[verus_syn::Attribute]) -> bool {
+    let quiet = |attribute: &verus_syn::Attribute| {
+        let path = attribute.path().segments.iter();
+        let path: Vec<String> = path.map(|segment| segment.ident.to_string()).collect();
+        QUIET.contains(&path.join("::").as_str())
+    };
+    !attributes.iter().all(quiet)
 }
 
 struct FnCollector<'s> {
@@ -1595,11 +1699,21 @@ struct FnCollector<'s> {
     owner: Option<String>,
     /// Inside an `impl`, `trait` or `mod` with a `#[cfg]` attribute.
     in_cfg: bool,
+    /// Inside an `impl`, `trait` or `mod` with an attribute that is not [`QUIET`].
+    in_spoken: bool,
     found: Vec<FnSpan>,
 }
 
 impl FnCollector<'_> {
-    fn push(&mut self, span: Span, name: String, method: bool, cfg: bool) {
+    fn push(
+        &mut self,
+        span: Span,
+        sig: &Signature,
+        body: Option<&Block>,
+        method: bool,
+        attributes: &[verus_syn::Attribute],
+    ) {
+        let name = sig.ident.to_string();
         let qualified = method
             .then(|| self.owner.as_ref().map(|owner| format!("{owner}::{name}")))
             .flatten();
@@ -1609,16 +1723,35 @@ impl FnCollector<'_> {
             start: span.start().line,
             end: span.end().line,
             bytes: byte_range(self.source, span).unwrap_or((0, 0)),
-            cfg: cfg || self.in_cfg,
+            cfg: has_cfg(attributes) || self.in_cfg,
+            own_body: body
+                .filter(|_| !(self.in_spoken || speaks(attributes)))
+                .and_then(|body| self.own_body(sig, body)),
         });
     }
 
-    /// Visits an item's body with `in_cfg` also set when the item has a `#[cfg]`.
+    fn own_body(&self, sig: &Signature, body: &Block) -> Option<(usize, usize)> {
+        let shown = |span: Span| byte_range(self.source, span);
+        let read = match &sig.output {
+            ReturnType::Type(_, _, _, ty) => {
+                let text = shown(ty.span()).map_or("impl", |(from, to)| &self.source[from..to]);
+                text.split(|c: char| c != '_' && !c.is_alphanumeric())
+                    .any(|word| word == "impl")
+            }
+            ReturnType::Default => false,
+        };
+        let spec = matches!(sig.mode, FnMode::Spec(_) | FnMode::SpecChecked(_));
+        let private = !(read || spec || sig.constness.is_some() || sig.asyncness.is_some());
+        private.then(|| shown(body.span())).flatten()
+    }
+
+    /// Visits an item's body with `in_cfg` also set when the item has a `#[cfg]`, and `in_spoken` when it has an attribute that is not [`QUIET`].
     fn with_cfg(&mut self, attributes: &[verus_syn::Attribute], body: impl FnOnce(&mut Self)) {
-        let outer = self.in_cfg;
+        let outer = (self.in_cfg, self.in_spoken);
         self.in_cfg |= has_cfg(attributes);
+        self.in_spoken |= speaks(attributes);
         body(self);
-        self.in_cfg = outer;
+        (self.in_cfg, self.in_spoken) = outer;
     }
 
     fn visit_verus_tokens(&mut self, tokens: &proc_macro2::TokenStream) -> bool {
@@ -1643,9 +1776,10 @@ impl<'ast> Visit<'ast> for FnCollector<'_> {
         let owner = self.owner.take();
         self.push(
             node.span(),
-            node.sig.ident.to_string(),
+            &node.sig,
+            Some(&node.block),
             false,
-            has_cfg(&node.attrs),
+            &node.attrs,
         );
         self.with_cfg(&node.attrs, |s| visit::visit_item_fn(s, node));
         self.owner = owner;
@@ -1676,21 +1810,17 @@ impl<'ast> Visit<'ast> for FnCollector<'_> {
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
-        self.push(
-            node.span(),
-            node.sig.ident.to_string(),
-            true,
-            has_cfg(&node.attrs),
-        );
+        self.push(node.span(), &node.sig, Some(&node.block), true, &node.attrs);
         self.with_cfg(&node.attrs, |s| visit::visit_impl_item_fn(s, node));
     }
 
     fn visit_trait_item_fn(&mut self, node: &'ast verus_syn::TraitItemFn) {
         self.push(
             node.span(),
-            node.sig.ident.to_string(),
+            &node.sig,
+            node.default.as_ref(),
             true,
-            has_cfg(&node.attrs),
+            &node.attrs,
         );
         self.with_cfg(&node.attrs, |s| visit::visit_trait_item_fn(s, node));
     }
