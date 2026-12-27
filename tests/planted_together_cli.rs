@@ -6,9 +6,12 @@ use std::path::Path;
 use std::process::Command;
 
 /// `verus.sh CONTROL --verify-module M..`: writes down what it was asked, then refuses, in the modules it was asked for, each file that holds a planted `2`
-/// at its line. A planted `3` is refused in `lib.rs`, another function than its own; a `4` reaches the solver's limit; a `5` does not compile. A `1 + 0` is harmless.
+/// at its line. A planted `3` is refused in `lib.rs`, another function than its own; a `4` reaches the solver's limit; a `5` does not compile. A `1 + 0` is harmless,
+/// but is refused too while another file calls `g` where it did not: as when both functions come to stand in one circle of calls.
 const VERUS: &str = r#"echo "$@" >> $CARGO_TARGET_DIR/ran.log; shift; n=0
 while [ $# -gt 0 ]; do f=app/src/$2.rs; shift 2
+  grep -q '{ 1 + 0 }' $f && grep -q '{ g() }' app/src/*.rs && { n=$((n+1)); echo "error: decreases not satisfied at call"; echo " --> $f:1:1"; echo; }
+  grep -q '{ g() }' $f && { n=$((n+1)); echo "error: postcondition not satisfied"; echo " --> $f:1:1"; echo; }
   grep -q '{ 5 }' $f && { echo "error[E0308]: mismatched types"; echo " --> $f:1:1"; exit 101; }
   grep -q '{ 2 }' $f && { n=$((n+1)); echo "error: postcondition not satisfied"; echo " --> $f:1:1"; echo; }
   grep -q '{ 3 }' $f && { n=$((n+1)); echo "error: assertion failed"; echo " --> app/src/lib.rs:5:1"; echo; }
@@ -168,6 +171,53 @@ fn one_that_is_not_refused_is_asked_alone_and_survives() {
         asked[1..].iter().all(|line| line.starts_with("mut-b ")),
         "{asked:?}"
     );
+}
+
+/// The one way by which a control that nothing refuses alone could be called refused beside another: the other calls what its function did not call, and so upsets
+/// its neighbour. Such a control shares no run.
+#[test]
+fn one_that_only_its_neighbour_upsets_is_not_called_refused() {
+    let dir = project(&[("a", "g()"), ("b", "1 + 0"), ("c", "2")]);
+    let (ok, text, outcomes, asked) = run(dir.path(), &["--together"]);
+    assert!(!ok, "{text}");
+    let wanted = [
+        ("mut-a", "killed-by-proof"),
+        ("mut-b", "survived"),
+        ("mut-c", "killed-by-proof"),
+    ];
+    assert_eq!(said(&outcomes), wanted, "{text}");
+    assert_eq!(
+        asked[0], "together --verify-module b --verify-module c",
+        "the one that calls is not beside them"
+    );
+    // Control of the stand-in: planted together, both would lie at their places.
+    fs::write(
+        dir.path().join("app/src/a.rs"),
+        "pub fn f() -> u64 { g() }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("app/src/b.rs"),
+        "pub fn f() -> u64 { 1 + 0 }\n",
+    )
+    .unwrap();
+    let mut both = Command::new("sh");
+    both.args([
+        "verus.sh",
+        "x",
+        "--verify-module",
+        "a",
+        "--verify-module",
+        "b",
+    ])
+    .current_dir(dir.path());
+    let both = both
+        .env("CARGO_TARGET_DIR", dir.path().join("build"))
+        .output()
+        .unwrap();
+    let both = String::from_utf8_lossy(&both.stdout).into_owned();
+    let at = |file: &str| both.contains(&format!("--> app/src/{file}.rs:1:1"));
+    assert!(at("a") && at("b") && both.contains(", 2 errors"), "{both}");
 }
 
 #[test]

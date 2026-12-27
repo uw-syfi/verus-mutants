@@ -1,18 +1,22 @@
 //! Which planted controls can be asked in one Verus run. Verus proves each function against the contracts of the others, so a change in the body of one
-//! function is in that function's proof and in no other. A run plants one control a module at most, and every refusal has to lie at the place of exactly
+//! function is in that function's proof and in no other. One way is left: functions that reach each other by calls are proved to end together, so a new call
+//! could draw a neighbour into its circle, and the neighbour's proof would fail for it. So a change names nothing that its function did not name before: the
+//! calls of a run are at most those of the clean text. A run plants one control a module at most, and every refusal has to lie at the place of exactly
 //! one of them (`oracle::together`); else each is asked alone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::discover::{functions, functions_kept, only_functions, FnSpan};
 use crate::edits;
+use crate::find;
 use crate::model::{Mutant, RefusedBy};
 use crate::modules;
 use crate::site::{named, Site};
 
 /// Whether `control`, whose site is in the Verus module `module` of its own package, may be planted beside controls of other modules: a proof has to refuse it,
-/// and all it changes is the body of the function that has to be refused, which no other proof reads, or it plants that function. In doubt it may not.
+/// and all it changes is the body of the function that has to be refused, which no other proof reads, with no
+/// name that was not in that function; or it plants that function, which nobody calls. In doubt it may not.
 pub fn may(root: &Path, control: &Mutant, module: &str) -> bool {
     let site = control.oracle.expected_pattern.as_deref();
     let Some(site) = site.and_then(Site::parse) else {
@@ -62,10 +66,84 @@ fn own(control: &Mutant, site: &Site, clean: &str) -> bool {
         };
         from < start && end < to && !before.iter().any(nested)
     };
-    control.edits.iter().all(|edit| edit.replace.is_some())
+    let known = &clean[function.bytes.0..function.bytes.1];
+    let old =
+        |edit: &crate::model::Edit| edit.replace.is_some() && names_nothing_new(&edit.with, known);
+    control.edits.iter().all(old)
         && places.iter().all(|(_, start, end)| within(*start, *end))
         && before.len() == planted.len()
         && before.iter().zip(&planted).all(|(a, b)| same(a, b))
+}
+
+/// The words of Rust and Verus that name nothing, and the constructors of the prelude.
+const PLAIN: &[&str] = &[
+    "Err",
+    "None",
+    "Ok",
+    "Some",
+    "_",
+    "as",
+    "assert",
+    "assume",
+    "bool",
+    "break",
+    "by",
+    "char",
+    "continue",
+    "decreases",
+    "else",
+    "ensures",
+    "exists",
+    "false",
+    "for",
+    "forall",
+    "ghost",
+    "i128",
+    "i16",
+    "i32",
+    "i64",
+    "i8",
+    "if",
+    "implies",
+    "in",
+    "int",
+    "invariant",
+    "is",
+    "isize",
+    "let",
+    "loop",
+    "match",
+    "move",
+    "mut",
+    "nat",
+    "proof",
+    "ref",
+    "requires",
+    "return",
+    "tracked",
+    "true",
+    "u128",
+    "u16",
+    "u32",
+    "u64",
+    "u8",
+    "usize",
+    "while",
+];
+
+/// Whether every name in `text` stands in `known` too. A name in a string counts for none; a text that cannot be read has new ones.
+fn names_nothing_new(text: &str, known: &str) -> bool {
+    let words = |of: &str| -> Option<BTreeSet<String>> {
+        let tokens = find::token_ranges(of).ok()?;
+        let texts = tokens.into_iter().map(|(from, to)| &of[from..to]);
+        let name = |word: &&str| word.starts_with(|c: char| c == '_' || c.is_alphabetic());
+        Some(texts.filter(name).map(str::to_owned).collect())
+    };
+    let (Some(new), Some(old)) = (words(text), words(known)) else {
+        return false;
+    };
+    let is_old = |word: &String| old.contains(word) || PLAIN.contains(&word.as_str());
+    new.iter().all(is_old)
 }
 
 /// `controls`, each with its module, in runs of one a module: the first of every module, the second, and so on.
@@ -214,6 +292,21 @@ mod tests {
                 "a type that the body decides",
                 "many",
                 vec![replace(Some("many"), "|| ()", "|| {}")],
+            ),
+            (
+                "a call that its function did not have",
+                "go",
+                vec![replace(Some("go"), "let y = x;", "let y = told(x);")],
+            ),
+            (
+                "another function as a value",
+                "go",
+                vec![replace(Some("go"), "let y = x;", "let y = many;")],
+            ),
+            (
+                "a macro",
+                "go",
+                vec![replace(Some("go"), "let y = x;", "let y = x; go_on!();")],
             ),
             (
                 "a constant's value",

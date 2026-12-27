@@ -489,7 +489,8 @@ jobs do not each repeat the whole listing. List once before them: `list --plante
 
 `run --planted-only --together` plants several controls in one Verus run. Verus proves each function against the contracts of the others, so a change
 in the body of one function is in that function's proof alone. A control may share a run when a proof has to refuse it, it is kept outside the source, and all it changes is
-the body of the function that is its site (no spec function, no `const fn`, none whose type is `impl ..`), or it plants that function next to another. One run has
+the body of the function that is its site (no spec function, no `const fn`, none whose type is `impl ..`), with no name that was not in that function, or it
+plants that function next to another. The names matter for calls: functions that reach each other are proved to end together, so a new call could upset a neighbour. One run has
 one control a module at most, and verifies these modules with the `scoped_command`, its module flag given once for each. A control counts as refused there only
 when Verus verified the program and every error lies at the site of exactly one of the run's controls. If one error does not, the run speaks for none
 of them. Every control that such a run did not refuse is asked alone, as without the flag: so no control survives, and none is refused
