@@ -70,22 +70,57 @@ fn set_feature_prefix(
     Ok(())
 }
 
-pub fn list(
-    manifest: &Path,
-    json: bool,
-    redundancy: bool,
-    feature_prefix: Option<&str>,
-    selected_packages: &[String],
-    selection: Selection,
-    none_new_inside: Option<&str>,
-) -> Result<()> {
+pub struct ListOptions<'a> {
+    pub manifest: &'a Path,
+    pub json: bool,
+    pub redundancy: bool,
+    pub feature_prefix: Option<&'a str>,
+    pub selected_packages: &'a [String],
+    pub selection: Selection,
+    /// `--none-new-inside`: refuse a planted control in the source that was not there at the merge base with this Git revision.
+    pub none_new_inside: Option<&'a str>,
+    /// `--together`: say which planted controls share a run.
+    pub together: bool,
+    /// `--planted-profile`: the profile of the run that `together` speaks of.
+    pub planted_profile: Option<&'a str>,
+}
+
+pub fn list(options: ListOptions<'_>) -> Result<()> {
+    let ListOptions {
+        manifest,
+        json,
+        redundancy,
+        feature_prefix,
+        selected_packages,
+        selection,
+        none_new_inside,
+        together,
+        planted_profile,
+    } = options;
     let mut loaded = config::load(manifest)?;
     enable_redundancy(&mut loaded, redundancy, &[]);
     set_feature_prefix(&mut loaded, feature_prefix, selection)?;
+    if let Some(name) = planted_profile {
+        loaded.config.planted_features.select_profile(name)?;
+    }
+    anyhow::ensure!(
+        !together || by_module(&loaded.config),
+        "--together: no control can share a run, since no scoped_command with {{site_module}} is set; if a profile has it, name it by --planted-profile"
+    );
     let mut mutants = discover_since(&loaded, selection, none_new_inside, None)?;
     check_before_reveals(&loaded)?;
     retain_packages(&mut mutants, &loaded.root, selected_packages)?;
-    report::print_list(&mutants, json)
+    let mut turns = BTreeMap::new();
+    if together {
+        let (packages, _) = sharing(&loaded.root, mutants.clone(), &loaded.config);
+        for (turn, controls) in packages
+            .values()
+            .flat_map(|shared| shared.iter().enumerate())
+        {
+            turns.extend(controls.iter().map(|(_, c)| (c.id.clone(), turn + 1)));
+        }
+    }
+    report::print_list(&mutants, json, &turns)
 }
 
 /// Keeps the mutants of `selected` packages (all when empty). Every name must
@@ -1158,6 +1193,45 @@ fn execute_planted(
     Ok(results)
 }
 
+/// Whether the planted controls have a command that verifies the module of a control's site.
+fn by_module(config: &config::Config) -> bool {
+    let mut scoped = config.planted_features.scoped_command.iter();
+    scoped.any(|part| part.contains("{site_module}"))
+}
+
+/// Controls with the Verus module of each, planted in one run.
+type Turn = Vec<(String, Mutant)>;
+
+/// The controls of `mutants` that share a run, by package and then by run, two or more in each; and those that are asked alone: they may not share, or none is
+/// left to share with.
+fn sharing(
+    root: &Path,
+    mutants: Vec<Mutant>,
+    config: &config::Config,
+) -> (BTreeMap<String, Vec<Turn>>, Vec<Mutant>) {
+    let by_module = by_module(config);
+    let mut alone = Vec::new();
+    let mut packages: BTreeMap<String, Turn> = BTreeMap::new();
+    for mutant in mutants {
+        match oracle::site_module(&mutant).filter(|_| by_module) {
+            Some(module) if together::may(root, &mutant, &module) => {
+                let package = packages.entry(mutant.package.clone()).or_default();
+                package.push((module, mutant));
+            }
+            _ => alone.push(mutant),
+        }
+    }
+    let mut shared = BTreeMap::new();
+    for (package, controls) in packages {
+        let (turns, single): (Vec<_>, Vec<_>) = together::rounds(controls)
+            .into_iter()
+            .partition(|turn| turn.len() > 1);
+        alone.extend(single.into_iter().flatten().map(|(_, control)| control));
+        shared.insert(package, turns);
+    }
+    (shared, alone)
+}
+
 /// `--together`: the controls that may share a run (`together::may`) in runs of one a module, each package's after its baseline. The results of those that such
 /// a run judged, and the controls that have to be asked alone: those that may not share, those without another beside them, all of a run that speaks for none
 /// (`oracle::together`), and each that its run did not refuse. So a run of several never says that a control survives, and only a refusal at the control's own
@@ -1172,26 +1246,11 @@ fn execute_together(
 ) -> Result<(Vec<MutantResult>, Vec<Mutant>)> {
     let planted = &config.planted_features;
     let log_root = root.join("target/verus-mutants/logs");
-    let (mut results, mut alone) = (Vec::new(), Vec::new());
-    let mut packages: BTreeMap<String, Vec<(String, Mutant)>> = BTreeMap::new();
-    let mut scoped = planted.scoped_command.iter();
-    let by_module = scoped.any(|part| part.contains("{site_module}"));
-    for mutant in mutants {
-        match oracle::site_module(&mutant).filter(|_| by_module) {
-            Some(module) if together::may(root, &mutant, &module) => {
-                let package = packages.entry(mutant.package.clone()).or_default();
-                package.push((module, mutant));
-            }
-            _ => alone.push(mutant),
-        }
-    }
-    for (package, controls) in packages {
-        for (turn, round) in together::rounds(controls).into_iter().enumerate() {
-            let (modules, group): (Vec<String>, Vec<Mutant>) = round.into_iter().unzip();
-            if group.len() < 2 {
-                alone.extend(group);
-                continue;
-            }
+    let mut results = Vec::new();
+    let (packages, mut alone) = sharing(root, mutants, config);
+    for (package, turns) in packages {
+        for (turn, group) in turns.into_iter().enumerate() {
+            let (modules, group): (Vec<String>, Vec<Mutant>) = group.into_iter().unzip();
             if clean.insert(package.clone()) {
                 planted_baseline(root, target, &group[0], config, &log_root)?;
             }

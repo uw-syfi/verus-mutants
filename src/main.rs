@@ -183,6 +183,12 @@ struct ListArgs {
     /// Refuse a planted control in the source that was not there at the merge base with REF: a new one stands outside it.
     #[arg(long, value_name = "REF", requires = "planted_only")]
     none_new_inside: Option<String>,
+    /// Say of each planted control that would share a run with others (`run --together`) in which run of its package: `turn`, from 1.
+    #[arg(long, requires_all = ["planted_only", "json"])]
+    together: bool,
+    /// The `--planted-profile` of the run that `--together` speaks of: its commands say whether controls can share one.
+    #[arg(long, value_name = "NAME", requires = "together")]
+    planted_profile: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -300,22 +306,26 @@ fn main() -> Result<()> {
             let ListArgs {
                 common,
                 none_new_inside,
+                together,
+                planted_profile,
             } = args;
-            runner::list(
-                &common.manifest_path,
-                common.json,
-                common.redundancy,
-                common.feature_prefix.as_deref(),
-                &common.packages,
-                if common.planted_only {
+            runner::list(runner::ListOptions {
+                manifest: &common.manifest_path,
+                json: common.json,
+                redundancy: common.redundancy,
+                feature_prefix: common.feature_prefix.as_deref(),
+                selected_packages: &common.packages,
+                selection: if common.planted_only {
                     runner::Selection::PlantedOnly
                 } else if common.manual_only {
                     runner::Selection::ManualOnly
                 } else {
                     runner::Selection::All
                 },
-                none_new_inside.as_deref(),
-            )
+                none_new_inside: none_new_inside.as_deref(),
+                together,
+                planted_profile: planted_profile.as_deref(),
+            })
         }
         Command::ConvertPlanted(args) => {
             let mut ids: std::collections::BTreeSet<String> = args.mutants.into_iter().collect();

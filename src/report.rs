@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -6,9 +7,16 @@ use anyhow::{Context, Result};
 
 use crate::model::{Mutant, Outcome, PlainResult, PlainSummary, RunSummary, Verdict};
 
-pub fn print_list(mutants: &[Mutant], json: bool) -> Result<()> {
+/// `turns`: the run of its package that each control shares with others, by its id; the others have no `turn`.
+pub fn print_list(mutants: &[Mutant], json: bool, turns: &BTreeMap<String, usize>) -> Result<()> {
     if json {
-        println!("{}", serde_json::to_string_pretty(mutants)?);
+        let mut list = serde_json::to_value(mutants)?;
+        for item in list.as_array_mut().into_iter().flatten() {
+            if let Some(turn) = item["id"].as_str().and_then(|id| turns.get(id)) {
+                item["turn"] = (*turn).into();
+            }
+        }
+        println!("{}", serde_json::to_string_pretty(&list)?);
     } else {
         for mutant in mutants {
             println!(
