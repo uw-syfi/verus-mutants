@@ -2,28 +2,68 @@
 //! of its crate. A file's path does not say it: `#[path = "x.rs"]` mounts a
 //! file under any parent, and the crate root has no name at all.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use verus_syn::{Expr, ExprLit, Item, Lit, Meta};
 
 use crate::gate;
+use crate::parallel;
 
 /// The module path of `file` below its crate root (`a::b`), empty for the
 /// root itself. `None` when no `mod` declaration reached from `src/lib.rs` or
 /// `src/main.rs` mounts it (or a file on the way does not parse).
 pub fn mounted_at(file: &Path) -> Option<String> {
-    let src = file
-        .ancestors()
-        .skip(1)
-        .find(|dir| dir.file_name().is_some_and(|name| name == "src"))?;
     let wanted = file.canonicalize().ok()?;
-    ["lib.rs", "main.rs"]
-        .iter()
+    roots(src_of(file)?).find_map(|root| find(&root, &wanted))
+}
+
+/// The nearest directory `src` above `file`.
+fn src_of(file: &Path) -> Option<&Path> {
+    file.ancestors()
+        .skip(1)
+        .find(|dir| dir.file_name().is_some_and(|name| name == "src"))
+}
+
+/// The crate roots in the directory `src`, in the order in which [`mounted_at`] asks them.
+fn roots(src: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    let roots = ["lib.rs", "main.rs"].into_iter();
+    roots
         .map(|root| src.join(root))
         .filter(|root| root.is_file())
-        .find_map(|root| find(&root, &wanted))
+}
+
+/// What [`mounted_at`] says of every file of some crates, each crate read once.
+#[derive(Default)]
+pub struct Mounts(BTreeMap<PathBuf, String>);
+
+impl Mounts {
+    /// Of the crates that hold `files`.
+    pub fn of<'f>(files: impl IntoIterator<Item = &'f Path>) -> Mounts {
+        let crates: BTreeSet<&Path> = files.into_iter().filter_map(src_of).collect();
+        let crates: Vec<&Path> = crates.into_iter().collect();
+        let read = |src: &&Path| {
+            let mut mounts = Vec::new();
+            for root in roots(src) {
+                walk(&root, false, |real, path| {
+                    mounts.push((real.to_path_buf(), path.join("::")));
+                    true
+                });
+            }
+            mounts
+        };
+        let mut all = BTreeMap::new();
+        for (file, module) in parallel::map(&crates, read).into_iter().flatten() {
+            // A file that is mounted twice has its first place, as `mounted_at` says.
+            all.entry(file).or_insert(module);
+        }
+        Mounts(all)
+    }
+
+    pub fn at(&self, file: &Path) -> Option<&str> {
+        self.0.get(&file.canonicalize().ok()?).map(String::as_str)
+    }
 }
 
 /// A file still to read: where it is, the directory its plain `mod x;` files
@@ -279,6 +319,8 @@ mod tests {
             ("src/stray.rs", ""),
         ]);
         let at = |name: &str| mounted_at(&dir.path().join(name));
+        // The crate read once says the same.
+        let mounts = Mounts::of([dir.path().join("src/old/deep.rs").as_path()]);
         for (file, module) in [
             ("src/lib.rs", ""),
             ("src/a/mod.rs", "a"),
@@ -294,6 +336,7 @@ mod tests {
             ("src/theorem/plain.rs", "theorem::premises::compose::plain"),
         ] {
             assert_eq!(at(file).as_deref(), Some(module), "{file}");
+            assert_eq!(mounts.at(&dir.path().join(file)), Some(module), "{file}");
         }
         let sources = sources(dir.path());
         let has = |set: &BTreeSet<PathBuf>, name: &str| {
@@ -304,6 +347,7 @@ mod tests {
         assert!(!has(&sources.mounted, "src/stray.rs"));
         assert_eq!(library(&dir.path().join("src/lib.rs")), sources.mounted);
         assert_eq!(at("src/stray.rs"), None);
+        assert_eq!(mounts.at(&dir.path().join("src/stray.rs")), None);
         assert_eq!(at("src/missing.rs"), None);
     }
 }

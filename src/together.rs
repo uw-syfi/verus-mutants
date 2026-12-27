@@ -12,13 +12,13 @@ use std::path::Path;
 use crate::discover::{functions, functions_kept, reach, FnSpan};
 use crate::edits;
 use crate::model::{Edit, Mutant, RefusedBy};
-use crate::modules;
+use crate::modules::Mounts;
 use crate::site::{named, Site};
 
-/// Whether `control`, whose site is in the Verus module `module` of its own package, may be planted beside controls of other modules: a proof has to refuse it,
+/// Whether `control`, whose site is in the Verus module `module` of its own package (whose crate `mounts` holds), may be planted beside controls of other modules: a proof has to refuse it,
 /// and all it does is to change the body of the function that has to be refused, which no other proof reads, and that body reaches nothing that it did not
 /// reach. In doubt it may not.
-pub fn may(root: &Path, control: &Mutant, module: &str) -> bool {
+pub fn may(root: &Path, control: &Mutant, module: &str, mounts: &Mounts) -> bool {
     let site = control.oracle.expected_pattern.as_deref();
     let Some(site) = site.and_then(Site::parse) else {
         return false;
@@ -28,7 +28,7 @@ pub fn may(root: &Path, control: &Mutant, module: &str) -> bool {
     control.oracle.refused_by == Some(RefusedBy::Proof)
         && !control.edits.is_empty()
         && control.edits.iter().all(here)
-        && modules::mounted_at(&file).as_deref() == Some(module)
+        && mounts.at(&file) == Some(module)
         && std::fs::read_to_string(&file).is_ok_and(|clean| own(control, &site, &clean))
 }
 
@@ -152,7 +152,8 @@ mod tests {
         fs::create_dir_all(dir.path().join("app/src")).unwrap();
         fs::write(dir.path().join("app/src/lib.rs"), "mod a;\n").unwrap();
         fs::write(dir.path().join("app/src/a.rs"), clean).unwrap();
-        may(dir.path(), control, module)
+        let mounts = Mounts::of([dir.path().join("app/src/a.rs").as_path()]);
+        may(dir.path(), control, module, &mounts)
     }
 
     fn asked(module: &str, control: &Mutant) -> bool {

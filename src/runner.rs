@@ -18,7 +18,9 @@ use crate::edits;
 use crate::inside;
 use crate::materialize;
 use crate::model::{Mutant, MutantResult, Outcome, PlainResult, PlainSummary, RunSummary, Verdict};
+use crate::modules::Mounts;
 use crate::oracle;
+use crate::parallel;
 use crate::plain;
 use crate::planted;
 use crate::report;
@@ -1212,13 +1214,24 @@ fn sharing(
     let by_module = by_module(config);
     let mut alone = Vec::new();
     let mut packages: BTreeMap<String, Turn> = BTreeMap::new();
-    for mutant in mutants {
-        match oracle::site_module(&mutant).filter(|_| by_module) {
-            Some(module) if together::may(root, &mutant, &module) => {
+    let sites: Vec<PathBuf> = mutants
+        .iter()
+        .filter(|_| by_module)
+        .filter_map(|mutant| crate::site::Site::parse(mutant.oracle.expected_pattern.as_deref()?))
+        .map(|site| root.join(site.file))
+        .collect();
+    let mounts = Mounts::of(sites.iter().map(PathBuf::as_path));
+    let modules = parallel::map(&mutants, |mutant| {
+        let module = oracle::site_module(mutant).filter(|_| by_module)?;
+        together::may(root, mutant, &module, &mounts).then_some(module)
+    });
+    for (mutant, module) in mutants.into_iter().zip(modules) {
+        match module {
+            Some(module) => {
                 let package = packages.entry(mutant.package.clone()).or_default();
                 package.push((module, mutant));
             }
-            _ => alone.push(mutant),
+            None => alone.push(mutant),
         }
     }
     let mut shared = BTreeMap::new();

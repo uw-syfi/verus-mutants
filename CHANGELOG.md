@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.1
+
+- `list --together` and `run --together` read each crate's module tree once, not once a control, and look at the controls on up to 8 cores.
+
 ## 0.18.0
 
 - `list --planted-only --json --together` says of each control that would share a run in which run of its package (`turn`), so a plan that spreads
