@@ -9,6 +9,7 @@ mod discover;
 mod edits;
 mod find;
 mod gate;
+mod imports;
 mod inside;
 mod materialize;
 mod model;

@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use crate::discover::{functions, FnSpan};
+use crate::discover::{functions, functions_kept, FnSpan};
 
 /// An expected refusal site: a workspace-relative `.rs` file and a function
 /// in it, by name or as `Type::method`.
@@ -42,14 +42,18 @@ impl Site {
     pub fn check(&self, root: &Path) -> Result<(), String> {
         let source = std::fs::read_to_string(root.join(&self.file))
             .map_err(|error| format!("{}: cannot read {}: {error}", self, self.file))?;
-        self.check_in(&source)
+        self.is_in(functions_kept(&source).as_deref().map(Vec::as_slice))
     }
 
     /// The same check in `source`, the text of the site's file.
     pub fn check_in(&self, source: &str) -> Result<(), String> {
-        let fns =
-            functions(source).ok_or_else(|| format!("{self}: {} does not parse", self.file))?;
-        named(&fns, &self.function)
+        self.is_in(functions(source).as_deref())
+    }
+
+    /// The same check among `fns`, the functions of the site's file.
+    fn is_in(&self, fns: Option<&[FnSpan]>) -> Result<(), String> {
+        let fns = fns.ok_or_else(|| format!("{self}: {} does not parse", self.file))?;
+        named(fns, &self.function)
             .map(|_| ())
             .map_err(|why| format!("{self}: {why}"))
     }

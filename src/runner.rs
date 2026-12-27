@@ -81,7 +81,7 @@ pub fn list(
     let mut loaded = config::load(manifest)?;
     enable_redundancy(&mut loaded, redundancy, &[]);
     set_feature_prefix(&mut loaded, feature_prefix, selection)?;
-    let mut mutants = discover_since(&loaded, selection, none_new_inside)?;
+    let mut mutants = discover_since(&loaded, selection, none_new_inside, None)?;
     check_before_reveals(&loaded)?;
     retain_packages(&mut mutants, &loaded.root, selected_packages)?;
     report::print_list(&mutants, json)
@@ -245,7 +245,10 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     }
     let root = &loaded.root;
     let accepted = baseline.map(baseline::load).transpose()?;
-    let mut mutants = discover_all(&loaded, selection)?;
+    // A run that names its planted controls is one part of a listed whole: it asks nothing about the others.
+    let named: BTreeSet<&str> = selected_ids.iter().map(String::as_str).collect();
+    let only = (selection == Selection::PlantedOnly && !named.is_empty()).then_some(&named);
+    let mut mutants = discover_since(&loaded, selection, None, only)?;
     // An operator is known if it finds a mutant anywhere in the workspace: a selected package
     // or file where it finds none is an empty selection, not a misspelt operator.
     let known_operators: BTreeSet<String> = mutants.iter().map(|m| m.operator.clone()).collect();
@@ -1718,14 +1721,16 @@ fn check_before_reveals(loaded: &config::LoadedConfig) -> Result<()> {
 }
 
 fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<Vec<Mutant>> {
-    discover_since(loaded, selection, None)
+    discover_since(loaded, selection, None, None)
 }
 
-/// `none_new_inside`: a commit since which no planted control may have come into the source.
+/// `none_new_inside`: a commit since which no planted control may have come into the source. `only`: of the planted
+/// controls, find and judge these ids alone (`planted::controls`).
 fn discover_since(
     loaded: &config::LoadedConfig,
     selection: Selection,
     none_new_inside: Option<&str>,
+    only: Option<&BTreeSet<&str>>,
 ) -> Result<Vec<Mutant>> {
     let manual_only = selection == Selection::ManualOnly;
     let automatic = matches!(selection, Selection::All | Selection::AutomaticOnly);
@@ -1747,23 +1752,25 @@ fn discover_since(
         Vec::new()
     };
     if let (true, Some(prefix)) = (planted, prefix) {
-        let (found, inside) = planted::controls(
+        let controls = planted::controls(
             &loaded.root,
             &packages,
             prefix,
             &loaded.config.planted_features,
+            only,
         )?;
         planted::check_sites(
             &loaded.root,
             &packages,
-            &found,
+            &controls,
             &loaded.config.planted_features,
             &loaded.config.include,
+            only,
         )?;
         if let Some(since) = none_new_inside {
-            inside::none_new(loaded, &packages, &found, &inside, since)?;
+            inside::none_new(loaded, &packages, &controls.found, &controls.inside, since)?;
         }
-        mutants.extend(found);
+        mutants.extend(controls.found);
     }
     if automatic {
         let verified: Vec<_> = packages

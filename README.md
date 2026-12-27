@@ -71,6 +71,7 @@ src/gate.rs         what the build of the tests holds: parser and cfgs
 src/plain.rs        the `plain` campaign's files, shares and draw
 src/suites.rs       test suites asked about one edit of plain code
 src/planted.rs      planted controls: the checks of `list` and their diff scope
+src/imports.rs      names that a planted text imports twice
 src/controls.rs     the form of a planted control in the source
 src/slots.rs        Cargo's fingerprint slots: one command at a time, no replay
 src/site.rs         where a planted control was refused, and its expected site
@@ -477,6 +478,13 @@ with = 'let r = true;'                # empty: the text is taken out
 Instead of `replace` (and `fn`), `before = "f"` or `after = "f"` puts `with` next to the item of the function `f`: a planted function,
 which may be the expected site itself. An entry may hold several `edit` tables; all places are found in the clean text. A place that is
 gone, or found twice, is an error with the control's name in `list` and `run`: a change of the source never makes a control do nothing.
+
+A control that imports a name that is there already is refused in `list` and `run` by its name, with both lines: the compiler stops at the
+`use`, so the run would be red and no proof asked. There already is a `use` of that name, or a type or trait so named, in the same module or
+block of the build that Verus checks. `compile` does not see such a `use` behind `verus_keep_ghost`. This holds for a control behind the cfg too.
+
+A `run --planted-only` with `--mutant ID` finds and judges the controls it names and no other, so that the parts of a run that is spread over
+jobs do not each repeat the whole listing. List once before them: `list --planted-only` judges every control.
 
 The edits of a control stand in one library: its own package's, or that of a package its own depends on (the id names the package that has to
 refuse it). In the second case the planted text is in every build between the two, so such a control builds in a target directory of its own

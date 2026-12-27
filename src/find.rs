@@ -8,7 +8,8 @@
 //! (its attributes, signature, contract and body) count; the same text
 //! elsewhere in the file is neither matched nor edited.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::discover::{functions, functions_kept, parse_error};
 use crate::site::named;
@@ -143,6 +144,20 @@ fn tokens(text: &str) -> Result<Vec<Token>, String> {
     Ok(found)
 }
 
+/// [`tokens`] of a clean source file, read once however many controls edit it.
+fn tokens_kept(text: &str) -> Result<Arc<Vec<Token>>, String> {
+    type Kept = HashMap<String, Result<Arc<Vec<Token>>, String>>;
+    static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
+    let kept = || KEPT.lock().expect("a reader panicked");
+    if let Some(known) = kept().get(text) {
+        return known.clone();
+    }
+    // Two threads may read one text side by side; both read the same.
+    let found = tokens(text).map(Arc::new);
+    kept().insert(text.to_owned(), found.clone());
+    found
+}
+
 /// The end of the literal quoted by `quote` that opens at `open`, honoring
 /// backslash escapes.
 fn quoted_end(text: &str, open: usize, quote: char) -> Option<usize> {
@@ -178,7 +193,7 @@ fn occurrences(
     if wanted.is_empty() {
         return Err("has a replace text with no tokens".into());
     }
-    let have = tokens(source).map_err(|why| format!("has a file that does not lex: {why}"))?;
+    let have = tokens_kept(source).map_err(|why| format!("has a file that does not lex: {why}"))?;
     let text = |t: &Token, of: &str| of[t.start..t.end].to_owned();
     let wanted: Vec<String> = wanted.iter().map(|t| text(t, find)).collect();
     let inside = |t: &Token| {
@@ -311,14 +326,22 @@ pub fn token_ranges(text: &str) -> Result<Vec<(usize, usize)>, String> {
 
 /// Whether two texts are the same Rust tokens: whitespace and comments do not count.
 pub fn same_tokens(a: &str, b: &str) -> Result<bool, String> {
-    let texts = |of: &str| -> Result<Vec<String>, String> {
-        let tokens = tokens(of).map_err(|why| format!("has a text that does not lex: {why}"))?;
-        Ok(tokens
-            .iter()
-            .map(|t| of[t.start..t.end].to_owned())
-            .collect())
-    };
-    Ok(texts(a)? == texts(b)?)
+    same(a, &tokens(a).map_err(no_lex)?, b)
+}
+
+/// [`same_tokens`] of a clean source file, whose tokens are kept, and a planted text of it.
+pub fn same_as_clean(clean: &str, planted: &str) -> Result<bool, String> {
+    same(clean, &tokens_kept(clean).map_err(no_lex)?, planted)
+}
+
+fn same(a: &str, left: &[Token], b: &str) -> Result<bool, String> {
+    let right = tokens(b).map_err(no_lex)?;
+    let texts = left.iter().map(|t| &a[t.start..t.end]);
+    Ok(texts.eq(right.iter().map(|t| &b[t.start..t.end])))
+}
+
+fn no_lex(why: String) -> String {
+    format!("has a text that does not lex: {why}")
 }
 
 /// Where a manual mutant's replace text `find` occurs in `source`: inside the

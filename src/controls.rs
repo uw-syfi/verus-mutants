@@ -21,6 +21,8 @@ pub struct Naming<'a> {
 pub struct Found {
     pub names: Vec<(usize, String)>,
     pub code: Vec<String>,
+    /// For each of `names`, whether a `use` is in what it switches.
+    pub imports: Vec<bool>,
     pub faults: Vec<(usize, String)>,
 }
 
@@ -74,6 +76,9 @@ impl Reader<'_> {
                     }
                     let new = &self.found.names[self.found.code.len()..];
                     let code = switched(&tokens[at + 1..]);
+                    let imports = !new.is_empty() && has_use(code);
+                    let new_imports = new.iter().map(|_| imports);
+                    self.found.imports.extend(new_imports);
                     let code: Vec<_> = new.iter().map(|(_, name)| unnamed(code, name)).collect();
                     self.found.code.extend(code);
                 }
@@ -283,6 +288,13 @@ fn write_unnamed(
 
 fn trees(tokens: TokenStream) -> Vec<TokenTree> {
     tokens.into_iter().collect()
+}
+
+fn has_use(tokens: &[TokenTree]) -> bool {
+    tokens.iter().any(|token| match token {
+        TokenTree::Group(group) => has_use(&trees(group.stream())),
+        token => is_ident(token, "use"),
+    })
 }
 
 fn is_punct(token: &TokenTree, c: char) -> bool {

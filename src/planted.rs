@@ -16,9 +16,13 @@ use crate::cargo::{self, WorkspacePackage};
 use crate::config::PlantedFeaturesConfig;
 use crate::controls::{self, Found, Naming};
 use crate::edits;
-use crate::model::{Campaign, Mutant, OracleKind, OracleSpec};
+use crate::find;
+use crate::gate::Build;
+use crate::imports;
+use crate::model::{Campaign, Edit, Mutant, OracleKind, OracleSpec};
 use crate::modules;
 use crate::parallel;
+use crate::site::Site;
 use crate::slots::SWITCH;
 
 /// The operator name of every planted mutant.
@@ -44,32 +48,84 @@ pub fn mutants(
     prefix: &str,
     config: &PlantedFeaturesConfig,
 ) -> Result<Vec<Mutant>> {
-    Ok(controls(root, packages, prefix, config)?.0)
+    Ok(controls(root, packages, prefix, config, None)?.found)
 }
 
 /// What the source holds, by the real path of each file with a control: its package, and the places.
 pub type Inside = BTreeMap<PathBuf, (String, Found)>;
 
-/// The controls as `mutants` gives them, and the places in the source that hold those behind the cfg.
+/// What the source and the expect entries hold.
+#[derive(Default)]
+pub struct Controls {
+    /// The controls as `mutants` gives them.
+    pub found: Vec<Mutant>,
+    /// The places in the source that hold those behind the cfg.
+    pub inside: Inside,
+    /// Of each control kept outside the source, whether its site is one function of its planted text (`Site::check_in`).
+    pub sites: BTreeMap<String, Result<(), String>>,
+}
+
+/// The files of one library, by real path.
+type Library = BTreeSet<PathBuf>;
+
+/// Whether `package` can have one of the controls `only` (`None`: any control).
+fn can_have(package: &WorkspacePackage, only: Option<&BTreeSet<&str>>) -> bool {
+    let start = format!("PF-{}.", package.name);
+    only.is_none_or(|ids| ids.iter().any(|id| id.starts_with(&start)))
+}
+
+/// The controls of `packages`. `only`: these ids alone, for a run that names its controls. The packages that have none of
+/// them are not read, and no other control is planted or judged: the listing before the run did that.
 pub fn controls(
     root: &Path,
     packages: &[WorkspacePackage],
     prefix: &str,
     config: &PlantedFeaturesConfig,
-) -> Result<(Vec<Mutant>, Inside)> {
+    only: Option<&BTreeSet<&str>>,
+) -> Result<Controls> {
     let naming = Naming {
         key: &config.cfg_key,
         prefix,
     };
-    let mut found = Vec::new();
+    let mut controls = Controls::default();
     let mut problems = Vec::new();
-    let mut inside = Inside::new();
-    for package in packages {
-        let names = names(root, package, naming, &mut inside, &mut problems)?;
+    // Every file of a package is read for the cfg, and its library's `mod` declarations are followed once.
+    let asked: Vec<_> = packages.iter().filter(|p| can_have(p, only)).collect();
+    let texts = parallel::map(&asked, |package| {
+        let start = format!("PF-{}.", package.name);
+        let entry = config.expect.keys().any(|id| id.starts_with(&start));
+        let files = sources(&package.root, naming.key)?;
+        let needed = entry || !files.is_empty() || package.features.contains_key(SWITCH);
+        let library = needed.then(|| library(package));
+        anyhow::Ok((files, library))
+    });
+    let mut read = Vec::new();
+    let mut libraries: BTreeMap<&str, Library> = BTreeMap::new();
+    for (package, texts) in asked.into_iter().zip(texts) {
+        let (files, library) = texts?;
+        libraries.extend(library.map(|library| (package.name.as_str(), library)));
+        read.push((package, files));
+    }
+    for (package, files) in read {
+        let library = libraries.get(package.name.as_str());
+        let names = match library {
+            Some(library) => names(
+                root,
+                package,
+                (files, library),
+                naming,
+                &mut controls.inside,
+                &mut problems,
+            )?,
+            None => BTreeSet::new(),
+        };
         let file = relative(root, &package.root.join("Cargo.toml"));
         for name in names {
             // Package names cannot contain `.`, so the id is unambiguous.
             let id = format!("PF-{}.{name}", package.name);
+            if only.is_some_and(|ids| !ids.contains(id.as_str())) {
+                continue;
+            }
             if config
                 .expect
                 .get(&id)
@@ -80,26 +136,99 @@ pub fn controls(
                 ));
                 continue;
             }
-            found.push(control(id, name, &package.name, &file, config));
+            let made = control(id, name, &package.name, &file, config);
+            controls.found.push(made);
         }
         outside(
-            root,
-            packages,
-            package,
-            prefix,
-            config,
-            &mut found,
+            (root, packages, package),
+            (naming, config, only),
+            &mut libraries,
+            &mut controls,
             &mut problems,
-        )?;
+        );
     }
+    twice_inside((root, packages), &controls, naming, &mut problems)?;
     anyhow::ensure!(
         problems.is_empty(),
         "[planted_features] cfg_key {:?}, in the source:\n  {}",
         config.cfg_key,
         problems.join("\n  ")
     );
-    found.sort_by(|a, b| (&a.package, &a.replacement).cmp(&(&b.package, &b.replacement)));
-    Ok((found, inside))
+    let order =
+        |a: &Mutant, b: &Mutant| (&a.package, &a.replacement).cmp(&(&b.package, &b.replacement));
+    controls.found.sort_by(order);
+    Ok(controls)
+}
+
+/// The files of `package`'s library.
+fn library(package: &WorkspacePackage) -> Library {
+    let root = package.library.as_deref();
+    root.map(modules::library).unwrap_or_default()
+}
+
+/// The build in which Verus checks the library of `package`: its default features and the switch, and the cfg of the
+/// control `name` if there is one.
+fn build(package: Option<&WorkspacePackage>, naming: Naming<'_>, name: Option<&str>) -> Build {
+    let mut on: BTreeSet<&str> = BTreeSet::from([SWITCH]);
+    let features = package.map(|p| &p.features);
+    let mut open = vec!["default"];
+    while let Some(feature) = open.pop() {
+        if let Some(more) = features.and_then(|f| f.get(feature)) {
+            if on.insert(feature) {
+                // `dep:x` and `x/y` name no feature of this package.
+                open.extend(more.iter().map(String::as_str));
+            }
+        }
+    }
+    let feature = |name: &str| ("feature".to_owned(), name.to_owned());
+    let cfg = name.map(|name| (naming.key.to_owned(), name.to_owned()));
+    Build {
+        words: vec!["verus_keep_ghost".into()],
+        values: on.into_iter().map(feature).chain(cfg).collect(),
+    }
+}
+
+/// The controls behind the cfg that import a name that is there already, to `problems`.
+fn twice_inside(
+    (root, packages): (&Path, &[WorkspacePackage]),
+    controls: &Controls,
+    naming: Naming<'_>,
+    problems: &mut Vec<String>,
+) -> Result<()> {
+    let real_root = root.canonicalize()?;
+    let mut asked = BTreeSet::new();
+    for (file, (package, found)) in &controls.inside {
+        for ((_, name), imports) in found.names.iter().zip(&found.imports) {
+            let id = format!("PF-{package}.{name}");
+            if *imports && controls.found.iter().any(|c| c.id == id) {
+                asked.insert((file, package, name, id));
+            }
+        }
+    }
+    let asked: Vec<_> = asked.into_iter().collect();
+    let faults = parallel::map(&asked, |(file, package, name, _)| {
+        let text = fs::read_to_string(file).map_err(|error| error.to_string())?;
+        let package = packages.iter().find(|p| p.name == **package);
+        let (off, on) = (
+            build(package, naming, None),
+            build(package, naming, Some(name.as_str())),
+        );
+        imports::twice((&text, &off), (&text, &on))
+    });
+    for ((file, _, _, id), faults) in asked.into_iter().zip(faults) {
+        let shown = relative(&real_root, file);
+        let faults = faults.unwrap_or_else(|why| vec![why]);
+        let named = faults.iter();
+        problems.extend(named.map(|why| format!("control {id}: {}: {why}", shown.display())));
+    }
+    Ok(())
+}
+
+/// Whether the word `use` is in the code of `text`: comments do not count. A text that cannot be read may have it.
+fn imports(text: &str) -> bool {
+    find::token_ranges(text).map_or(true, |found| {
+        found.iter().any(|(a, b)| &text[*a..*b] == "use")
+    })
 }
 
 /// The control `id` of `package`, whose manifest is `file`.
@@ -144,15 +273,24 @@ fn control(
     }
 }
 
+/// The package in whose directory the workspace-relative `file` stands.
+fn owner<'p>(
+    root: &Path,
+    packages: &'p [WorkspacePackage],
+    file: &Path,
+) -> Option<&'p WorkspacePackage> {
+    let file = root.join(file);
+    let around = packages.iter().filter(|p| file.starts_with(&p.root));
+    around.max_by_key(|p| p.root.components().count())
+}
+
 /// The package whose library the edits of `control` change: its own, or one that its own depends on.
 pub fn planted_in<'p>(
     root: &Path,
     packages: &'p [WorkspacePackage],
     control: &Mutant,
 ) -> Option<&'p str> {
-    let file = root.join(&control.edits.first()?.file);
-    let owner = packages.iter().filter(|p| file.starts_with(&p.root));
-    let owner = owner.max_by_key(|p| p.root.components().count())?;
+    let owner = owner(root, packages, &control.edits.first()?.file)?;
     // A file that the package's library takes from elsewhere (`#[path]`) is its own.
     let below = cargo::dependency_closure(packages, &control.package);
     let own = || packages.iter().find(|p| p.name == control.package);
@@ -162,33 +300,41 @@ pub fn planted_in<'p>(
 
 /// The controls of `package` that are kept outside its source: the expect entries with edits. Each edit changes a file of
 /// the library of one package, this one or one it depends on (no control run compiles another file), and every place is
-/// found now, before any build.
-fn outside(
-    root: &Path,
-    packages: &[WorkspacePackage],
-    package: &WorkspacePackage,
-    prefix: &str,
-    config: &PlantedFeaturesConfig,
-    found: &mut Vec<Mutant>,
+/// found now, before any build. The planted text is made once here, and all that is asked of it is asked here: that its
+/// site is one function of it, and that it imports no name twice.
+fn outside<'p>(
+    (root, packages, package): (&Path, &'p [WorkspacePackage], &WorkspacePackage),
+    (naming, config, only): (Naming<'_>, &PlantedFeaturesConfig, Option<&BTreeSet<&str>>),
+    libraries: &mut BTreeMap<&'p str, Library>,
+    controls: &mut Controls,
     problems: &mut Vec<String>,
-) -> Result<()> {
+) {
     let start = format!("PF-{}.", package.name);
     let manifest = relative(root, &package.root.join("Cargo.toml"));
-    let mut libraries: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
     let mut below = None;
     let own = config.expect.iter().filter_map(|(id, entry)| {
         let name = id.strip_prefix(&start)?;
-        (!entry.edits().is_empty()).then_some((id, name, entry))
+        let asked = only.is_none_or(|ids| ids.contains(id.as_str()));
+        (asked && !entry.edits().is_empty()).then_some((id, name, entry))
     });
     let own: Vec<_> = own.collect();
     // Each place is looked for in its whole file, which is most of the time that a listing takes.
-    let misplaced = parallel::map(&own, |(_, _, entry)| {
-        edits::plant(entry.edits(), |file| read(root, file)).err()
+    let judged = parallel::map(&own, |(_, _, entry)| {
+        let planted = edits::plant(entry.edits(), |file| read(root, file))?;
+        let site = Site::parse(entry.site()).map(|site| {
+            match planted.get(Path::new(&site.file)) {
+                // A control may plant the very function that must refuse.
+                Some(text) => site.check_in(text),
+                None => site.check(root),
+            }
+        });
+        Ok::<_, String>((site, twice(root, packages, entry.edits(), &planted, naming)))
     });
-    for ((id, name, entry), misplaced) in own.into_iter().zip(misplaced) {
-        if !controls::is_name(name, prefix) {
+    for ((id, name, entry), judged) in own.into_iter().zip(judged) {
+        if !controls::is_name(name, naming.prefix) {
             problems.push(format!(
-                "expect entry {id}: a control's name is `{prefix}` and then [a-z0-9-]+"
+                "expect entry {id}: a control's name is `{}` and then [a-z0-9-]+",
+                naming.prefix
             ));
             continue;
         }
@@ -202,11 +348,13 @@ fn outside(
         let below = below.get_or_insert_with(|| cargo::dependency_closure(packages, &package.name));
         let owner = planted_in(root, packages, &made).filter(|owner| below.contains(*owner));
         let owner = owner.unwrap_or(&package.name);
-        let library = libraries.entry(owner.to_owned()).or_insert_with(|| {
-            let owner = packages.iter().find(|p| p.name == owner);
-            let file = owner.and_then(|p| p.library.as_deref());
-            file.map(modules::library).unwrap_or_default()
-        });
+        let owner = packages
+            .iter()
+            .find(|p| p.name == owner)
+            .expect("a package");
+        let library = libraries.entry(&owner.name);
+        let library = library.or_insert_with(|| self::library(owner));
+        let owner = &owner.name;
         for edit in entry.edits() {
             let real = root.join(&edit.file).canonicalize();
             if real.as_ref().map_or(true, |file| !library.contains(file)) {
@@ -217,12 +365,43 @@ fn outside(
                 ));
             }
         }
-        if let Some(why) = misplaced {
-            problems.push(format!("control {id}: {why}"));
+        match judged {
+            Err(why) => problems.push(format!("control {id}: {why}")),
+            Ok((site, twice)) => {
+                problems.extend(twice.iter().map(|why| format!("control {id}: {why}")));
+                controls.sites.extend(site.map(|site| (id.clone(), site)));
+            }
         }
-        found.push(made);
+        controls.found.push(made);
     }
-    Ok(())
+}
+
+/// What the files that `edits` made `planted` import twice. Only a file whose planted text has a `use` is asked.
+fn twice(
+    root: &Path,
+    packages: &[WorkspacePackage],
+    edits: &[Edit],
+    planted: &BTreeMap<PathBuf, String>,
+    naming: Naming<'_>,
+) -> Vec<String> {
+    let mut faults = Vec::new();
+    for (file, text) in planted {
+        let mut own = edits.iter().filter(|edit| edit.file == *file);
+        if !own.any(|edit| imports(&edit.with)) {
+            continue;
+        }
+        let owner = owner(root, packages, file);
+        let build = build(owner, naming, None);
+        let found = read(root, file)
+            .and_then(|clean| imports::twice((&clean, &build), (text, &build)))
+            .unwrap_or_else(|why| vec![why]);
+        faults.extend(
+            found
+                .iter()
+                .map(|why| format!("edit of {}: {why}", file.display())),
+        );
+    }
+    faults
 }
 
 /// The text of the workspace-relative `file`.
@@ -231,27 +410,22 @@ pub fn read(root: &Path, file: &Path) -> Result<String, String> {
         .map_err(|error| format!("cannot read {}: {error}", file.display()))
 }
 
-/// The controls in the library sources of `package`. Whatever makes one of
-/// them no control, or could hide one, goes to `problems`.
+/// The controls in the library sources of `package`: `files` are those of its files that name the cfg (`sources`),
+/// `library` those that its library mounts. Whatever makes one of them no control, or could hide one, goes to `problems`.
 fn names(
     root: &Path,
     package: &WorkspacePackage,
+    (mut files, library): (BTreeMap<PathBuf, String>, &Library),
     naming: Naming<'_>,
     inside: &mut Inside,
     problems: &mut Vec<String>,
 ) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    let mut files = sources(&package.root, naming.key)?;
     // Only a package that names the cfg or has the switch can have a control.
     if files.is_empty() && !package.features.contains_key(SWITCH) {
         return Ok(names);
     }
-    let library = package
-        .library
-        .as_deref()
-        .map(modules::library)
-        .unwrap_or_default();
-    for file in &library {
+    for file in library {
         // `#[path]` can mount a file from outside the package.
         if !files.contains_key(file) {
             let text = fs::read(file).with_context(|| format!("reading {}", file.display()))?;
@@ -329,8 +503,8 @@ fn relative(root: &Path, path: &Path) -> PathBuf {
     path.strip_prefix(root).unwrap_or(path).to_path_buf()
 }
 
-/// Checks the `[planted_features.expect]` table against the discovered
-/// controls `found` and the workspace at `root`: every entry is
+/// Checks the `[planted_features.expect]` table (with `only`, its entries of these ids) against the discovered
+/// `controls` and the workspace at `root`: every entry is
 /// `path.rs::function` naming exactly one function of a file that parses
 /// (`crate::site::Site::check`) and names a control, and with `require_sites`
 /// every control has an entry, in a file of its own in the first directory of
@@ -341,23 +515,24 @@ fn relative(root: &Path, path: &Path) -> PathBuf {
 pub fn check_sites(
     root: &Path,
     packages: &[WorkspacePackage],
-    found: &[Mutant],
+    controls: &Controls,
     config: &PlantedFeaturesConfig,
     include: &[PathBuf],
+    only: Option<&BTreeSet<&str>>,
 ) -> Result<()> {
+    let found = &controls.found;
     let mut problems = Vec::new();
-    let entries: Vec<_> = config.expect.iter().collect();
-    let checked = parallel::map(&entries, |(_, entry)| {
+    let entries = config.expect.iter();
+    let entries = entries.filter(|(id, _)| only.is_none_or(|ids| ids.contains(id.as_str())));
+    let entries: Vec<_> = entries.collect();
+    let checked = parallel::map(&entries, |(id, entry)| {
         let site = entry.site();
-        let Some(parsed) = crate::site::Site::parse(site) else {
+        let Some(parsed) = Site::parse(site) else {
             return Err(format!(" = {site:?} is not `path.rs::function`"));
         };
-        // A control may plant the very function that must refuse, so its site is looked up in the planted text.
-        let planted = edits::plant(entry.edits(), |file| read(root, file)).unwrap_or_default();
-        let checked = match planted.get(Path::new(&parsed.file)) {
-            Some(text) => parsed.check_in(text),
-            None => parsed.check(root),
-        };
+        // That of a control kept outside the source was looked up in its planted text.
+        let known = controls.sites.get(*id).cloned();
+        let checked = known.unwrap_or_else(|| parsed.check(root));
         checked.map_err(|problem| format!(": {problem}"))
     });
     for ((id, _), checked) in entries.into_iter().zip(checked) {

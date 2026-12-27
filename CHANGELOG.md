@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.0
+
+- `list` and `run` refuse a planted control that imports a name that is there already, by its name and with both lines. The compiler stops at
+  such a `use`, so the run was red and no proof was asked; plain cargo, and so `compile`, does not see one behind `verus_keep_ghost`.
+- `run --planted-only --mutant ID` finds and judges the controls it names and no other. Before, each part of a run that is spread over jobs
+  placed and parsed every control of the project. A control that is broken is still refused by `list`, which has to come before the parts.
+- `list` plants each control once, not twice, and reads the tokens of each source file once.
+
 ## 0.15.0
 
 - A planted control that breaks a promise is refused at the promise and at the body that broke it, and may name either as its site. A trait's

@@ -93,7 +93,7 @@ pub fn plant(
             text.replace_range(p.start..p.end, &p.with);
         }
         let same =
-            find::same_tokens(&source, &text).map_err(|why| format!("edit of {shown} {why}"))?;
+            find::same_as_clean(&source, &text).map_err(|why| format!("edit of {shown} {why}"))?;
         if same {
             return Err(format!("edit of {shown}: it changes nothing"));
         }

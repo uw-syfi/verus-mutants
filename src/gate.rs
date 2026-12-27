@@ -4,6 +4,7 @@
 //! `#[cfg(..)]` evaluated for this host with no Cargo feature, no custom cfg
 //! and no `test`. What the build leaves out (test code, `verus_keep_ghost`
 //! items, another system's code) holds no line a test could notice.
+//! `left_out_of` asks the same of another build, whose cfgs are named.
 
 use proc_macro2::{Delimiter, Group, Ident, TokenStream, TokenTree};
 use verus_syn::punctuated::Punctuated;
@@ -122,19 +123,37 @@ fn as_names(tokens: TokenStream) -> TokenStream {
         .collect()
 }
 
+/// The cfgs that a build turns on beside this host's own. None: the build that runs the tests of plain code.
+#[derive(Clone, Debug, Default)]
+pub struct Build {
+    /// `cfg(word)`.
+    pub words: Vec<String>,
+    /// `cfg(key = "value")`.
+    pub values: Vec<(String, String)>,
+}
+
 /// True when some `#[cfg(..)]` of `attributes` is false in that build.
 pub fn left_out(attributes: &[Attribute]) -> bool {
+    left_out_of(attributes, &Build::default())
+}
+
+/// True when some `#[cfg(..)]` of `attributes` is false in `build`.
+pub fn left_out_of(attributes: &[Attribute], build: &Build) -> bool {
     attributes.iter().any(|attribute| {
         attribute.path().is_ident("cfg")
             && attribute
                 .parse_args::<Meta>()
-                .is_ok_and(|condition| !holds(&condition))
+                .is_ok_and(|condition| !holds(&condition, build))
     })
 }
 
-fn holds(condition: &Meta) -> bool {
+fn holds(condition: &Meta, build: &Build) -> bool {
     match condition {
-        Meta::Path(path) => path.is_ident("unix") || path.is_ident("debug_assertions"),
+        Meta::Path(path) => {
+            path.is_ident("unix")
+                || path.is_ident("debug_assertions")
+                || build.words.iter().any(|word| path.is_ident(word))
+        }
         Meta::NameValue(pair) => {
             let Expr::Lit(literal) = &pair.value else {
                 return false;
@@ -153,10 +172,11 @@ fn holds(condition: &Meta) -> bool {
                 "target_endian" => Some("little"),
                 _ => None,
             };
-            pair.path
-                .get_ident()
-                .and_then(|name| host(&name.to_string()))
-                == Some(value.as_str())
+            let Some(name) = pair.path.get_ident().map(|name| name.to_string()) else {
+                return false;
+            };
+            let on = |(key, one): &(String, String)| *key == name && *one == value;
+            host(&name) == Some(value.as_str()) || build.values.iter().any(on)
         }
         Meta::List(list) => {
             let Ok(nested) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
@@ -164,11 +184,11 @@ fn holds(condition: &Meta) -> bool {
                 return false;
             };
             if list.path.is_ident("not") {
-                nested.first().is_some_and(|inner| !holds(inner))
+                nested.first().is_some_and(|inner| !holds(inner, build))
             } else if list.path.is_ident("any") {
-                nested.iter().any(holds)
+                nested.iter().any(|inner| holds(inner, build))
             } else {
-                list.path.is_ident("all") && nested.iter().all(holds)
+                list.path.is_ident("all") && nested.iter().all(|inner| holds(inner, build))
             }
         }
     }
