@@ -147,7 +147,7 @@ pub fn controls(
             &mut problems,
         );
     }
-    twice_inside(&controls, packages, naming, &mut problems);
+    twice_inside((root, packages), &controls, naming, &mut problems)?;
     anyhow::ensure!(
         problems.is_empty(),
         "[planted_features] cfg_key {:?}, in the source:\n  {}",
@@ -190,11 +190,12 @@ fn build(package: Option<&WorkspacePackage>, naming: Naming<'_>, name: Option<&s
 
 /// The controls behind the cfg that import a name that is there already, to `problems`.
 fn twice_inside(
+    (root, packages): (&Path, &[WorkspacePackage]),
     controls: &Controls,
-    packages: &[WorkspacePackage],
     naming: Naming<'_>,
     problems: &mut Vec<String>,
-) {
+) -> Result<()> {
+    let real_root = root.canonicalize()?;
     let mut asked = BTreeSet::new();
     for (file, (package, found)) in &controls.inside {
         for ((_, name), code) in found.names.iter().zip(&found.code) {
@@ -216,13 +217,12 @@ fn twice_inside(
         imports::twice((&text, &off), (&text, &on))
     });
     for ((file, _, _, id), faults) in asked.into_iter().zip(faults) {
+        let shown = relative(&real_root, file);
         let faults = faults.unwrap_or_else(|why| vec![why]);
-        problems.extend(
-            faults
-                .iter()
-                .map(|why| format!("control {id}: {}: {why}", file.display())),
-        );
+        let named = faults.iter();
+        problems.extend(named.map(|why| format!("control {id}: {}: {why}", shown.display())));
     }
+    Ok(())
 }
 
 /// Whether the word `use` is in the code of `text`: comments do not count. A text that cannot be read may have it.

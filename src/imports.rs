@@ -132,6 +132,14 @@ impl Reader<'_> {
         self.scope.pop();
     }
 
+    /// The body of a `verus!`, in the scope around it.
+    fn body(&mut self, node: &ItemMacro) {
+        match verus_syn::parse2::<verus_syn::File>(node.mac.tokens.clone()) {
+            Ok(body) => self.visit_file(&body),
+            Err(why) => self.fault = self.fault.take().or(Some(why)),
+        }
+    }
+
     /// `parent`: the last name on the way to `tree`, which `self` stands for.
     fn imports(&mut self, tree: &UseTree, parent: Option<&Ident>) {
         match tree {
@@ -183,10 +191,7 @@ impl<'ast> Visit<'ast> for Reader<'_> {
     fn visit_item_macro(&mut self, node: &'ast ItemMacro) {
         let last = node.mac.path.segments.last();
         if last.is_some_and(|segment| segment.ident == "verus") && !self.out(&node.attrs) {
-            match verus_syn::parse2::<verus_syn::File>(node.mac.tokens.clone()) {
-                Ok(body) => self.visit_file(&body),
-                Err(why) => self.fault = self.fault.take().or(Some(why)),
-            }
+            self.body(node);
         }
     }
 
