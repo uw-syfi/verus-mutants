@@ -495,7 +495,8 @@ with the `scoped_command`, its module flag given once for each. A control counts
 exactly one of the run's controls. If one error does not, or is about termination (functions that reach each other are proved to end together), the run speaks for
 none of them. Every control that such a run did not refuse is asked alone, as without the flag: so no control survives, and none is refused elsewhere, by the word of a
 shared run. The output has the same lines for each control, with its share of the run's seconds. `list --planted-only --json
---together` says of each control in which run of its package it would be (`turn`). What is left is a proof that the solver finds or not by chance: ask
+--together` says of each control in which run of its package it would be (`turn`), for the profile that
+`--planted-profile` names. What is left is a proof that the solver finds or not by chance: ask
 every control alone from time to time, and compare.
 
 The edits of a control stand in one library: its own package's, or that of a package its own depends on (the id names the package that has to

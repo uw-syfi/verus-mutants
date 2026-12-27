@@ -3,7 +3,8 @@
 ## 0.18.0
 
 - `list --planted-only --json --together` says of each control that would share a run in which run of its package (`turn`), so a plan that spreads
-  the controls over jobs can keep a run's controls in one job.
+  the controls over jobs can keep a run's controls in one job. `--planted-profile` names the run's profile; without a `scoped_command` for one module
+  the list refuses.
 
 ## 0.17.0
 

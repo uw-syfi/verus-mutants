@@ -186,6 +186,9 @@ struct ListArgs {
     /// Say of each planted control that would share a run with others (`run --together`) in which run of its package: `turn`, from 1.
     #[arg(long, requires_all = ["planted_only", "json"])]
     together: bool,
+    /// The `--planted-profile` of the run that `--together` speaks of: its commands say whether controls can share one.
+    #[arg(long, value_name = "NAME", requires = "together")]
+    planted_profile: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -304,6 +307,7 @@ fn main() -> Result<()> {
                 common,
                 none_new_inside,
                 together,
+                planted_profile,
             } = args;
             runner::list(runner::ListOptions {
                 manifest: &common.manifest_path,
@@ -320,6 +324,7 @@ fn main() -> Result<()> {
                 },
                 none_new_inside: none_new_inside.as_deref(),
                 together,
+                planted_profile: planted_profile.as_deref(),
             })
         }
         Command::ConvertPlanted(args) => {

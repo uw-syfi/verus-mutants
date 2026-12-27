@@ -81,6 +81,8 @@ pub struct ListOptions<'a> {
     pub none_new_inside: Option<&'a str>,
     /// `--together`: say which planted controls share a run.
     pub together: bool,
+    /// `--planted-profile`: the profile of the run that `together` speaks of.
+    pub planted_profile: Option<&'a str>,
 }
 
 pub fn list(options: ListOptions<'_>) -> Result<()> {
@@ -93,10 +95,18 @@ pub fn list(options: ListOptions<'_>) -> Result<()> {
         selection,
         none_new_inside,
         together,
+        planted_profile,
     } = options;
     let mut loaded = config::load(manifest)?;
     enable_redundancy(&mut loaded, redundancy, &[]);
     set_feature_prefix(&mut loaded, feature_prefix, selection)?;
+    if let Some(name) = planted_profile {
+        loaded.config.planted_features.select_profile(name)?;
+    }
+    anyhow::ensure!(
+        !together || by_module(&loaded.config),
+        "--together: no control can share a run, since no scoped_command with {{site_module}} is set; if a profile has it, name it by --planted-profile"
+    );
     let mut mutants = discover_since(&loaded, selection, none_new_inside, None)?;
     check_before_reveals(&loaded)?;
     retain_packages(&mut mutants, &loaded.root, selected_packages)?;
@@ -1183,6 +1193,12 @@ fn execute_planted(
     Ok(results)
 }
 
+/// Whether the planted controls have a command that verifies the module of a control's site.
+fn by_module(config: &config::Config) -> bool {
+    let mut scoped = config.planted_features.scoped_command.iter();
+    scoped.any(|part| part.contains("{site_module}"))
+}
+
 /// Controls with the Verus module of each, planted in one run.
 type Turn = Vec<(String, Mutant)>;
 
@@ -1193,8 +1209,7 @@ fn sharing(
     mutants: Vec<Mutant>,
     config: &config::Config,
 ) -> (BTreeMap<String, Vec<Turn>>, Vec<Mutant>) {
-    let mut scoped = config.planted_features.scoped_command.iter();
-    let by_module = scoped.any(|part| part.contains("{site_module}"));
+    let by_module = by_module(config);
     let mut alone = Vec::new();
     let mut packages: BTreeMap<String, Turn> = BTreeMap::new();
     for mutant in mutants {

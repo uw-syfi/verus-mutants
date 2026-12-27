@@ -159,14 +159,17 @@ fn the_list_says_which_controls_share_a_run() {
         ("b", "2"),
         ("b-more", "2"),
     ]);
-    let list = |more: &[&str]| -> Vec<(String, Option<u64>)> {
-        let output = Command::new(env!("CARGO_BIN_EXE_cargo-verus-mutants"))
+    let ask = |more: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_cargo-verus-mutants"))
             .args(["verus-mutants", "list", "--planted-only", "--json"])
             .arg("--manifest-path")
             .arg(dir.path())
             .args(more)
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    let list = |more: &[&str]| -> Vec<(String, Option<u64>)> {
+        let output = ask(more);
         assert!(output.status.success(), "{output:?}");
         let list: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let of = |c: &serde_json::Value| {
@@ -196,6 +199,24 @@ fn the_list_says_which_controls_share_a_run() {
     let (ok, text, outcomes, asked) = run(dir.path(), &[&["--together"], &second[..]].concat());
     assert!(ok && outcomes.len() == 2, "{text}");
     assert_eq!(asked, ["together --verify-module a --verify-module b"]);
+    // The command of one module stands in a profile alone, as in Coral: with the run's profile the answer is the same, and without it the list
+    // refuses, where it would say that no control shares.
+    let config = dir.path().join(".verus-mutants.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    let scoped = text
+        .lines()
+        .find(|line| line.starts_with("scoped_command"))
+        .unwrap();
+    let text = text.replace(&format!("{scoped}\n"), "");
+    let text = format!("{text}[planted_features.profiles.quick]\n{scoped}\n");
+    fs::write(&config, text).unwrap();
+    assert_eq!(list(&["--together", "--planted-profile", "quick"]), wanted);
+    let refused = ask(&["--together"]);
+    let why = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && why.contains("name it by --planted-profile"),
+        "{why}"
+    );
 }
 
 #[test]
