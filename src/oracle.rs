@@ -72,7 +72,7 @@ pub fn expand_modules(template: &[String], mutant: &Mutant, modules: &[&str]) ->
 
 /// What a Verus run said of several controls that were planted together, each to be refused by a proof at its own of `sites`: for each, whether it was.
 /// `None`: the run speaks for none of them, since Verus did not verify the program, or an error is not at exactly one of these places: something else is
-/// refused too, and nobody knows for which control. A place where the solver reached its limit is not refused.
+/// refused too, and nobody knows for which control; or since an error is about termination. A place where the solver reached its limit is not refused.
 pub fn together(
     root: &std::path::Path,
     output: &str,
@@ -88,11 +88,11 @@ pub fn together(
         {
             continue;
         }
-        let held = crate::site::holding(root, &spans, sites);
-        let mut held = held.into_iter();
-        let (Some(at), None) = (held.next(), held.next()) else {
+        // Functions that reach each other by calls are proved to end together: such an error can be a neighbour's doing.
+        if adapters::is_termination(&header) {
             return None;
-        };
+        }
+        let at = crate::site::blamed(root, &header, &spans, sites)?;
         if adapters::is_solver_limit(&header) {
             limited[at] = true;
         } else {

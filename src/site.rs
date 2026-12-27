@@ -154,8 +154,26 @@ pub fn errors(output: &str) -> Vec<(String, Vec<(String, usize)>)> {
     found
 }
 
+/// The place in `sites` of the one site that an error with the locations `spans` ([`errors`]) lies at. Where a body broke its promise, the exits of that body
+/// say it, all of them: the promise can stand in a trait. Without an exit, the first location says it. `None`: at none of them, at several, or nowhere.
+pub fn blamed(
+    root: &Path,
+    header: &str,
+    spans: &[(String, usize)],
+    sites: &[Site],
+) -> Option<usize> {
+    let exits = header.contains("postcondition not satisfied") && spans.len() > 1;
+    let places = if exits { &spans[1..] } else { spans.get(..1)? };
+    let mut at = places.iter().map(|place| {
+        let mut held = holding(root, std::slice::from_ref(place), sites).into_iter();
+        held.next().filter(|_| held.next().is_none())
+    });
+    let first = at.next()??;
+    at.all(|other| other == Some(first)).then_some(first)
+}
+
 /// Which of `sites` hold a location of `spans`, by their place in `sites`. A file is read under `root`, as [`refusal_matches`] reads it.
-pub fn holding(root: &Path, spans: &[(String, usize)], sites: &[Site]) -> BTreeSet<usize> {
+fn holding(root: &Path, spans: &[(String, usize)], sites: &[Site]) -> BTreeSet<usize> {
     let mut held = BTreeSet::new();
     for (file, line) in spans {
         let source = std::fs::read_to_string(root.join(file)).ok();

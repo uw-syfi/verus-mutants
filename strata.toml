@@ -115,7 +115,7 @@ depends_on = ["gate"]
 # Which controls may be planted beside others, by what each of them changes. It never runs anything.
 [[crate.module]]
 path = "together"
-depends_on = ["discover", "edits", "find", "model", "modules", "site"]
+depends_on = ["discover", "edits", "model", "modules", "site"]
 
 # Pieces of work on several cores. It knows nothing of what they do.
 [[crate.module]]

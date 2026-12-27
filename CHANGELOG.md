@@ -2,7 +2,7 @@
 
 ## 0.17.0
 
-- `run --planted-only --together`: controls of different modules of a package are planted in one Verus run, where each changes only what its own proof reads.
+- `run --planted-only --together`: controls of different modules of a package are planted in one Verus run, where each changes only the body of its site, and adds no call there.
   Every error has to lie at the site of exactly one of them; otherwise, and for each control that the run did not refuse, the control is asked alone.
 
 ## 0.16.0

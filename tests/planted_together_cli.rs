@@ -7,11 +7,11 @@ use std::process::Command;
 
 /// `verus.sh CONTROL --verify-module M..`: writes down what it was asked, then refuses, in the modules it was asked for, each file that holds a planted `2`
 /// at its line. A planted `3` is refused in `lib.rs`, another function than its own; a `4` reaches the solver's limit; a `5` does not compile. A `1 + 0` is harmless,
-/// but is refused too while another file calls `g` where it did not: as when both functions come to stand in one circle of calls.
+/// but is refused too while another file calls `g` where it did not, or holds an `8`: as when both functions come to stand in one circle of calls.
 const VERUS: &str = r#"echo "$@" >> $CARGO_TARGET_DIR/ran.log; shift; n=0
 while [ $# -gt 0 ]; do f=app/src/$2.rs; shift 2
-  grep -q '{ 1 + 0 }' $f && grep -q '{ g() }' app/src/*.rs && { n=$((n+1)); echo "error: decreases not satisfied at call"; echo " --> $f:1:1"; echo; }
-  grep -q '{ g() }' $f && { n=$((n+1)); echo "error: postcondition not satisfied"; echo " --> $f:1:1"; echo; }
+  grep -q '{ 1 + 0 }' $f && grep -q -e '{ g() }' -e '{ 8 }' app/src/*.rs && { n=$((n+1)); echo "error: decreases not satisfied at call"; echo " --> $f:1:1"; echo; }
+  grep -q -e '{ g() }' -e '{ 8 }' $f && { n=$((n+1)); echo "error: postcondition not satisfied"; echo " --> $f:1:1"; echo; }
   grep -q '{ 5 }' $f && { echo "error[E0308]: mismatched types"; echo " --> $f:1:1"; exit 101; }
   grep -q '{ 2 }' $f && { n=$((n+1)); echo "error: postcondition not satisfied"; echo " --> $f:1:1"; echo; }
   grep -q '{ 3 }' $f && { n=$((n+1)); echo "error: assertion failed"; echo " --> app/src/lib.rs:5:1"; echo; }
@@ -218,6 +218,28 @@ fn one_that_only_its_neighbour_upsets_is_not_called_refused() {
     let both = String::from_utf8_lossy(&both.stdout).into_owned();
     let at = |file: &str| both.contains(&format!("--> app/src/{file}.rs:1:1"));
     assert!(at("a") && at("b") && both.contains(", 2 errors"), "{both}");
+}
+
+/// The same upset by a way that no text shows (the `8`): both errors lie at their places, and one is about termination. The run speaks for none.
+#[test]
+fn an_error_about_termination_makes_the_run_speak_for_none() {
+    let dir = project(&[("a", "8"), ("b", "1 + 0"), ("c", "2")]);
+    let (ok, text, outcomes, asked) = run(dir.path(), &["--together"]);
+    assert!(!ok, "{text}");
+    let wanted = [
+        ("mut-a", "killed-by-proof"),
+        ("mut-b", "survived"),
+        ("mut-c", "killed-by-proof"),
+    ];
+    assert_eq!(said(&outcomes), wanted, "{text}");
+    assert_eq!(
+        asked[0],
+        "together --verify-module a --verify-module b --verify-module c"
+    );
+    assert!(
+        text.contains("0 refused, each at its site") && text.contains("3 to be asked alone"),
+        "{text}"
+    );
 }
 
 #[test]
