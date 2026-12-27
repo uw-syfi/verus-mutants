@@ -13,7 +13,8 @@ use verus_syn::visit::{self, Visit};
 use verus_syn::{
     Assert, AssertForall, Assume, BinOp, Block, Expr, ExprBinary, ExprCall, ExprClosure, ExprIf,
     ExprLit, ExprMatch, ExprStruct, ExprUnary, ExprWhile, FnMode, ImplItemFn, ItemFn, ItemImpl,
-    ItemMacro, ItemMod, Lit, Local, Meta, Pat, RevealHide, Stmt, Token, Type, UnOp, Visibility,
+    ItemMacro, ItemMod, Lit, Local, Meta, Pat, ReturnType, RevealHide, Signature, Stmt, Token,
+    Type, UnOp, Visibility,
 };
 use walkdir::WalkDir;
 
@@ -1425,6 +1426,9 @@ pub struct FnSpan {
     pub end: usize,
     pub bytes: (usize, usize),
     pub cfg: bool,
+    /// The byte range of its body, braces included, when its own proof alone reads it. `None`: it has no body, or others read it: a
+    /// spec function's, a `const fn`'s, and one whose type is `impl ..`, which the body decides.
+    pub own_body: Option<(usize, usize)>,
 }
 
 /// The byte ranges, attributes included, of every item, statement, expression, match arm, field and parameter of
@@ -1589,6 +1593,14 @@ pub fn functions(source: &str) -> Option<Vec<FnSpan>> {
     Some(collector.found)
 }
 
+/// Whether `text` is functions and nothing else, none of them `broadcast`: put into a module, it changes what no other proof there reads.
+pub fn only_functions(text: &str) -> bool {
+    verus_syn::parse_file(text).is_ok_and(|file| {
+        let plain = |item: &verus_syn::Item| matches!(item, verus_syn::Item::Fn(node) if node.sig.broadcast.is_none());
+        !file.items.is_empty() && file.items.iter().all(plain)
+    })
+}
+
 struct FnCollector<'s> {
     source: &'s str,
     /// The type of the `impl` or the name of the trait being visited.
@@ -1599,7 +1611,8 @@ struct FnCollector<'s> {
 }
 
 impl FnCollector<'_> {
-    fn push(&mut self, span: Span, name: String, method: bool, cfg: bool) {
+    fn push(&mut self, span: Span, sig: &Signature, body: Option<&Block>, method: bool, cfg: bool) {
+        let name = sig.ident.to_string();
         let qualified = method
             .then(|| self.owner.as_ref().map(|owner| format!("{owner}::{name}")))
             .flatten();
@@ -1610,7 +1623,23 @@ impl FnCollector<'_> {
             end: span.end().line,
             bytes: byte_range(self.source, span).unwrap_or((0, 0)),
             cfg: cfg || self.in_cfg,
+            own_body: body.and_then(|body| self.own_body(sig, body)),
         });
+    }
+
+    fn own_body(&self, sig: &Signature, body: &Block) -> Option<(usize, usize)> {
+        let shown = |span: Span| byte_range(self.source, span);
+        let read = match &sig.output {
+            ReturnType::Type(_, _, _, ty) => {
+                let text = shown(ty.span()).map_or("impl", |(from, to)| &self.source[from..to]);
+                text.split(|c: char| c != '_' && !c.is_alphanumeric())
+                    .any(|word| word == "impl")
+            }
+            ReturnType::Default => false,
+        };
+        let spec = matches!(sig.mode, FnMode::Spec(_) | FnMode::SpecChecked(_));
+        let private = !(read || spec || sig.constness.is_some() || sig.asyncness.is_some());
+        private.then(|| shown(body.span())).flatten()
     }
 
     /// Visits an item's body with `in_cfg` also set when the item has a `#[cfg]`.
@@ -1643,7 +1672,8 @@ impl<'ast> Visit<'ast> for FnCollector<'_> {
         let owner = self.owner.take();
         self.push(
             node.span(),
-            node.sig.ident.to_string(),
+            &node.sig,
+            Some(&node.block),
             false,
             has_cfg(&node.attrs),
         );
@@ -1678,7 +1708,8 @@ impl<'ast> Visit<'ast> for FnCollector<'_> {
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
         self.push(
             node.span(),
-            node.sig.ident.to_string(),
+            &node.sig,
+            Some(&node.block),
             true,
             has_cfg(&node.attrs),
         );
@@ -1688,7 +1719,8 @@ impl<'ast> Visit<'ast> for FnCollector<'_> {
     fn visit_trait_item_fn(&mut self, node: &'ast verus_syn::TraitItemFn) {
         self.push(
             node.span(),
-            node.sig.ident.to_string(),
+            &node.sig,
+            node.default.as_ref(),
             true,
             has_cfg(&node.attrs),
         );

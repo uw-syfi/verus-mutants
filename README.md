@@ -72,6 +72,7 @@ src/plain.rs        the `plain` campaign's files, shares and draw
 src/suites.rs       test suites asked about one edit of plain code
 src/planted.rs      planted controls: the checks of `list` and their diff scope
 src/imports.rs      names that a planted text imports twice
+src/together.rs     which planted controls may share a Verus run
 src/controls.rs     the form of a planted control in the source
 src/slots.rs        Cargo's fingerprint slots: one command at a time, no replay
 src/site.rs         where a planted control was refused, and its expected site
@@ -485,6 +486,14 @@ block of the build that Verus checks. `compile` does not see such a `use` behind
 
 A `run --planted-only` with `--mutant ID` finds and judges the controls it names and no other, so that the parts of a run that is spread over
 jobs do not each repeat the whole listing. List once before them: `list --planted-only` judges every control.
+
+`run --planted-only --together` plants several controls in one Verus run. Verus proves each function against the contracts of the others, so a change
+in the body of one function is in that function's proof alone. A control may share a run when a proof has to refuse it, it is kept outside the source, and all it changes is
+the body of the function that is its site (no spec function, no `const fn`, none whose type is `impl ..`), or it plants that function next to another. One run has
+one control a module at most, and verifies these modules with the `scoped_command`, its module flag given once for each. A control counts as refused there only
+when Verus verified the program and every error lies at the site of exactly one of the run's controls. If one error does not, the run speaks for none
+of them. Every control that such a run did not refuse is asked alone, as without the flag: so no control survives, and none is refused
+elsewhere, by the word of a shared run. The output has the same lines for each control, with its share of the run's seconds.
 
 The edits of a control stand in one library: its own package's, or that of a package its own depends on (the id names the package that has to
 refuse it). In the second case the planted text is in every build between the two, so such a control builds in a target directory of its own

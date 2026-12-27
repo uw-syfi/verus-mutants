@@ -25,6 +25,7 @@ mod rust;
 mod site;
 mod slots;
 mod suites;
+mod together;
 
 use std::path::PathBuf;
 
@@ -242,6 +243,10 @@ struct RunArgs {
     #[arg(long, requires_all = ["planted_only", "packages"], conflicts_with_all = ["mutants", "in_diff", "files", "operators",
         "limit", "limit_per_operator", "shard", "baseline"])]
     baseline_only: bool,
+    /// Plant controls of different modules of a package in one Verus run, where each changes only the body of the function that has to refuse it. A
+    /// control counts as refused there only when every error of the run lies at the place of exactly one of them; any other is asked alone.
+    #[arg(long, requires = "planted_only", conflicts_with = "fail_fast")]
+    together: bool,
     /// Keep each worker's source copy and Cargo target directory in DIR/worker-N across runs, so unchanged
     /// dependencies stay built; every Verus baseline still verifies its own package. One campaign at a time per DIR.
     #[arg(long, value_name = "DIR")]
@@ -287,6 +292,7 @@ fn main() -> Result<()> {
             jobs: 1,
             planted_profile: None,
             baseline_only: false,
+            together: false,
             worker_root: None,
         }))
     }) {
@@ -377,6 +383,7 @@ fn main() -> Result<()> {
             jobs: args.jobs,
             planted_profile: args.planted_profile.as_deref(),
             baseline_only: args.baseline_only,
+            together: args.together,
             worker_root: args.worker_root.as_deref(),
         }),
     }

@@ -52,6 +52,62 @@ pub fn expand(template: &[String], mutant: &Mutant, worker: usize) -> Vec<String
         .collect()
 }
 
+/// The command `template` for a run that verifies `modules` alone: the flag of `{site_module}` once for each (Verus takes it more than once).
+/// The rest is expanded for `mutant`.
+pub fn expand_modules(template: &[String], mutant: &Mutant, modules: &[&str]) -> Vec<String> {
+    const MODULE: &str = "{site_module}";
+    let Some(at) = template.iter().position(|part| part.contains(MODULE)) else {
+        return expand(template, mutant, 0);
+    };
+    let apart = template[at] == MODULE && at > 0 && template[at - 1].starts_with("--");
+    let from = at - usize::from(apart);
+    let mut command = expand(&template[..from], mutant, 0);
+    for module in modules {
+        let unit = template[from..=at].iter();
+        command.extend(unit.map(|part| part.replace(MODULE, module)));
+    }
+    command.extend(expand(&template[at + 1..], mutant, 0));
+    command
+}
+
+/// What a Verus run said of several controls that were planted together, each to be refused by a proof at its own of `sites`: for each, whether it was.
+/// `None`: the run speaks for none of them, since Verus did not verify the program, or an error is not at exactly one of these places: something else is
+/// refused too, and nobody knows for which control. A place where the solver reached its limit is not refused.
+pub fn together(
+    root: &std::path::Path,
+    output: &str,
+    sites: &[crate::site::Site],
+) -> Option<Vec<bool>> {
+    if !adapters::verified_with_errors(output) {
+        return None;
+    }
+    let (mut refused, mut limited) = (vec![false; sites.len()], vec![false; sites.len()]);
+    for (header, spans) in crate::site::errors(output) {
+        if header.starts_with("error: could not compile")
+            || header.starts_with("error: aborting due to")
+        {
+            continue;
+        }
+        let held = crate::site::holding(root, &spans, sites);
+        let mut held = held.into_iter();
+        let (Some(at), None) = (held.next(), held.next()) else {
+            return None;
+        };
+        if adapters::is_solver_limit(&header) {
+            limited[at] = true;
+        } else {
+            refused[at] = true;
+        }
+    }
+    Some(
+        refused
+            .iter()
+            .zip(limited)
+            .map(|(refused, limited)| *refused && !limited)
+            .collect(),
+    )
+}
+
 /// The Verus module path of a planted control's expected site, for
 /// `{site_module}`: the site's file must lie below `src/` of the control's
 /// package (`src/a/b.rs` and `src/a/b/mod.rs` give `a::b`), each part an

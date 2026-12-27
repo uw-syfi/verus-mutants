@@ -50,9 +50,9 @@ impl Copy {
         // The target directory may lie in the project under any name; the copy lies in it.
         let target = target.canonicalize()?;
         let kept = |entry: &walkdir::DirEntry| {
-            !excluded(root, entry.path())
-                && !(entry.file_type().is_dir()
-                    && entry.path().canonicalize().is_ok_and(|path| path == target))
+            let is_target = |path: &Path| path.canonicalize().is_ok_and(|path| path == target);
+            let out = entry.file_type().is_dir() && is_target(entry.path());
+            !excluded(root, entry.path()) && !out
         };
         let started = std::time::Instant::now();
         let mut files = Vec::new();
