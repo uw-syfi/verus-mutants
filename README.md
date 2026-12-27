@@ -491,10 +491,16 @@ jobs do not each repeat the whole listing. List once before them: `list --plante
 function is in that function's proof alone. A control may share a run when a proof has to refuse it, it is kept outside the source, and all it does is to change the
 body of the function that is its site. That function is no spec function, no `const fn`, its type is not `impl ..`, and it has no attribute, on it or around it, that could make its
 body its contract. The change adds no call, no path that stands for a value, no macro and no item. One run has one control a module at most, and verifies these modules
-with the `scoped_command`, its module flag given once for each. A control counts as refused there only when Verus verified the program and every error lies at the site of
-exactly one of the run's controls. If one error does not, or is about termination (functions that reach each other are proved to end together), the run speaks for
-none of them. Every control that such a run did not refuse is asked alone, as without the flag: so no control survives, and none is refused elsewhere, by the word of a
-shared run. The output has the same lines for each control, with its share of the run's seconds. `list --planted-only --json
+with the `scoped_command`, its module flag given once for each. What counts:
+
+- A run counts only when Verus verified the program and every error lies at the site of exactly one of the run's controls. A run with an error too many counts for nobody.
+- A control that is missing from the refusals is asked alone. The others, each refused at its exact site in a run without an unexplained error, count.
+- Controls whose module had an error too many leave the group and are asked alone. The rest is asked together once more. That run counts only if it is exact, with no error
+  too many; else each of them is asked alone.
+- After an error in another file or about termination (functions that reach each other are proved to end together), after a compile error, and after a timeout each is
+  asked alone at once.
+
+So no control survives, and none is refused elsewhere, by the word of a shared run. The output has the same lines for each control, with its share of the run's seconds. `list --planted-only --json
 --together` says of each control in which run of its package it would be (`turn`), for the profile that
 `--planted-profile` names. What is left is a proof that the solver finds or not by chance: ask
 every control alone from time to time, and compare.

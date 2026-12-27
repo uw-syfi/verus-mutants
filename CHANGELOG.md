@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19.0
+
+- `run --together`: where a shared run has an error too many in the module of one of its controls, that control is asked alone and the others are asked together once
+  more. Before, all of them were asked alone.
+- `run --together` refuses, as `list --together` does, when no `scoped_command` for one module is set.
+
 ## 0.18.1
 
 - `list --together` and `run --together` read each crate's module tree once, not once a control, and look at the controls on up to 8 cores.

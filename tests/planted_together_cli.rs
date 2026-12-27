@@ -7,11 +7,14 @@ use std::process::Command;
 
 /// `verus.sh CONTROL --verify-module M..`: writes down what it was asked, then refuses, in the modules it was asked for, each file that holds a planted `2`
 /// at its line. A planted `3` is refused in `lib.rs`, another function than its own; a `4` reaches the solver's limit; a `5` does not compile. A `1 + 0` is harmless,
-/// but is refused too while another file calls `g` where it did not, or holds an `8`: as when both functions come to stand in one circle of calls.
+/// but is refused too while another file calls `g` where it did not, or holds an `8`: as when both functions come to stand in one circle of calls. A planted `9`
+/// is refused, and the first one of a run upsets the solver at `g`, the function behind it: an error too many.
 const VERUS: &str = r#"echo "$@" >> $CARGO_TARGET_DIR/ran.log; shift; n=0
 while [ $# -gt 0 ]; do f=app/src/$2.rs; shift 2
   grep -q '{ 1 + 0 }' $f && grep -q -e '{ g() }' -e '{ 8 }' app/src/*.rs && { n=$((n+1)); echo "error: decreases not satisfied at call"; echo " --> $f:1:1"; echo; }
   grep -q -e '{ g() }' -e '{ 8 }' $f && { n=$((n+1)); echo "error: postcondition not satisfied"; echo " --> $f:1:1"; echo; }
+  grep -q '{ 9 }' $f && { n=$((n+1)); echo "error: postcondition not satisfied"; echo " --> $f:1:1"; echo; }
+  grep -q '{ 9 }' $f && [ -z "$upset" ] && { upset=1; n=$((n+1)); echo "error: assertion failed"; echo " --> $f:3:1"; echo; }
   grep -q '{ 5 }' $f && { echo "error[E0308]: mismatched types"; echo " --> $f:1:1"; exit 101; }
   grep -q '{ 2 }' $f && { n=$((n+1)); echo "error: postcondition not satisfied"; echo " --> $f:1:1"; echo; }
   grep -q '{ 3 }' $f && { n=$((n+1)); echo "error: assertion failed"; echo " --> app/src/lib.rs:5:1"; echo; }
@@ -217,6 +220,17 @@ fn the_list_says_which_controls_share_a_run() {
         !refused.status.success() && why.contains("name it by --planted-profile"),
         "{why}"
     );
+    let refused = Command::new(env!("CARGO_BIN_EXE_cargo-verus-mutants"))
+        .args(["verus-mutants", "run", "--planted-only", "--together"])
+        .arg("--manifest-path")
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    let why = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && why.contains("name it by --planted-profile"),
+        "nor does the run ask each alone in silence: {why}"
+    );
 }
 
 #[test]
@@ -288,6 +302,73 @@ fn one_that_only_its_neighbour_upsets_is_not_called_refused() {
     let both = String::from_utf8_lossy(&both.stdout).into_owned();
     let at = |file: &str| both.contains(&format!("--> app/src/{file}.rs:1:1"));
     assert!(at("a") && at("b") && both.contains(", 2 errors"), "{both}");
+}
+
+/// An error too many in the module of one of them: that one leaves and is asked alone, the others are asked together once more, and only that run counts.
+#[test]
+fn one_whose_module_has_an_error_too_many_leaves_and_the_others_are_asked_once_more() {
+    let dir = project(&[("a", "9"), ("b", "2"), ("c", "1 + 0")]);
+    let (ok, text, outcomes, asked) = run(dir.path(), &["--together"]);
+    assert!(!ok, "{text}");
+    let wanted = [
+        ("mut-a", "killed-by-proof"),
+        ("mut-b", "killed-by-proof"),
+        ("mut-c", "survived"),
+    ];
+    assert_eq!(said(&outcomes), wanted, "{text}");
+    assert_eq!(
+        asked[..3],
+        [
+            "together --verify-module a --verify-module b --verify-module c",
+            "together --verify-module b --verify-module c",
+            "mut-a --verify-module a"
+        ]
+    );
+    assert!(
+        asked[3..].iter().all(|line| line.starts_with("mut-c ")),
+        "b, refused in the exact run, is not asked again; c, missing there, is: {asked:?}"
+    );
+    assert!(
+        text.contains(
+            "run 1: an error too many beside mut-a: asked alone, the other 2 together once more"
+        ) && text.contains("run 1 once more: 1 refused, each at its site"),
+        "{text}"
+    );
+    // Too few are left to share.
+    let dir = project(&[("a", "9"), ("b", "2")]);
+    let (ok, text, _, asked) = run(dir.path(), &["--together"]);
+    assert!(ok, "{text}");
+    assert_eq!(
+        asked,
+        [
+            "together --verify-module a --verify-module b",
+            "mut-a --verify-module a",
+            "mut-b --verify-module b"
+        ]
+    );
+}
+
+/// The second run has an error too many as well: it counts for nobody, and there is no third.
+#[test]
+fn a_second_run_that_is_not_exact_counts_for_nobody() {
+    let dir = project(&[("a", "9"), ("b", "9"), ("c", "2")]);
+    let (ok, text, outcomes, asked) = run(dir.path(), &["--together"]);
+    assert!(ok && outcomes.len() == 3, "{text}");
+    assert_eq!(
+        asked,
+        [
+            "together --verify-module a --verify-module b --verify-module c",
+            "together --verify-module b --verify-module c",
+            "mut-a --verify-module a",
+            "mut-b --verify-module b",
+            "mut-c --verify-module c"
+        ]
+    );
+    assert!(
+        text.contains("run 1 once more: 0 refused, each at its site")
+            && text.contains("2 to be asked alone"),
+        "{text}"
+    );
 }
 
 /// The same upset by a way that no text shows (the `8`): both errors lie at their places, and one is about termination. The run speaks for none.

@@ -105,10 +105,9 @@ pub fn list(options: ListOptions<'_>) -> Result<()> {
     if let Some(name) = planted_profile {
         loaded.config.planted_features.select_profile(name)?;
     }
-    anyhow::ensure!(
-        !together || by_module(&loaded.config),
-        "--together: no control can share a run, since no scoped_command with {{site_module}} is set; if a profile has it, name it by --planted-profile"
-    );
+    if together {
+        can_share(&loaded.config)?;
+    }
     let mut mutants = discover_since(&loaded, selection, none_new_inside, None)?;
     check_before_reveals(&loaded)?;
     retain_packages(&mut mutants, &loaded.root, selected_packages)?;
@@ -283,6 +282,9 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     set_feature_prefix(&mut loaded, feature_prefix, selection)?;
     if let Some(name) = planted_profile {
         loaded.config.planted_features.select_profile(name)?;
+    }
+    if together {
+        can_share(&loaded.config)?;
     }
     let root = &loaded.root;
     let accepted = baseline.map(baseline::load).transpose()?;
@@ -1201,6 +1203,15 @@ fn by_module(config: &config::Config) -> bool {
     scoped.any(|part| part.contains("{site_module}"))
 }
 
+/// `--together` where no control could share a run is a mistake, and not an answer.
+fn can_share(config: &config::Config) -> Result<()> {
+    anyhow::ensure!(
+        by_module(config),
+        "--together: no control can share a run, since no scoped_command with {{site_module}} is set; if a profile has it, name it by --planted-profile"
+    );
+    Ok(())
+}
+
 /// Controls with the Verus module of each, planted in one run.
 type Turn = Vec<(String, Mutant)>;
 
@@ -1246,9 +1257,10 @@ fn sharing(
 }
 
 /// `--together`: the controls that may share a run (`together::may`) in runs of one a module, each package's after its baseline. The results of those that such
-/// a run judged, and the controls that have to be asked alone: those that may not share, those without another beside them, all of a run that speaks for none
-/// (`oracle::together`), and each that its run did not refuse. So a run of several never says that a control survives, and only a refusal at the control's own
-/// place says that it does not.
+/// a run judged, and the controls that have to be asked alone. A run counts only if every error lies at the site of exactly one of its controls
+/// (`oracle::together`); one that is missing there is asked alone, and the others count. Controls whose module had an error too many leave the group and are
+/// asked alone; the rest is asked together once more, and that run counts only if it is exact, else each of them is asked alone. So a run of several never
+/// says that a control survives, and only a refusal at the control's own site, in a run without an unexplained error, says that it does not.
 fn execute_together(
     root: &Path,
     target: &Path,
@@ -1257,90 +1269,138 @@ fn execute_together(
     clean: &mut BTreeSet<String>,
     copy: &mut Option<materialize::Copy>,
 ) -> Result<(Vec<MutantResult>, Vec<Mutant>)> {
-    let planted = &config.planted_features;
     let log_root = root.join("target/verus-mutants/logs");
     let mut results = Vec::new();
     let (packages, mut alone) = sharing(root, mutants, config);
     for (package, turns) in packages {
         for (turn, group) in turns.into_iter().enumerate() {
-            let (modules, group): (Vec<String>, Vec<Mutant>) = group.into_iter().unzip();
             if clean.insert(package.clone()) {
-                planted_baseline(root, target, &group[0], config, &log_root)?;
+                planted_baseline(root, target, &group[0].1, config, &log_root)?;
             }
-            let all: Vec<_> = group.iter().flat_map(|c| c.edits.clone()).collect();
-            let texts = edits::plant(&all, |file| planted::read(root, file))
-                .map_err(|why| anyhow::anyhow!("controls of {package} together: {why}"))?;
-            let sites = group
-                .iter()
-                .filter_map(|c| c.oracle.expected_pattern.as_deref());
-            let sites: Vec<_> = sites.filter_map(crate::site::Site::parse).collect();
-            anyhow::ensure!(sites.len() == group.len(), "a control without a site");
-            // The run names no control: with this name the cfg turns nothing on.
-            let mut run = group[0].clone();
-            run.replacement = "together".into();
-            run.oracle.expected_pattern = None;
-            let modules: Vec<&str> = modules.iter().map(String::as_str).collect();
-            let command = oracle::expand_modules(&planted.scoped_command, &run, &modules);
-            eprintln!(
-                "together {package}, run {}: {} controls, one a module",
-                turn + 1,
-                group.len()
-            );
             if copy.is_none() {
                 *copy = Some(materialize::Copy::of(root, target)?);
             }
             let copy = copy.as_ref().expect("made above");
-            let (execution, said) = copy.with(&texts, |source| {
-                let command = command.clone();
-                let execution =
-                    execute_in_slot(source, target, &run, command, &config.verification)?;
-                let failed =
-                    execution.outcome != Outcome::Timeout && execution.returncode != Some(0);
-                let said = failed.then(|| oracle::together(source, &execution.output, &sites));
-                Ok((execution, said.flatten()))
-            })?;
-            let log = PathBuf::from(format!(
-                "target/verus-mutants/logs/together-{package}-{}.log",
-                turn + 1
-            ));
-            fs::write(root.join(&log), &execution.output)?;
-            let beside = group.len() - 1;
-            let each = execution.elapsed_seconds / group.len() as f64;
-            let said = said.unwrap_or_else(|| vec![false; group.len()]);
+            let first = format!("run {}", turn + 1);
+            let (mut group, mut name) = (group, first.clone());
+            let mut asked = ask_together(root, target, config, copy, &name, &group)?;
+            if let oracle::Shared::TooMany(leave) = &asked.said {
+                let (left, rest): (Vec<_>, Vec<_>) = group
+                    .into_iter()
+                    .enumerate()
+                    .partition(|(at, _)| leave.contains(at));
+                let names: Vec<&str> = left.iter().map(|(_, (_, c))| c.control()).collect();
+                eprintln!(
+                    "together {package}, {first}: an error too many beside {}: asked alone, the other {} together once more",
+                    names.join(", "),
+                    rest.len()
+                );
+                alone.extend(left.into_iter().map(|(_, (_, control))| control));
+                group = rest.into_iter().map(|(_, control)| control).collect();
+                if group.len() < 2 {
+                    alone.extend(group.into_iter().map(|(_, control)| control));
+                    continue;
+                }
+                name = format!("{first} once more");
+                asked = ask_together(root, target, config, copy, &name, &group)?;
+            }
+            let said = match asked.said {
+                oracle::Shared::Exact(said) => said,
+                _ => vec![false; group.len()],
+            };
             let refused = said.iter().filter(|refused| **refused).count();
             eprintln!(
-                "together {package}, run {}: {refused} refused, each at its site ({:.2}s); {} to be asked alone",
-                turn + 1,
-                execution.elapsed_seconds,
+                "together {package}, {name}: {refused} refused, each at its site ({:.2}s); {} to be asked alone",
+                asked.execution.elapsed_seconds,
                 group.len() - refused
             );
-            for (mutant, refused) in group.into_iter().zip(said) {
+            let beside = format!("with {} others in one run", group.len() - 1);
+            let each = asked.execution.elapsed_seconds / group.len() as f64;
+            for ((_, mutant), refused) in group.into_iter().zip(said) {
                 if !refused {
                     alone.push(mutant);
                     continue;
                 }
                 eprintln!("planted {}: {}", mutant.package, mutant.control());
-                eprintln!("planted   refused at its site, with {beside} others in one run");
+                eprintln!("planted   refused at its site, {beside}");
                 eprintln!("planted   {:?} ({each:.2}s)", Outcome::KilledByProof);
                 results.push(MutantResult {
                     mutant,
                     outcome: Outcome::KilledByProof,
-                    command: execution.command.clone(),
-                    returncode: execution.returncode,
+                    command: asked.execution.command.clone(),
+                    returncode: asked.execution.returncode,
                     elapsed_seconds: each,
-                    diagnostic: Some(format!(
-                        "refused at its site, with {beside} others in one run"
-                    )),
+                    diagnostic: Some(format!("refused at its site, {beside}")),
                     kill: None,
                     verified_packages: Vec::new(),
                     verified: None,
-                    log: log.clone(),
+                    log: asked.log.clone(),
                 });
             }
         }
     }
     alone.sort_by(|a, b| a.id.cmp(&b.id));
     Ok((results, alone))
+}
+
+/// One Verus run of several controls: what it did, what it says of them, and its log.
+struct Asked {
+    execution: oracle::Execution,
+    said: oracle::Shared,
+    log: PathBuf,
+}
+
+/// Plants the controls of `group` in `copy` together and verifies their modules, in the run that the log calls `name`.
+fn ask_together(
+    root: &Path,
+    target: &Path,
+    config: &config::Config,
+    copy: &materialize::Copy,
+    name: &str,
+    group: &[(String, Mutant)],
+) -> Result<Asked> {
+    let package = &group[0].1.package;
+    let all: Vec<_> = group.iter().flat_map(|(_, c)| c.edits.clone()).collect();
+    let texts = edits::plant(&all, |file| planted::read(root, file))
+        .map_err(|why| anyhow::anyhow!("controls of {package} together: {why}"))?;
+    let sites = group
+        .iter()
+        .filter_map(|(_, c)| c.oracle.expected_pattern.as_deref());
+    let sites: Vec<_> = sites.filter_map(crate::site::Site::parse).collect();
+    anyhow::ensure!(sites.len() == group.len(), "a control without a site");
+    // The run names no control: with this name the cfg turns nothing on.
+    let mut run = group[0].1.clone();
+    run.replacement = "together".into();
+    run.oracle.expected_pattern = None;
+    let modules: Vec<&str> = group.iter().map(|(module, _)| module.as_str()).collect();
+    let command = oracle::expand_modules(&config.planted_features.scoped_command, &run, &modules);
+    eprintln!(
+        "together {package}, {name}: {} controls, one a module",
+        group.len()
+    );
+    let (execution, said) = copy.with(&texts, |source| {
+        let execution =
+            execute_in_slot(source, target, &run, command.clone(), &config.verification)?;
+        // A run that passed refused nobody, and one that was cut says nothing.
+        let said = if execution.returncode == Some(0) {
+            oracle::Shared::Exact(vec![false; sites.len()])
+        } else if execution.outcome == Outcome::Timeout {
+            oracle::Shared::Nothing
+        } else {
+            oracle::together(source, &execution.output, &sites)
+        };
+        Ok((execution, said))
+    })?;
+    let log = PathBuf::from(format!(
+        "target/verus-mutants/logs/together-{package}-{}.log",
+        name.trim_start_matches("run ").replace(' ', "-")
+    ));
+    fs::write(root.join(&log), &execution.output)?;
+    Ok(Asked {
+        execution,
+        said,
+        log,
+    })
 }
 
 /// `--baseline-only`: the baseline of every package of `mutants` once, as a run of its controls has it.
