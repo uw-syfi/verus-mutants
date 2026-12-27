@@ -183,6 +183,9 @@ struct ListArgs {
     /// Refuse a planted control in the source that was not there at the merge base with REF: a new one stands outside it.
     #[arg(long, value_name = "REF", requires = "planted_only")]
     none_new_inside: Option<String>,
+    /// Say of each planted control that would share a run with others (`run --together`) in which run of its package: `turn`, from 1.
+    #[arg(long, requires_all = ["planted_only", "json"])]
+    together: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -300,6 +303,7 @@ fn main() -> Result<()> {
             let ListArgs {
                 common,
                 none_new_inside,
+                together,
             } = args;
             runner::list(
                 &common.manifest_path,
@@ -315,6 +319,7 @@ fn main() -> Result<()> {
                     runner::Selection::All
                 },
                 none_new_inside.as_deref(),
+                together,
             )
         }
         Command::ConvertPlanted(args) => {

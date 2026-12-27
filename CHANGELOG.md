@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.0
+
+- `list --planted-only --json --together` says of each control that would share a run in which run of its package (`turn`), so a plan that spreads
+  the controls over jobs can keep a run's controls in one job.
+
 ## 0.17.0
 
 - `run --planted-only --together`: controls of different modules of a package are planted in one Verus run, where each changes only the body of its site, and adds no call there.

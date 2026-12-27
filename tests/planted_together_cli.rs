@@ -149,6 +149,55 @@ fn controls_of_different_modules_share_a_run_and_one_module_has_one() {
     assert_eq!(alone, outcomes, "the same answers one by one");
 }
 
+/// `list --together` names the run that each control shares, as `run --together` makes it: a plan can keep a run's controls in one job.
+#[test]
+fn the_list_says_which_controls_share_a_run() {
+    let dir = project(&[
+        ("a", "2"),
+        ("a-more", "2"),
+        ("a-most", "2"),
+        ("b", "2"),
+        ("b-more", "2"),
+    ]);
+    let list = |more: &[&str]| -> Vec<(String, Option<u64>)> {
+        let output = Command::new(env!("CARGO_BIN_EXE_cargo-verus-mutants"))
+            .args(["verus-mutants", "list", "--planted-only", "--json"])
+            .arg("--manifest-path")
+            .arg(dir.path())
+            .args(more)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let list: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let of = |c: &serde_json::Value| {
+            let id = c["id"].as_str().unwrap().to_owned();
+            (id, c.get("turn").map(|turn| turn.as_u64().unwrap()))
+        };
+        list.as_array().unwrap().iter().map(of).collect()
+    };
+    assert!(list(&[]).iter().all(|(_, turn)| turn.is_none()));
+    let turns = list(&["--together"]);
+    let wanted = [
+        ("PF-app.mut-a", Some(1)),
+        ("PF-app.mut-a-more", Some(2)),
+        ("PF-app.mut-a-most", None),
+        ("PF-app.mut-b", Some(1)),
+        ("PF-app.mut-b-more", Some(2)),
+    ];
+    let wanted = wanted.map(|(id, turn)| (id.to_owned(), turn));
+    assert_eq!(turns, wanted);
+    // Asked by name in one job, the controls of a turn share one run there too.
+    let second = [
+        "--mutant",
+        "PF-app.mut-a-more",
+        "--mutant",
+        "PF-app.mut-b-more",
+    ];
+    let (ok, text, outcomes, asked) = run(dir.path(), &[&["--together"], &second[..]].concat());
+    assert!(ok && outcomes.len() == 2, "{text}");
+    assert_eq!(asked, ["together --verify-module a --verify-module b"]);
+}
+
 #[test]
 fn one_that_is_not_refused_is_asked_alone_and_survives() {
     let dir = project(&[("a", "2"), ("b", "1 + 0"), ("c", "2")]);
