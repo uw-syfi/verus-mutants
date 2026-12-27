@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -70,18 +71,24 @@ pub fn expand_modules(template: &[String], mutant: &Mutant, modules: &[&str]) ->
     command
 }
 
-/// What a Verus run said of several controls that were planted together, each to be refused by a proof at its own of `sites`: for each, whether it was.
-/// `None`: the run speaks for none of them, since Verus did not verify the program, or an error is not at exactly one of these places: something else is
-/// refused too, and nobody knows for which control; or since an error is about termination. A place where the solver reached its limit is not refused.
-pub fn together(
-    root: &std::path::Path,
-    output: &str,
-    sites: &[crate::site::Site],
-) -> Option<Vec<bool>> {
+/// What a Verus run said of several controls that were planted together, each to be refused by a proof at its own site.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Shared {
+    /// Every error lies at the site of exactly one of them: for each, whether it was refused. One whose site reached the solver's limit was not.
+    Exact(Vec<bool>),
+    /// An error too many, and each such in the file of one of them: these. The run counts for nobody.
+    TooMany(BTreeSet<usize>),
+    /// The run counts for nobody, and names nobody who could leave: Verus did not verify the program, or an error is elsewhere or about termination.
+    Nothing,
+}
+
+/// Reads [`Shared`] from the `output` of a run in `root` that failed. `sites`: of its controls, no two in one file.
+pub fn together(root: &std::path::Path, output: &str, sites: &[crate::site::Site]) -> Shared {
     if !adapters::verified_with_errors(output) {
-        return None;
+        return Shared::Nothing;
     }
     let (mut refused, mut limited) = (vec![false; sites.len()], vec![false; sites.len()]);
+    let mut too_many = BTreeSet::new();
     for (header, spans) in crate::site::errors(output) {
         if header.starts_with("error: could not compile")
             || header.starts_with("error: aborting due to")
@@ -90,20 +97,27 @@ pub fn together(
         }
         // Functions that reach each other by calls are proved to end together: such an error can be a neighbour's doing.
         if adapters::is_termination(&header) {
-            return None;
+            return Shared::Nothing;
         }
-        let at = crate::site::blamed(root, &header, &spans, sites)?;
+        let Some(at) = crate::site::blamed(root, &header, &spans, sites) else {
+            let Some(beside) = crate::site::beside(&header, &spans, sites) else {
+                return Shared::Nothing;
+            };
+            too_many.extend(beside);
+            continue;
+        };
         if adapters::is_solver_limit(&header) {
             limited[at] = true;
         } else {
             refused[at] = true;
         }
     }
-    Some(
-        refused
-            .iter()
-            .zip(limited)
-            .map(|(refused, limited)| *refused && !limited)
+    if !too_many.is_empty() {
+        return Shared::TooMany(too_many);
+    }
+    let each = refused.iter().zip(limited);
+    Shared::Exact(
+        each.map(|(refused, limited)| *refused && !limited)
             .collect(),
     )
 }

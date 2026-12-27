@@ -162,9 +162,7 @@ pub fn blamed(
     spans: &[(String, usize)],
     sites: &[Site],
 ) -> Option<usize> {
-    let exits = header.contains("postcondition not satisfied") && spans.len() > 1;
-    let places = if exits { &spans[1..] } else { spans.get(..1)? };
-    let mut at = places.iter().map(|place| {
+    let mut at = places(header, spans).iter().map(|place| {
         let mut held = holding(root, std::slice::from_ref(place), sites).into_iter();
         held.next().filter(|_| held.next().is_none())
     });
@@ -173,6 +171,35 @@ pub fn blamed(
 }
 
 /// Which of `sites` hold a location of `spans`, by their place in `sites`. A file is read under `root`, as [`refusal_matches`] reads it.
+/// Which of an error's locations `spans` say where it is: the exits of the body that broke its promise, else the first.
+fn places<'s>(header: &str, spans: &'s [(String, usize)]) -> &'s [(String, usize)] {
+    let exits = header.contains("postcondition not satisfied") && spans.len() > 1;
+    if exits {
+        &spans[1..]
+    } else {
+        &spans[..spans.len().min(1)]
+    }
+}
+
+fn is_file(file: &str, site: &Site) -> bool {
+    file == site.file || file.ends_with(&format!("/{}", site.file))
+}
+
+/// The places in `sites` of those whose files hold an error that is at none of them, or at several. `None`: it is nowhere, or in another file too.
+pub fn beside(header: &str, spans: &[(String, usize)], sites: &[Site]) -> Option<BTreeSet<usize>> {
+    let mut found = BTreeSet::new();
+    for (file, _) in places(header, spans) {
+        let here: Vec<usize> = (0..sites.len())
+            .filter(|i| is_file(file, &sites[*i]))
+            .collect();
+        if here.is_empty() {
+            return None;
+        }
+        found.extend(here);
+    }
+    (!found.is_empty()).then_some(found)
+}
+
 fn holding(root: &Path, spans: &[(String, usize)], sites: &[Site]) -> BTreeSet<usize> {
     let mut held = BTreeSet::new();
     for (file, line) in spans {
@@ -181,10 +208,7 @@ fn holding(root: &Path, spans: &[(String, usize)], sites: &[Site]) -> BTreeSet<u
         let Some(function) = fns.as_deref().and_then(|fns| innermost(fns, *line)) else {
             continue;
         };
-        let here = |site: &Site| {
-            let at_file = *file == site.file || file.ends_with(&format!("/{}", site.file));
-            at_file && site.names(function)
-        };
+        let here = |site: &Site| is_file(file, site) && site.names(function);
         held.extend((0..sites.len()).filter(|i| here(&sites[*i])));
     }
     held
