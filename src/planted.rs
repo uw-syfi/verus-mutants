@@ -198,10 +198,9 @@ fn twice_inside(
     let real_root = root.canonicalize()?;
     let mut asked = BTreeSet::new();
     for (file, (package, found)) in &controls.inside {
-        for ((_, name), code) in found.names.iter().zip(&found.code) {
+        for ((_, name), imports) in found.names.iter().zip(&found.imports) {
             let id = format!("PF-{package}.{name}");
-            // A place that switches no `use` on or off imports nothing.
-            if imports(code) && controls.found.iter().any(|c| c.id == id) {
+            if *imports && controls.found.iter().any(|c| c.id == id) {
                 asked.insert((file, package, name, id));
             }
         }
