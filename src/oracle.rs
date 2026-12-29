@@ -1478,19 +1478,34 @@ mod tests {
             classify(dir.path(), &m, Some(0), false, "").0,
             Outcome::Survived
         );
-        // Negative control: the solver's limit at the site refuses nothing.
-        let limit =
-            |line: usize| at(line).replace("assertion failed", "Resource limit (rlimit) exceeded");
-        assert_eq!(run(&limit(2)).0, Outcome::Timeout, "rlimit at the site");
-        assert_eq!(run(&limit(6)).0, Outcome::KilledElsewhere);
+        // Negative control: the solver's limit at the site refuses nothing, though Verus counts it among its errors. As each release writes it.
+        let limits = [
+            "Resource limit (rlimit) exceeded",
+            "function body check: resource limit (rlimit) exceeded; consider rerunning with `--profile` for more details",
+        ];
+        for said in limits {
+            let limit = |line: usize| at(line).replace("assertion failed", said);
+            assert_eq!(run(&limit(2)).0, Outcome::Timeout, "at the site: {said}");
+            assert_eq!(run(&limit(6)).0, Outcome::KilledElsewhere, "{said}");
+            let beside = format!("{}{}", limit(6), at(2));
+            assert_eq!(
+                run(&beside).0,
+                Outcome::KilledByProof,
+                "a true refusal beside it: {said}"
+            );
+        }
         // Without `expect`, any proof failure kills, as before; a limit does not.
         m.oracle.expected_pattern = None;
         let run = |out: &str| classify(dir.path(), &m, Some(1), false, out);
-        assert_eq!(run(&limit(2)).0, Outcome::Timeout);
-        assert_eq!(
-            run(&format!("{}{}", limit(2), at(6))).0,
-            Outcome::KilledByProof
-        );
+        for said in limits {
+            let limit = at(2).replace("assertion failed", said);
+            assert_eq!(run(&limit).0, Outcome::Timeout, "{said}");
+            assert_eq!(
+                run(&format!("{limit}{}", at(6))).0,
+                Outcome::KilledByProof,
+                "{said}"
+            );
+        }
         assert_eq!(
             classify(dir.path(), &m, Some(1), false, &at(6)).0,
             Outcome::KilledByProof

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// `verus.sh CONTROL --verify-module M..`: writes down what it was asked, then refuses, in the modules it was asked for, each file that holds a planted `2`
-/// at its line. A planted `3` is refused in `lib.rs`, another function than its own; a `4` reaches the solver's limit; a `5` does not compile. A `1 + 0` is harmless,
+/// at its line. A planted `3` is refused in `lib.rs`, another function than its own; a `4` reaches the solver's limit, in the words of Verus 0.2026.12.27; a `5` does not compile. A `1 + 0` is harmless,
 /// but is refused too while another file calls `g` where it did not, or holds an `8`: as when both functions come to stand in one circle of calls. A planted `9`
 /// is refused, and the first one of a run upsets the solver at `g`, the function behind it: an error too many.
 const VERUS: &str = r#"echo "$@" >> $CARGO_TARGET_DIR/ran.log; shift; n=0
@@ -18,7 +18,7 @@ while [ $# -gt 0 ]; do f=app/src/$2.rs; shift 2
   grep -q '{ 5 }' $f && { echo "error[E0308]: mismatched types"; echo " --> $f:1:1"; exit 101; }
   grep -q '{ 2 }' $f && { n=$((n+1)); echo "error: postcondition not satisfied"; echo " --> $f:1:1"; echo; }
   grep -q '{ 3 }' $f && { n=$((n+1)); echo "error: assertion failed"; echo " --> app/src/lib.rs:5:1"; echo; }
-  grep -q '{ 4 }' $f && { n=$((n+1)); echo "error: function body check: Resource limit (rlimit) exceeded"; echo " --> $f:1:1"; echo; }
+  grep -q '{ 4 }' $f && { n=$((n+1)); echo "error: function body check: resource limit (rlimit) exceeded; consider rerunning with --profile for more details"; echo " --> $f:1:1"; echo; }
 done
 if [ $n = 0 ]; then d=$CARGO_TARGET_DIR/debug/.fingerprint/app-0123456789abcdef; mkdir -p $d
   printf '%s' '{"features":"[\"mutant\"]"}' > $d/lib-app.json; echo 'verification results:: 3 verified, 0 errors'; exit 0; fi
