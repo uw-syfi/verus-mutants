@@ -6,7 +6,9 @@
 //! package with `[package.metadata.verus] verify = false` nothing else refuses it, so there it must fail.
 //!
 //! The controls of a package that a proof refuses are planted together, those whose edits overlap in different builds.
-//! When the build of a group fails, each half is planted alone, down to one control; so what two controls do to each other is never a
+//! When the build of a group fails, each error that lies in the text of one control, and that no other one can have made, names that
+//! control ([`own_errors`]), and the others are built once more without it. Where no error names one, those that change a body alone are
+//! parted from the others, and then each half is planted alone, down to one control; so what two controls do to each other is never a
 //! finding, and one that compiles only beside another one passes here. A control that the compiler refuses is always
 //! planted alone.
 
@@ -22,7 +24,7 @@ use crate::materialize;
 use crate::model::{Edit, Mutant, RefusedBy};
 use crate::oracle::{self, Compiled};
 use crate::planted;
-use crate::site::Site;
+use crate::site::{self, Site};
 
 /// What [`check`] found.
 #[derive(Debug, Default)]
@@ -69,37 +71,86 @@ pub fn check(
     let copy = materialize::Copy::of(root, target)?;
     for ((package, _), group) in groups {
         let builds = apart(root, group);
-        let mut parts: Vec<&[&Mutant]> = builds.iter().rev().map(Vec::as_slice).collect();
+        let mut parts: Vec<Vec<&Mutant>> = builds.into_iter().rev().collect();
         while let Some(part) = parts.pop() {
             let together: Vec<Edit> = part.iter().flat_map(|c| c.edits.clone()).collect();
-            let result = match edits::plant(&together, |file| planted::read(root, file)) {
+            let unverified = unverified.contains(package);
+            // What is broken, by its place in `part`; `None`: they fail, and no error names one.
+            let found = match edits::plant(&together, |file| planted::read(root, file)) {
                 Ok(planted) => copy.with(&planted, |source| {
                     report.runs += 1;
                     let built = oracle::compile(source, target, package, timeout_seconds)?;
-                    Ok(match part {
-                        [control] => broken(source, control, unverified.contains(package), built),
-                        _ => (!matches!(built, Compiled::Clean)).then(String::new),
+                    Ok(match (part.as_slice(), built) {
+                        ([control], built) => Some(
+                            broken(source, control, unverified, built)
+                                .map(|why| (0, why))
+                                .into_iter()
+                                .collect::<Vec<_>>(),
+                        ),
+                        (_, Compiled::Clean) => Some(Vec::new()),
+                        (_, Compiled::Unknown(_)) => None,
+                        (_, Compiled::Refused(output)) => {
+                            let own = own_errors(root, &part, &output);
+                            let named = own.into_iter().filter_map(|(at, text)| {
+                                let refused = Compiled::Refused(text);
+                                Some((at, broken(source, part[at], unverified, refused)?))
+                            });
+                            Some(named.collect::<Vec<_>>()).filter(|named| !named.is_empty())
+                        }
                     })
                 })?,
-                Err(why) => Some(why),
+                Err(why) if part.len() == 1 => Some(vec![(0, why)]),
+                Err(_) => None,
             };
-            match (part, result) {
-                ([control], None) => println!("ok      {}", control.id),
-                ([control], Some(why)) => {
-                    println!("BROKEN  {}", control.id);
-                    report.broken.push((control.id.clone(), why));
-                }
-                (_, None) => println!(
-                    "ok      {package}: {} controls compile together",
-                    part.len()
-                ),
-                (_, Some(_)) => {
-                    println!(
-                        "split   {package}: {} controls together fail; each half alone",
+            match found {
+                Some(found) if found.is_empty() => match part.as_slice() {
+                    [control] => println!("ok      {}", control.id),
+                    _ => println!(
+                        "ok      {package}: {} controls compile together",
                         part.len()
-                    );
-                    let (first, second) = part.split_at(part.len() / 2);
-                    parts.extend([second, first]);
+                    ),
+                },
+                Some(found) => {
+                    let mut rest = part;
+                    for (at, why) in found.into_iter().rev() {
+                        let control = rest.remove(at);
+                        println!("BROKEN  {}", control.id);
+                        // At once, for a run that is stopped says nothing at its end.
+                        if let Some(error) = site::errors(&why).first() {
+                            let at = error.at.as_ref();
+                            let at =
+                                at.map_or(String::new(), |(f, l, c)| format!(" ({f}:{l}:{c})"));
+                            println!("        {}{at}", error.header);
+                        }
+                        report.broken.push((control.id.clone(), why));
+                    }
+                    if !rest.is_empty() {
+                        println!("again   {package}: {} controls without them", rest.len());
+                        parts.push(rest);
+                    }
+                }
+                None => {
+                    let (within, about): (Vec<&Mutant>, Vec<&Mutant>) = part
+                        .iter()
+                        .partition(|control| reach(root, control) == Reach::Body);
+                    let how = if within.is_empty() || about.is_empty() {
+                        let mut first = part;
+                        let second = first.split_off(first.len() / 2);
+                        let how = format!("{} controls together fail; each half", {
+                            first.len() + second.len()
+                        });
+                        parts.extend([second, first]);
+                        how
+                    } else {
+                        let how = format!(
+                            "{} controls together fail; the {} that change a body alone, and the others,",
+                            part.len(),
+                            within.len()
+                        );
+                        parts.extend([about, within]);
+                        how
+                    };
+                    println!("split   {package}: {how} alone");
                 }
             }
         }
@@ -132,6 +183,98 @@ fn apart<'m>(root: &Path, group: Vec<&'m Mutant>) -> Vec<Vec<&'m Mutant>> {
         taken[at].extend(places);
     }
     parts
+}
+
+/// Who can see what a control changes.
+#[derive(PartialEq, Eq)]
+enum Reach {
+    /// Its edits stand in bodies that nothing else reads, or bring whole items under new names.
+    Body,
+    /// Anything else, a type or a head: an error in the text of another control can be its doing.
+    Others,
+}
+
+fn reach(root: &Path, control: &Mutant) -> Reach {
+    let own = control.edits.iter().all(|edit| {
+        if edit.replace.is_none() {
+            return true;
+        }
+        let read = |file: &Path| planted::read(root, file);
+        let (Ok(source), Ok(places)) = (
+            read(&edit.file),
+            edits::places(std::slice::from_ref(edit), read),
+        ) else {
+            return false;
+        };
+        let bodies = site::own_bodies(&source).unwrap_or_default();
+        places
+            .iter()
+            .all(|(_, start, end)| bodies.iter().any(|(from, to)| from < start && end < to))
+    });
+    if own {
+        Reach::Body
+    } else {
+        Reach::Others
+    }
+}
+
+/// The controls of `part`, by their place in it, that the errors of its build name, each with the text of its first one. An error names a
+/// control when it lies in the lines that the control planted, no other control planted in the same body, no other one changes what the rest
+/// of the crate sees, and it is not about two things of one name, which the other one may have brought.
+fn own_errors(root: &Path, part: &[&Mutant], output: &str) -> BTreeMap<usize, String> {
+    const TWICE: [&str; 6] = ["E0428", "E0592", "E0119", "E0201", "E0034", "E0252"];
+    let read = |file: &Path| planted::read(root, file);
+    let edits: Vec<&[Edit]> = part
+        .iter()
+        .map(|control| control.edits.as_slice())
+        .collect();
+    let Ok(landed) = edits::landed(&edits, read) else {
+        return BTreeMap::new();
+    };
+    let wide: Vec<usize> = (0..part.len())
+        .filter(|at| reach(root, part[*at]) == Reach::Others)
+        .collect();
+    let mut bodies: BTreeMap<&Path, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut named = BTreeMap::new();
+    for error in site::errors(output) {
+        let Some((file, line, _)) = &error.at else {
+            continue;
+        };
+        if TWICE.iter().any(|code| error.header.contains(code)) {
+            continue;
+        }
+        let holds = |landed: &edits::Landed<'_>| {
+            Path::new(file).ends_with(landed.file)
+                && landed.lines.0 <= *line
+                && *line <= landed.lines.1
+        };
+        let mut held = landed.iter().enumerate().filter_map(|(at, all)| {
+            let one = all.iter().find(|landed| holds(landed))?;
+            Some((at, one))
+        });
+        let (Some((at, here)), None) = (held.next(), held.next()) else {
+            continue;
+        };
+        if wide.iter().any(|other| *other != at) {
+            continue;
+        }
+        let bodies = bodies.entry(here.file).or_insert_with(|| {
+            let source = read(here.file).unwrap_or_default();
+            site::own_bodies(&source).unwrap_or_default()
+        });
+        let body = |landed: &edits::Landed<'_>| {
+            let (start, end) = landed.clean;
+            bodies.iter().find(|(from, to)| *from < start && end < *to)
+        };
+        let shared = landed.iter().enumerate().any(|(other, all)| {
+            let same = |l: &edits::Landed<'_>| l.file == here.file && body(l) == body(here);
+            other != at && body(here).is_some() && all.iter().any(same)
+        });
+        if !shared {
+            named.entry(at).or_insert(error.text);
+        }
+    }
+    named
 }
 
 fn by_compiler(control: &Mutant) -> bool {

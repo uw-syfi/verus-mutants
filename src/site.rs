@@ -239,6 +239,16 @@ pub fn function_at(root: &Path, file: &str, line: usize) -> Option<String> {
     Some(function.qualified.clone().unwrap_or(function.name.clone()))
 }
 
+/// The byte ranges of the bodies in `source` that nothing outside of them reads ([`FnSpan::own_body`]). `None`: it does not parse.
+pub fn own_bodies(source: &str) -> Option<Vec<(usize, usize)>> {
+    Some(
+        functions(source)?
+            .iter()
+            .filter_map(|f| f.own_body)
+            .collect(),
+    )
+}
+
 /// The place in `sites` of the one site that an error with the locations `spans` ([`errors`]) lies at. Where a body broke its promise, the exits of that body
 /// say it, all of them: the promise can stand in a trait. Without an exit, the first location says it. `None`: at none of them, at several, or nowhere.
 pub fn blamed(
