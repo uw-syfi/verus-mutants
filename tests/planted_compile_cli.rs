@@ -153,6 +153,33 @@ fn every_control_with_an_error_in_its_own_text_is_named_from_one_build() {
 }
 
 #[test]
+fn broken_controls_of_one_body_beside_a_changed_head_take_a_build_each() {
+    let guard = |name, replace, with| (name, "guard", "proof", "guard", replace, with);
+    let one = guard("mut-one", "let r =", "let r = gone() &&");
+    let two = guard("mut-two", "low(n);", "low(n) || lost();");
+    let low = ("mut-low", "low", "proof", "low", "n > 4", "n > 5");
+    // What the rest of the crate sees is changed too.
+    let (from, to) = ("fn last()", "fn last<T>()");
+    let head = ("mut-head", "last", "proof", "last", from, to);
+    let dir = project("", &[low, LAST, one, two, head]);
+    let (ok, text) = compile(dir.path(), &[]);
+    assert!(!ok && text.contains("2 of 5 control(s)"), "{text}");
+    for says in [
+        "apart   app: 2 of 5 controls hold an error that another one can have made: 2 build(s) for them (",
+        "BROKEN  PF-app.mut-one\n        error[E0425]: cannot find function `gone`",
+        "BROKEN  PF-app.mut-two\n        error[E0425]: cannot find function `lost`",
+        "ok      app: 3 controls compile together (",
+    ] {
+        assert!(text.contains(says), "{says}: {text}");
+    }
+    // All five, each of the two, and the others.
+    assert!(
+        !text.contains("split") && text.contains("4 build(s)"),
+        "{text}"
+    );
+}
+
+#[test]
 fn what_one_control_does_to_another_is_no_finding() {
     // Another one of the same body gives a name that this one says another type.
     let shadows = (
@@ -198,7 +225,8 @@ fn what_one_control_does_to_another_is_no_finding() {
     let dir = project("", &[calls, head]);
     let (_, text) = compile(dir.path(), &[]);
     assert!(
-        text.contains("ok      PF-app.mut-calls") && text.contains("change a body alone"),
+        text.contains("ok      PF-app.mut-calls")
+            && text.contains("apart   app: 1 of 2 controls hold an error"),
         "{text}"
     );
 }

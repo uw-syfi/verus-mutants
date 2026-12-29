@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.3
+
+- `compile`: controls that hold an error which another one can have made are built again apart from every such other one, all at once. Before, two broken controls in one body, or one beside a
+  control that changes a head, sent the whole group through halves: 18 builds where 4 say it. Each line says the seconds of its build.
+
 ## 0.20.2
 
 - `compile` names every control whose own text has an error from one build, with the compiler's line, and builds the others again without them. Before, a failed build was halved down to one
