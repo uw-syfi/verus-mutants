@@ -66,6 +66,55 @@ pub fn places(
         .collect()
 }
 
+/// One edit in the planted text of its file.
+pub struct Landed<'e> {
+    pub file: &'e Path,
+    /// The bytes of the clean text that go; none for text put between.
+    pub clean: (usize, usize),
+    /// The lines of the planted text that hold what came, 1-based.
+    pub lines: (usize, usize),
+}
+
+/// Where the edits of each of `controls` stand once all are planted together, as [`plant`] does it.
+pub fn landed<'e>(
+    controls: &[&'e [Edit]],
+    mut read: impl FnMut(&Path) -> Result<String, String>,
+) -> Result<Vec<Vec<Landed<'e>>>, String> {
+    // Each file's clean text, and the edits of it, each with the place of its control.
+    type Edited<'t> = (String, Vec<(usize, Placed<'t>)>);
+    let mut by_file: BTreeMap<&Path, Edited<'_>> = BTreeMap::new();
+    for (at, control) in controls.iter().enumerate() {
+        for edit in *control {
+            if !by_file.contains_key(edit.file.as_path()) {
+                by_file.insert(&edit.file, (read(&edit.file)?, Vec::new()));
+            }
+            let (source, placed) = by_file.get_mut(edit.file.as_path()).expect("just put in");
+            placed.push((at, place(edit, source)?));
+        }
+    }
+    let mut out: Vec<Vec<Landed<'_>>> = controls.iter().map(|_| Vec::new()).collect();
+    for (file, (source, mut placed)) in by_file {
+        placed.sort_by_key(|(_, p)| (p.start, p.end));
+        let (mut line, mut from) = (1, 0);
+        for (at, p) in placed {
+            line += source[from..p.start].matches('\n').count();
+            let last = line + p.with.matches('\n').count();
+            // The line break around text put between is not of its lines.
+            let lines = (
+                line + usize::from(p.with.starts_with('\n')),
+                last - usize::from(p.with.ends_with('\n')),
+            );
+            out[at].push(Landed {
+                file,
+                clean: (p.start, p.end),
+                lines,
+            });
+            (line, from) = (last, p.end);
+        }
+    }
+    Ok(out)
+}
+
 /// The planted texts of the files that `edits` change, read through `read`. All places are found in the clean text, so
 /// no edit sees another one. `Err`: the rest of a sentence that starts with the control's name.
 pub fn plant(
@@ -107,6 +156,31 @@ mod tests {
     use super::*;
 
     const SOURCE: &str = "fn a() {\n    go(1);\n}\n\nfn b() {\n    go(1);\n}\n";
+
+    #[test]
+    fn each_edit_is_found_again_in_the_text_with_all_of_them() {
+        let read = |_: &Path| Ok(SOURCE.to_owned());
+        let two_lines = [edit(Some("go(1)"), Some("a"), "one(\n1)")];
+        let mut new = edit(None, None, "fn c() {\n    gone();\n}");
+        new.after = Some("a".to_owned());
+        let (between, last) = ([new], [edit(Some("go(1)"), Some("b"), "lost()")]);
+        let controls: [&[Edit]; 3] = [&last, &two_lines, &between];
+        let all: Vec<Edit> = controls.iter().flat_map(|c| c.to_vec()).collect();
+        let text = plant(&all, read)
+            .unwrap()
+            .remove(Path::new("x.rs"))
+            .unwrap();
+        let text: Vec<&str> = text.lines().collect();
+        let found = landed(&controls, read).unwrap();
+        for (at, starts, ends) in [
+            (0, "    lost();", "    lost();"),
+            (1, "    one(", "1);"),
+            (2, "fn c() {", "}"),
+        ] {
+            let (from, to) = found[at][0].lines;
+            assert_eq!((text[from - 1], text[to - 1]), (starts, ends), "{at}");
+        }
+    }
 
     fn edit(replace: Option<&str>, function: Option<&str>, with: &str) -> Edit {
         Edit {

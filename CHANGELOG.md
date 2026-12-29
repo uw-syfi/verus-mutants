@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.2
+
+- `compile` names every control whose own text has an error from one build, with the compiler's line, and builds the others again without them. Before, a failed build was halved down to one
+  control, a build a half, and a run with a limit on its time ended behind the first name. What two controls do to each other is still no finding: an error counts for a control when no other
+  one planted in the same body or changed what the rest of the crate sees.
+
 ## 0.20.1
 
 - Four messages of failed proofs that 0.20.0 took for unknown: an index out of bounds (`precondition not met: index in bounds for this access`), a field of a union in another variant, the

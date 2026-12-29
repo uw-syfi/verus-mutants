@@ -131,6 +131,79 @@ fn a_control_that_no_longer_compiles_is_broken_by_name() {
 }
 
 #[test]
+fn every_control_with_an_error_in_its_own_text_is_named_from_one_build() {
+    let (_, site, by, function, replace, _) = STALE;
+    let gone = ("mut-gone", "low", "proof", "low", "n > 4", "n > lost()");
+    let typed = ("mut-ill", site, by, function, replace, "true");
+    let dir = project("", &[ALL, gone, typed]);
+    let (ok, text) = compile(dir.path(), &[]);
+    assert!(!ok && text.contains("2 of 3 control(s)"), "{text}");
+    for says in [
+        "BROKEN  PF-app.mut-gone\n        error[E0425]: cannot find function `lost` in this scope (app/src/lib.rs:4:",
+        "BROKEN  PF-app.mut-ill\n        error[E0308]: mismatched types (app/src/lib.rs:13:",
+        "ok      PF-app.mut-all",
+    ] {
+        assert!(text.contains(says), "{says}: {text}");
+    }
+    // One build says both, and one is for the rest.
+    assert!(
+        !text.contains("split") && text.contains("2 build(s)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn what_one_control_does_to_another_is_no_finding() {
+    // Another one of the same body gives a name that this one says another type.
+    let shadows = (
+        "mut-shadows",
+        "guard",
+        "proof",
+        "guard",
+        "let r",
+        "let n = 1u8; let r",
+    );
+    let says = (
+        "mut-says",
+        "guard",
+        "proof",
+        "guard",
+        "low(n)",
+        "low(n + 1)",
+    );
+    let dir = project("", &[says, shadows]);
+    let (ok, text) = compile(dir.path(), &[]);
+    assert!(
+        !ok && text.contains("ok      PF-app.mut-says")
+            && text.contains("BROKEN  PF-app.mut-shadows"),
+        "{text}"
+    );
+    // Another one changes the head of a function that this one calls.
+    let head = (
+        "mut-head",
+        "low",
+        "proof",
+        "low",
+        "n: u64",
+        "n: u64, _m: u64",
+    );
+    let calls = (
+        "mut-calls",
+        "guard",
+        "proof",
+        "guard",
+        "low(n)",
+        "low(n + 1)",
+    );
+    let dir = project("", &[calls, head]);
+    let (_, text) = compile(dir.path(), &[]);
+    assert!(
+        text.contains("ok      PF-app.mut-calls") && text.contains("change a body alone"),
+        "{text}"
+    );
+}
+
+#[test]
 fn edits_of_two_controls_that_overlap_are_no_finding() {
     let other = (
         "mut-other",

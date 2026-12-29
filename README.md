@@ -563,8 +563,9 @@ that is counted already.
 package's library, `--profile check`). An edit can find its place and still plant code that names a function the project has renamed; `run`
 says so too, but later. A control that a proof must refuse has to compile. One with `by = "compiler"` has to fail inside its expected site,
 or compile, since Verus's own mode and visibility checks refuse more than rustc does; in a package with `verify = false` it has to fail. Lints
-do not count. The controls of a package are planted together, those whose edits overlap in different builds, and halved when a build fails, so each broken
-one is named alone. One that compiles only beside another one passes here, and is caught by `run`.
+do not count. The controls of a package are planted together, those whose edits overlap in different builds. When a build fails, each error in the text of one control
+names it at once, unless another control can have made it, and the others are built again without it; where no error names one, they are halved. So each broken
+one is named by itself. One that compiles only beside another one passes here, and is caught by `run`.
 
 This check does not look at everything. Plain cargo erases ghost code, so what is planted inside a proof, a `proof` block or a contract is not
 compiled here: a lemma that was renamed there is seen by `run` alone.
