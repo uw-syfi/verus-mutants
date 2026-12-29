@@ -118,6 +118,10 @@ struct CompileArgs {
     /// Only this control. May be repeated. One that the source holds behind the cfg is an error.
     #[arg(long = "mutant", value_name = "ID")]
     mutants: Vec<String>,
+    /// Write the id of each control here as soon as a build has judged it, one a line: when a clock stops the run, the others have
+    /// no answer.
+    #[arg(long, value_name = "FILE")]
+    answered: Option<PathBuf>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -401,9 +405,12 @@ fn run(cli: Cli) -> Result<()> {
                 args.json,
             )
         }
-        Command::Compile(args) => {
-            runner::compile(&args.manifest_path, &args.packages, &args.mutants)
-        }
+        Command::Compile(args) => runner::compile(
+            &args.manifest_path,
+            &args.packages,
+            &args.mutants,
+            args.answered.as_deref(),
+        ),
         Command::Plain(args) => runner::plain(runner::PlainOptions {
             manifest: &args.manifest_path,
             list: args.list,

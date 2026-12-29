@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.4
+
+- `compile` of several packages builds them once as they are, all together, before it plants anything: the crates below them are built side by side, not one package's after another's. The packages are asked in the
+  order in which `--mutant` names their controls. `--answered FILE` gets the name of each control as soon as a build has judged it, so a caller whose clock ran out knows which have no answer.
+
 ## 0.20.3
 
 - `compile`: controls that hold an error which another one can have made are built again apart from every such other one, all at once. Before, two broken controls in one body, or one beside a

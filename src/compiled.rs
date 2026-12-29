@@ -13,6 +13,9 @@
 //! what two controls do to each other is never a finding, and one that compiles only beside another one passes here. A control that the
 //! compiler refuses is always planted alone. Each line says the seconds of its build, so a run that is stopped has said where its time
 //! went.
+//!
+//! The first build of a package waits for every crate below it. So with several packages all of them are built once as they are, together,
+//! before any fault is planted ([`oracle::warm`]). They are asked in the order in which their controls come.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -29,6 +32,9 @@ use crate::oracle::{self, Compiled};
 use crate::planted;
 use crate::site::{self, Site};
 
+/// The controls that are built together: of one package, and alone for each that the compiler refuses (its id).
+type Group<'c> = ((&'c str, Option<&'c str>), Vec<&'c Mutant>);
+
 /// What [`check`] found.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -42,7 +48,8 @@ pub struct Report {
     pub broken: Vec<(String, String)>,
 }
 
-/// Builds the library of each package with its `controls` planted. `unverified`: the packages Verus checks nothing in.
+/// Builds the library of each package with its `controls` planted. `unverified`: the packages Verus checks nothing in. `answered` hears of each
+/// control as soon as a build has judged it.
 pub fn check(
     root: &Path,
     target: &Path,
@@ -50,20 +57,24 @@ pub fn check(
     controls: &[Mutant],
     unverified: &BTreeSet<String>,
     timeout_seconds: u64,
+    answered: &mut dyn FnMut(&Mutant) -> Result<()>,
 ) -> Result<Report> {
     let mut groups: BTreeMap<(&str, Option<&str>), Vec<&Mutant>> = BTreeMap::new();
+    let mut order: Vec<&str> = Vec::new();
     for control in controls {
         let alone = by_compiler(control).then_some(control.id.as_str());
         // What holds the planted text is built: the control's own package, or the one it is planted in.
         let built = planted::planted_in(root, packages, control).unwrap_or(&control.package);
+        if !order.contains(&built) {
+            order.push(built);
+        }
         let group = groups.entry((built, alone));
         group.or_default().push(control);
     }
-    let built: BTreeSet<&str> = groups.keys().map(|(package, _)| *package).collect();
     let mut report = Report {
         controls: controls.len(),
         by_compiler: controls.iter().filter(|c| by_compiler(c)).count(),
-        packages: built.len(),
+        packages: order.len(),
         ..Report::default()
     };
     if controls.is_empty() {
@@ -72,6 +83,17 @@ pub fn check(
     // Two runs on one target directory would take each other's build for their own.
     let _turn = materialize::turn(target, "compile")?;
     let copy = materialize::Copy::of(root, target)?;
+    if order.len() > 1 {
+        let start = Instant::now();
+        oracle::warm(copy.path(), target, &order, timeout_seconds)?;
+        println!(
+            "first   {} packages together as they are ({:.1} s)",
+            order.len(),
+            start.elapsed().as_secs_f64()
+        );
+    }
+    let mut groups: Vec<Group<'_>> = groups.into_iter().collect();
+    groups.sort_by_key(|((package, _), _)| order.iter().position(|name| name == package));
     for ((package, _), group) in groups {
         let builds = apart(root, group);
         let mut parts: Vec<Vec<&Mutant>> = builds.into_iter().rev().collect();
@@ -111,13 +133,16 @@ pub fn check(
             };
             let took = format!("({:.1} s)", start.elapsed().as_secs_f64());
             match found {
-                Some(found) if found.is_empty() => match part.as_slice() {
-                    [control] => println!("ok      {} {took}", control.id),
-                    _ => println!(
-                        "ok      {package}: {} controls compile together {took}",
-                        part.len()
-                    ),
-                },
+                Some(found) if found.is_empty() => {
+                    match part.as_slice() {
+                        [control] => println!("ok      {} {took}", control.id),
+                        _ => println!(
+                            "ok      {package}: {} controls compile together {took}",
+                            part.len()
+                        ),
+                    }
+                    part.iter().try_for_each(|control| answered(control))?;
+                }
                 Some(found) => {
                     let mut rest = part;
                     for (at, why) in found.into_iter().rev() {
@@ -130,6 +155,7 @@ pub fn check(
                                 at.map_or(String::new(), |(f, l, c)| format!(" ({f}:{l}:{c})"));
                             println!("        {}{at}", error.header);
                         }
+                        answered(control)?;
                         report.broken.push((control.id.clone(), why));
                     }
                     if !rest.is_empty() {

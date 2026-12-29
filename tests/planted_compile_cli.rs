@@ -180,6 +180,65 @@ fn broken_controls_of_one_body_beside_a_changed_head_take_a_build_each() {
 }
 
 #[test]
+fn packages_are_built_together_first_and_asked_in_the_callers_order() {
+    let dir = project("", &[LAST]);
+    let root = dir.path();
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"below\", \"other\"]\nresolver = \"2\"\n",
+    );
+    for (name, needs) in [
+        ("below", ""),
+        ("other", "below = { path = \"../below\" }\n"),
+    ] {
+        let head =
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+        write(
+            root,
+            &format!("{name}/Cargo.toml"),
+            &format!("{head}[features]\nmutant = []\n[dependencies]\n{needs}"),
+        );
+        write(
+            root,
+            &format!("{name}/src/lib.rs"),
+            "pub fn one() -> u64 {\n    1\n}\n",
+        );
+    }
+    let table = "planted_features.expect.\"PF-other.mut-one\"";
+    write(
+        root,
+        "controls.d/PF-other.mut-one.toml",
+        &format!("[{table}]\nsite = \"other/src/lib.rs::one\"\n[[{table}.edit]]\nfile = \"other/src/lib.rs\"\nfn = \"one\"\nreplace = '1'\nwith = 'below::gone()'\n"),
+    );
+    let file = root.join("answered");
+    let mut args = vec!["--answered", file.to_str().unwrap()];
+    args.extend([
+        "--mutant",
+        "PF-other.mut-one",
+        "--mutant",
+        "PF-app.mut-last",
+    ]);
+    let (ok, text) = compile(root, &args);
+    let at = |says: &str| text.find(says).unwrap_or_else(|| panic!("{says}: {text}"));
+    assert!(!ok, "{text}");
+    let order = [
+        "first   2 packages together as they are (",
+        "BROKEN  PF-other.mut-one",
+        "ok      PF-app.mut-last",
+    ];
+    assert!(
+        order.windows(2).all(|two| at(two[0]) < at(two[1])),
+        "{text}"
+    );
+    let named = fs::read_to_string(file).unwrap();
+    assert_eq!(named, "PF-other.mut-one\nPF-app.mut-last\n");
+    // One package has nobody to wait beside.
+    let (ok, text) = compile(root, &["--mutant", "PF-app.mut-last"]);
+    assert!(ok && !text.contains("first "), "{text}");
+}
+
+#[test]
 fn what_one_control_does_to_another_is_no_finding() {
     // Another one of the same body gives a name that this one says another type.
     let shadows = (
