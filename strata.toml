@@ -154,6 +154,11 @@ depends_on = ["cargo", "config", "controls", "model", "planted"]
 path = "compiled"
 depends_on = ["cargo", "edits", "materialize", "model", "oracle", "planted", "site"]
 
+# Reads kept runs again. It runs nothing: `oracle` only tells it what an exit status of 0 is worth.
+[[crate.module]]
+path = "replay"
+depends_on = ["edits", "find", "model", "oracle", "planted", "reading", "verdict"]
+
 [[crate.module]]
 path = "materialize"
 depends_on = ["find", "model"]

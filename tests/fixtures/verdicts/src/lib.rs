@@ -3,6 +3,7 @@
 use vstd::prelude::*;
 
 pub mod cases;
+pub mod more;
 pub mod other;
 
 verus! {

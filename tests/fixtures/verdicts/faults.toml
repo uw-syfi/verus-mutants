@@ -197,3 +197,119 @@ replace = 'else { 7 }'
 with = 'else { 8 }'
 site = "src/cases.rs::postcondition"
 verdict = "survived"
+
+[[fault]]
+name = "invariant-collision"
+file = "src/more.rs"
+replace = 'requires a.namespace() != b.namespace(),'
+with = 'requires a.namespace() != 7,'
+site = "src/more.rs::both_open"
+verdict = "refused-by-proof"
+kind = "invariant-mask"
+
+[[fault]]
+name = "mask-of-the-scope"
+file = "src/more.rs"
+replace = '''
+    requires a.namespace() == 3,
+    opens_invariants [ 3int ]
+{
+    open_local'''
+with = '''
+    requires a.namespace() == 4,
+    opens_invariants [ 3int ]
+{
+    open_local'''
+site = "src/more.rs::masked"
+verdict = "refused-by-proof"
+kind = "invariant-mask"
+
+[[fault]]
+name = "mask-of-the-caller"
+file = "src/more.rs"
+replace = '''
+    opens_invariants [ 3int ]
+{
+    masked'''
+with = '''
+    opens_invariants none
+{
+    masked'''
+site = "src/more.rs::calls_masked"
+verdict = "refused-by-proof"
+kind = "invariant-mask"
+
+[[fault]]
+name = "unwind"
+file = "src/more.rs"
+replace = '''
+pub fn silent()
+    no_unwind
+'''
+with = '''
+pub fn silent()
+'''
+site = "src/more.rs::calls_silent"
+verdict = "refused-by-proof"
+kind = "unwind"
+
+[[fault]]
+name = "type-invariant"
+file = "src/more.rs"
+replace = 'Small { n: 9 }'
+with = 'Small { n: 10 }'
+site = "src/more.rs::Small::new"
+verdict = "refused-by-proof"
+kind = "type-invariant"
+
+[[fault]]
+name = "closure-requires"
+file = "src/more.rs"
+replace = 'requires f.requires((3u8,)),'
+with = 'requires f.requires((4u8,)),'
+site = "src/more.rs::applies"
+verdict = "refused-by-proof"
+kind = "precondition"
+
+[[fault]]
+name = "state-machine"
+file = "src/more.rs"
+replace = 'assert_add_option(x > 3)'
+with = 'assert_add_option(x > 4)'
+site = "src/more.rs::transition"
+verdict = "refused-by-proof"
+kind = "precondition"
+
+[[fault]]
+name = "signed-overflow"
+file = "src/cases.rs"
+replace = '''
+pub fn division(x: u8, y: u8) -> (r: u8)
+    requires y > 0,'''
+with = '''
+pub fn division(x: i8, y: i8) -> (r: i8)
+    requires y != 0,'''
+site = "src/cases.rs::division"
+verdict = "refused-by-proof"
+
+[[fault]]
+name = "compute-only"
+file = "src/cases.rs"
+replace = '''
+pub proof fn compute() {
+    assert(1 + 1 == 2)'''
+with = '''
+pub proof fn compute(x: int) {
+    assert(x == 2)'''
+site = "src/cases.rs::compute"
+verdict = "refused-by-proof"
+kind = "compute"
+
+[[fault]]
+name = "loop-measure"
+file = "src/cases.rs"
+replace = 'decreases 10 - i,'
+with = 'decreases 10int,'
+site = "src/cases.rs::invariant"
+verdict = "refused-by-proof"
+kind = "decreases"

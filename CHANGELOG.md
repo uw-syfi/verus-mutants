@@ -6,7 +6,8 @@
   message that this tool did not know, an exhausted solver among them, could pass for a refusal. Such a run is an `infrastructure-failure` now.
 - `summary.json`: each result has `verdict`, which tells apart what `outcome` puts together (crashed, cut off, an unknown error, a failed command), and `evidence`, the error it rests on;
   `baselines` has Verus's counts for the clean source; `verdict_rule` is the number to keep with a verdict. The words of `outcome` are the same.
-- Every class of failure has an exit status of its own. They were all 1.
+- `run --class-exit-codes`: every class of failure has an exit status of its own. Without it they are all 1, as before.
+- `replay` reads the kept runs of an earlier campaign again by today's rule, and says which verdicts change.
 - Verus's messages for termination, `by (compute)`, `by (bit_vector)`, invariant masks, signed overflow, `Pin` and the safety conditions of `vstd`'s state machines have their kinds. A project names its
   own `custom_err` messages in `verification.proof_messages`.
 - `obligation = { kind, says }` beside an expected site: which obligation has to fail there.

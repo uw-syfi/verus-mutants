@@ -81,6 +81,7 @@ src/materialize.rs  isolated copies and guarded source edits
 src/oracle.rs       the commands of the oracles
 src/reading.rs      what one run printed: typed errors, and how the run ended
 src/verdict.rs      the verdict on a mutant from what its run said
+src/replay.rs       kept runs read again by today's rule
 src/adapters/       Verus output knowledge, one adapter per output generation
 src/process.rs      process groups, timeouts and interrupts
 src/runner.rs       baselines, selection, and campaign orchestration
@@ -856,13 +857,21 @@ This tool keeps no verdicts and takes none from an earlier run. Whoever does has
 and in `--version`, and ask again when it is another one: it grows whenever the same output can get another verdict. A summary
 without it is of rule 1 (until 0.19.1), where any error that Verus counted was a refusal, an exhausted solver in some releases too.
 
+### Reading kept runs again
+
+`cargo verus-mutants replay SUMMARY.. [--logs DIR] [--json]` reads the runs of an earlier campaign by today's rule and runs nothing. It needs
+each run's `summary.json` whole (the exit status and the mutant stand there), the logs that it names, and the source on the commit that the runs were on, since
+an error is a line and a site is a function. It prints how many verdicts change from which class to which, each of them by name, and the runs that do not hold
+enough to say: a log that is gone, a shared run that would not count today. Vacuity probes and redundancy mutants are not read again.
+
 ### Exit status
+
+0: every mutant was refused as expected (or a survivor was accepted, by `--baseline` or `--minimum-kill-rate`). 2: a wrong argument. Everything else
+is 1, and `verdict` in the summary says what it was. With `run --class-exit-codes` each class has a status of its own:
 
 | Status | Means |
 | --- | --- |
-| 0 | every mutant was refused as expected (or a survivor was accepted, by `--baseline` or `--minimum-kill-rate`) |
 | 1 | an error of the configuration, the selection or the machine |
-| 2 | a wrong argument |
 | 3 | a survivor |
 | 4 | `refused-elsewhere` |
 | 5 | `vacuous` |
@@ -874,8 +883,7 @@ without it is of rule 1 (until 0.19.1), where any error that Verus counted was a
 | 11 | `tool-failure` |
 | 12 | a clean baseline failed, so there is no verdict |
 
-With several of them it is that of the first in this order: 8, 9, 10, 11, 7, 6, 4, 5, 3. Until 0.19.1 all of these were 1, so a caller
-that asks for 0 reads the same as before.
+With several of them it is that of the first in this order: 8, 9, 10, 11, 7, 6, 4, 5, 3.
 
 ## MVP limits
 

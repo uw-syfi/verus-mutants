@@ -885,7 +885,7 @@ mod tests {
                 let word = |key: &str| fault.get(key).and_then(|v| v.as_str()).unwrap_or_default();
                 let dir = tempfile::tempdir().unwrap();
                 std::fs::create_dir(dir.path().join("src")).unwrap();
-                for file in ["src/cases.rs", "src/other.rs"] {
+                for file in ["src/cases.rs", "src/more.rs", "src/other.rs"] {
                     let mut text = std::fs::read_to_string(fixture.join(file)).unwrap();
                     if file == word("file") {
                         text = text.replacen(word("replace"), word("with"), 1);
