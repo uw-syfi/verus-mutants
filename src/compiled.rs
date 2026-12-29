@@ -33,6 +33,9 @@ use crate::oracle::{self, Compiled};
 use crate::planted;
 use crate::site::{self, Site};
 
+/// The controls that are built together: of one package, and alone for each that the compiler refuses (its id).
+type Group<'c> = ((&'c str, Option<&'c str>), Vec<&'c Mutant>);
+
 /// What [`check`] found.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -88,7 +91,7 @@ pub fn check(
             start.elapsed().as_secs_f64()
         );
     }
-    let mut groups: Vec<((&str, Option<&str>), Vec<&Mutant>)> = groups.into_iter().collect();
+    let mut groups: Vec<Group<'_>> = groups.into_iter().collect();
     groups.sort_by_key(|((package, _), _)| order.iter().position(|name| name == package));
     let left = |package: &str| controls_of(&groups, package);
     let mut waits: BTreeMap<&str, (usize, usize)> = order.iter().map(|p| (*p, left(p))).collect();
@@ -216,7 +219,7 @@ pub fn check(
 }
 
 /// How many groups `package` has, and how many controls.
-fn controls_of(groups: &[((&str, Option<&str>), Vec<&Mutant>)], package: &str) -> (usize, usize) {
+fn controls_of(groups: &[Group<'_>], package: &str) -> (usize, usize) {
     let of = groups.iter().filter(|((name, _), _)| *name == package);
     of.fold((0, 0), |(n, all), (_, group)| (n + 1, all + group.len()))
 }
