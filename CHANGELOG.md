@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.2
+
+- Planted controls are built and asked in one folder, `verus-mutants-sources/copy` in the target directory: the baseline, `--baseline-only`, the shared runs, the controls with
+  edits and those behind the cfg alone, and the next run in the same one. `cargo verus` names each package to its driver by the hash of its full path, and Cargo 1.100
+  builds a package again when that name changes. Before, the baseline ran in the project and the controls in a copy with a new path each run, so the first control of each
+  run built every package below it, inside its own time limit. A second run on the same target directory at the same time has a path of its own.
+- So the baseline command runs in the copy too. It holds what the project's root holds, without `.git`, `target` and `.verus-mutants`.
+
 ## 0.19.1
 
 - Verus's sentences are read whatever their capitals. Verus 0.2026.12.27 writes `resource limit (rlimit) exceeded` with a small letter, and a control or a probe that only

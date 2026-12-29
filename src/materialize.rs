@@ -10,8 +10,11 @@ use crate::model::{Campaign, Mutant};
 
 /// **A private copy of the project for controls that edit its source.** Every file keeps its modification time, and the
 /// commands build into the project's own target directory. Cargo names a workspace's packages by their paths inside the
-/// workspace, so it finds each package that no control changes as built before, and nothing is written into the project's
-/// own tree. The copy lies in the target directory and goes when it is dropped; what a killed run left there goes with the
+/// workspace, but `cargo verus` names them to its driver by the hash of their full path, and Cargo since 1.100 builds a
+/// package again when that name changes. So the copy lies at one path (`verus-mutants-sources/copy`), run after run, and all
+/// that is built for planted controls is built in it: the next run finds each package that no control changes as built
+/// before. A second run on the same target directory at the same time takes a path of its own, and builds anew there.
+/// Nothing is written into the project's own tree. The copy goes when it is dropped; what a killed run left goes with the
 /// next one.
 pub struct Copy {
     source: PathBuf,
@@ -34,14 +37,26 @@ impl Copy {
                 remove_any(&path)?;
             }
         }
-        let own = tempfile::Builder::new()
-            .prefix("run-")
-            .tempdir_in(&base)?
-            .keep();
-        let lock = own.with_extension("lock");
-        let lock =
-            fs::File::create(&lock).with_context(|| format!("creating {}", lock.display()))?;
-        lock.lock()?;
+        let fixed = base.join("copy");
+        let (own, lock) = match hold(&fixed.with_extension("lock"))? {
+            Some(lock) => {
+                // A run that was killed before it had written its lock's name, or by hand.
+                remove_any(&fixed)?;
+                fs::create_dir(&fixed).with_context(|| format!("creating {}", fixed.display()))?;
+                (fixed, lock)
+            }
+            None => {
+                let own = tempfile::Builder::new()
+                    .prefix("run-")
+                    .tempdir_in(&base)?
+                    .keep();
+                let lock = own.with_extension("lock");
+                let lock = fs::File::create(&lock)
+                    .with_context(|| format!("creating {}", lock.display()))?;
+                lock.lock()?;
+                (own, lock)
+            }
+        };
         let copy = Copy {
             source: own,
             renewed: false,
@@ -106,6 +121,11 @@ impl Copy {
         Ok((copy, own))
     }
 
+    /// Where the copy lies.
+    pub fn path(&self) -> &Path {
+        &self.source
+    }
+
     /// Runs `work` in the copy with each file of `planted` holding its planted text, then puts the copy back as it was.
     pub fn with<T>(
         &self,
@@ -128,6 +148,37 @@ impl Copy {
         }
         result
     }
+}
+
+/// The lock at `path`, or `None` while another run holds it. A run that ends removes its lock, so one that was got on a file
+/// that is no longer at `path` holds nothing, and the file that is there now is asked.
+fn hold(path: &Path) -> Result<Option<fs::File>> {
+    let locking = || format!("locking {}", path.display());
+    loop {
+        let file = fs::File::options()
+            .create(true)
+            .append(true)
+            .open(path)
+            .with_context(locking)?;
+        match file.try_lock() {
+            Ok(()) if same_file(&file, path) => return Ok(Some(file)),
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(fs::TryLockError::Error(error)) => return Err(error).with_context(locking),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn same_file(file: &fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let there = fs::metadata(path).map(|m| (m.dev(), m.ino()));
+    file.metadata().map(|m| (m.dev(), m.ino())).ok() == there.ok()
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &fs::File, path: &Path) -> bool {
+    path.exists()
 }
 
 /// Waits until no other run on `target` holds `name`, and holds it until the file is dropped.
@@ -319,6 +370,28 @@ pub fn apply(root: &Path, mutant: &Mutant) -> Result<()> {
 mod tests {
     use std::fs;
     use std::time::{Duration, SystemTime};
+
+    /// A copy lies where the last one did, a second one beside it somewhere else, and what a killed run left at the one path is
+    /// not taken over: a file that the project no longer has would be built.
+    #[test]
+    fn a_copy_lies_where_the_last_one_did() {
+        let project = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        fs::write(project.path().join("a.rs"), "fn a() {}").unwrap();
+        let copy = || super::Copy::of(project.path(), target.path()).unwrap();
+        let fixed = target.path().join("verus-mutants-sources/copy");
+        let first = copy();
+        let beside = copy();
+        assert_eq!(first.path(), fixed);
+        assert_ne!(beside.path(), fixed);
+        drop(first);
+        assert!(!fixed.exists());
+        fs::create_dir_all(&fixed).unwrap();
+        fs::write(fixed.join("left.rs"), "fn left() {}").unwrap();
+        let next = copy();
+        assert_eq!(next.path(), fixed);
+        assert!(fixed.join("a.rs").exists() && !fixed.join("left.rs").exists());
+    }
 
     /// An unchanged file keeps its modification time; a changed file is rewritten; a file the project dropped is
     /// removed; `target` is left alone.

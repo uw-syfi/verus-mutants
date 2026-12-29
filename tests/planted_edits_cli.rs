@@ -127,6 +127,36 @@ fn edits_run_in_a_private_copy_that_goes_again() {
     assert_eq!(left, 0, "nothing of the copy is left");
 }
 
+/// Cargo builds a package of a `cargo verus` build again when its folder has another path. So the baseline, a control with an
+/// edit and one behind the cfg alone run in one folder, and the next run in the same one.
+#[test]
+fn every_build_of_planted_controls_is_made_in_one_folder_run_after_run() {
+    let dir = project(CLEAN, &[("mut-all", TAKES_ALL), ("mut-own", OWN)]);
+    let root = dir.path();
+    let config = fs::read_to_string(root.join(".verus-mutants.toml")).unwrap();
+    let command = "baseline_command = [\"sh\", \"-c\", \"pwd >> $CARGO_TARGET_DIR/ran\"]";
+    write(
+        root,
+        ".verus-mutants.toml",
+        &config.replace("baseline_command = [\"true\"]", command),
+    );
+    fs::create_dir(root.join("build")).unwrap();
+    let only = |id: &str| tool(root, &["run", "--planted-only", "--mutant", id]);
+    assert!(only("PF-app.mut-all").0);
+    assert!(only("PF-app.mut-own").0);
+    let baseline = ["run", "--planted-only", "--baseline-only", "-p", "app"];
+    let (ok, text) = tool(root, &baseline);
+    assert!(ok, "{text}");
+    let ran = fs::read_to_string(root.join("build/ran")).unwrap();
+    let folders: std::collections::BTreeSet<&str> = ran.lines().collect();
+    assert_eq!((ran.lines().count(), folders.len()), (5, 1), "{ran}");
+    assert!(
+        ran.lines()
+            .all(|l| l.ends_with("build/verus-mutants-sources/copy")),
+        "{ran}"
+    );
+}
+
 #[test]
 fn a_place_that_moved_is_red_by_the_controls_name_before_any_build() {
     let dir = project(&CLEAN.replace("n > 4", "n > 5"), &[("mut-all", TAKES_ALL)]);
