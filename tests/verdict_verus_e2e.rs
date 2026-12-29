@@ -34,7 +34,14 @@ fn mutant(fault: &toml::Table, more: &str) -> String {
 fn run(project: &Path, config: &str, args: &[&str]) -> Output {
     fs::write(project.join(".verus-mutants.toml"), config).unwrap();
     Command::new(env!("CARGO_BIN_EXE_cargo-verus-mutants"))
-        .args(["run", "--manual-only", "--class-exit-codes"])
+        // What is built below the fixture stays from run to run of a test.
+        .args([
+            "run",
+            "--manual-only",
+            "--class-exit-codes",
+            "--worker-root",
+        ])
+        .arg(project.join("target/workers"))
         .args(args)
         .current_dir(project)
         .output()

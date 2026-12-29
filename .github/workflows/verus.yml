@@ -3,6 +3,7 @@ name: Verus
 # The tool against published Verus releases, each with the Rust it is built for. Each part builds `vstd` for itself, side by side.
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
