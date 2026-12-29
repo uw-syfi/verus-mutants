@@ -1,0 +1,5 @@
+{"reason":"compiler-message","package_id":"path+file:///work/verdicts#0.0.0","manifest_path":"/work/verdicts/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"verdicts","src_path":"/work/verdicts/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"message":{"rendered":"error: Call to non-static function fails to satisfy `callee.requires(args)`\n  --> src/more.rs:71:5\n   |\n71 |     f(3);\n   |     ^^^^\n\n","$message_type":"diagnostic","children":[],"level":"error","message":"Call to non-static function fails to satisfy `callee.requires(args)`","spans":[{"byte_end":1381,"byte_start":1377,"column_end":9,"column_start":5,"expansion":null,"file_name":"src/more.rs","is_primary":true,"label":null,"line_end":71,"line_start":71,"suggested_replacement":null,"suggestion_applicability":null,"text":[{"highlight_end":9,"highlight_start":5,"text":"    f(3);"}]}],"code":null}}
+verification results:: 21 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 1 previous error
+{"reason":"build-finished","success":false}
+exit 101

@@ -4,7 +4,7 @@
 mod common;
 
 #[test]
-#[ignore = "needs a Verus toolchain (VERUS_FIXTURE_VERIFY)"]
+#[ignore = "needs a Verus toolchain (VERUS_FIXTURE_VERIFY, VERUS_FIXTURE_FOCUS)"]
 fn vacuous_requires_findings_and_non_findings() {
     let project = common::fixture_project("vacuity");
     let (success, results) = common::run(
@@ -34,13 +34,13 @@ fn vacuous_requires_findings_and_non_findings() {
 /// A batch scoped to its file's module reaches a file mounted with `#[path]`
 /// and the crate root: the contradictions planted there are found.
 #[test]
-#[ignore = "needs a Verus toolchain (VERUS_FIXTURE_VERIFY)"]
+#[ignore = "needs a Verus toolchain (VERUS_FIXTURE_VERIFY, VERUS_FIXTURE_FOCUS)"]
 fn a_scoped_batch_judges_the_crate_root_and_a_file_mounted_elsewhere() {
     let project = common::fixture_project("vacuity");
     let config = project.path().join(".verus-mutants.toml");
-    let verify = std::env::var("VERUS_FIXTURE_VERIFY").unwrap();
+    let focus = std::env::var("VERUS_FIXTURE_FOCUS").expect("VERUS_FIXTURE_FOCUS");
     let scoped = format!(
-        "vacuity_command = [{verify:?}, \"-p\", \"{{package}}\", \"--\", \"--verify-module\", \"{{module}}\"]\n"
+        "vacuity_command = [{focus:?}, \"-p\", \"{{package}}\", \"--\", \"--verify-module\", \"{{module}}\"]\n"
     );
     let text = std::fs::read_to_string(&config).unwrap();
     std::fs::write(&config, text + &scoped).unwrap();
@@ -86,13 +86,13 @@ fn a_scoped_batch_judges_the_crate_root_and_a_file_mounted_elsewhere() {
 /// and in the crate root. Every contradiction is found, and every sound
 /// `requires` is refused at its probe.
 #[test]
-#[ignore = "needs a Verus toolchain (VERUS_FIXTURE_VERIFY)"]
+#[ignore = "needs a Verus toolchain (VERUS_FIXTURE_VERIFY, VERUS_FIXTURE_FOCUS)"]
 fn a_probe_is_judged_however_its_module_is_declared() {
     let project = common::fixture_project("vacuity");
     let config = project.path().join(".verus-mutants.toml");
-    let verify = std::env::var("VERUS_FIXTURE_VERIFY").unwrap();
+    let focus = std::env::var("VERUS_FIXTURE_FOCUS").expect("VERUS_FIXTURE_FOCUS");
     let scoped = format!(
-        "vacuity_command = [{verify:?}, \"-p\", \"{{package}}\", \"--\", \"--verify-module\", \"{{module}}\"]\n"
+        "vacuity_command = [{focus:?}, \"-p\", \"{{package}}\", \"--\", \"--verify-module\", \"{{module}}\"]\n"
     );
     let text = std::fs::read_to_string(&config).unwrap();
     std::fs::write(&config, text + &scoped).unwrap();
@@ -166,19 +166,19 @@ fn a_probe_is_judged_however_its_module_is_declared() {
 /// them the same contradiction in the build is found, also under a `cfg` that is on when Verus runs. A planted control in code that is not in
 /// the build survives, which fails its run.
 #[test]
-#[ignore = "needs a Verus toolchain (VERUS_FIXTURE_VERIFY)"]
+#[ignore = "needs a Verus toolchain (VERUS_FIXTURE_VERIFY, VERUS_FIXTURE_FOCUS)"]
 fn a_function_a_cfg_leaves_out_is_not_judged() {
     let project = common::fixture_project("vacuity");
     let config = project.path().join(".verus-mutants.toml");
-    let verify = std::env::var("VERUS_FIXTURE_VERIFY").unwrap();
+    let focus = std::env::var("VERUS_FIXTURE_FOCUS").expect("VERUS_FIXTURE_FOCUS");
     let text = std::fs::read_to_string(&config).unwrap();
     std::fs::write(
         &config,
         text + &format!(
-            "vacuity_command = [{verify:?}, \"-p\", \"{{package}}\", \"--\", \"--verify-module\", \"{{module}}\"]\n\
+            "vacuity_command = [{focus:?}, \"-p\", \"{{package}}\", \"--\", \"--verify-module\", \"{{module}}\"]\n\
              [planted_features]\nprefix = \"mut-\"\n\
-             command = [{verify:?}, \"-p\", \"{{package}}\", \"--features\", \"mutant\", \"--\", \"--cfg\", 'verus_mutant=\"{{control}}\"']\n\
-             baseline_command = [{verify:?}, \"-p\", \"{{package}}\", \"--features\", \"mutant\"]\n"
+             command = [{focus:?}, \"-p\", \"{{package}}\", \"--features\", \"mutant\", \"--\", \"--cfg\", 'verus_mutant=\"{{control}}\"']\n\
+             baseline_command = [{focus:?}, \"-p\", \"{{package}}\", \"--features\", \"mutant\"]\n"
         ),
     )
     .unwrap();

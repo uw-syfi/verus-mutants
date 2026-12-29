@@ -1,0 +1,9 @@
+error: Call to non-static function fails to satisfy `callee.requires(args)`
+  --> src/more.rs:71:5
+   |
+71 |     f(3);
+   |     ^^^^
+
+verification results:: 21 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

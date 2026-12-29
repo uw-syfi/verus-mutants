@@ -1,5 +1,5 @@
 {"reason":"compiler-message","package_id":"path+file:///work/verdicts#0.0.0","manifest_path":"/work/verdicts/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"verdicts","src_path":"/work/verdicts/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"message":{"rendered":"error: assertion failed\n  --> src/cases.rs:23:12\n   |\n23 |     assert(x > 4);\n   |            ^^^^^ assertion failed\n\n","$message_type":"diagnostic","children":[],"level":"error","message":"assertion failed","spans":[{"byte_end":295,"byte_start":290,"column_end":17,"column_start":12,"expansion":null,"file_name":"src/cases.rs","is_primary":true,"label":"assertion failed","line_end":23,"line_start":23,"suggested_replacement":null,"suggestion_applicability":null,"text":[{"highlight_end":17,"highlight_start":12,"text":"    assert(x > 4);"}]}],"code":null}}
-verification results:: 13 verified, 1 errors
+verification results:: 21 verified, 1 errors
 error: could not compile `verdicts` (lib) due to 1 previous error
 {"reason":"build-finished","success":false}
 exit 101

@@ -650,8 +650,8 @@ package:
 
 ```toml
 [planted_features]
-scoped_command = ["cargo", "verus", "build", "-p", "{package}", "--features", "mutant", "--fwd-verus-args-to", "roots",
-                  "--", "--cfg", '{cfg_key}="{control}"', "--verify-module", "{site_module}"]
+scoped_command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "mutant", "--", "--cfg",
+                  '{cfg_key}="{control}"', "--verify-module", "{site_module}"]
 ```
 
 `{site_module}` is the module path of the site's file below its package's

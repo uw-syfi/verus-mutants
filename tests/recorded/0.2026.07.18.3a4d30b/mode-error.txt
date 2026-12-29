@@ -7,9 +7,9 @@ error[E0308]: mismatched types
    |             arguments to this function are incorrect
    |
 note: function defined here
-  --> src/lib.rs:10:18
+  --> src/lib.rs:11:18
    |
-10 | pub open spec fn double(x: int) -> int {
+11 | pub open spec fn double(x: int) -> int {
    |                  ^^^^^^ ------
 
 For more information about this error, try `rustc --explain E0308`.

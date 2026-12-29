@@ -14,9 +14,11 @@ fresh() {
   cp -r "$here/tests/fixtures/verdicts" "$work/verdicts"
   cd "$work/verdicts" && sed -i "s|^vstd = .*|vstd = $VERUS_FIXTURE_VSTD|" Cargo.toml
 }
-# Without the paths, the times, and what cargo says of the crates below this one.
+# Without the paths, the times, what cargo says of the crates below this one, and the parts of Verus's object whose order or
+# numbers are others each time.
 clean() {
-  sed -e "s|$work|/work|g" -e "s|${CARGO_HOME:-$HOME/.cargo}|/cargo|g" -e "s|$HOME|/home|g" -e 's/ in [0-9.]*s$/ in 0s/' |
+  sed -e "s|$work|/work|g" -e "s|${CARGO_HOME:-$HOME/.cargo}|/cargo|g" -e "s|$HOME|/home|g" -e 's/ in [0-9.]*s$/ in 0s/' \
+    -e 's/ ([0-9]*) panicked at / panicked at /' -e '/^  "func-details": {/,/^  },\?$/d' -e '/^  "times-ms": {/,/^  },\?$/d' |
     grep -vE '"reason":"(compiler-artifact|build-script-executed)"|^ +(Compiling|Checking|Updating|Locking|Adding|Downloading|Downloaded) '
 }
 one() {  # FILE ARG..

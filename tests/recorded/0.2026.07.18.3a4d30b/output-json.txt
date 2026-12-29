@@ -8,77 +8,11 @@ error: postcondition not satisfied
   |     -------------------------- at the end of the function body
 
 {
-  "func-details": {
-    "verdicts::double": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    },
-    "verdicts::cases::needs_small": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    },
-    "verdicts::cases::limit": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    },
-    "verdicts::cases::division": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    },
-    "verdicts::cases::overflow": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    },
-    "verdicts::cases::postcondition": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    },
-    "verdicts::cases::invariant": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    },
-    "vstd::function::axiom_fn_mut_call_requires": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    },
-    "verdicts::cases::bits": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    },
-    "verdicts::cases::mixed": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    },
-    "verdicts::cases::count": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    },
-    "verdicts::other::unrelated": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    },
-    "vstd::function::axiom_fn_mut_call_ensures": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    },
-    "verdicts::cases::compute": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    },
-    "verdicts::cases::assertion": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    },
-    "verdicts::cases::precondition": {
-      "obligation_proof_notes": [],
-      "failed_proof_notes": []
-    }
-  },
   "verification-results": {
     "encountered-error": true,
     "encountered-vir-error": false,
     "success": false,
-    "verified": 13,
+    "verified": 21,
     "errors": 1,
     "is-verifying-entire-crate": true
   },

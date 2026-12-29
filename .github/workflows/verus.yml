@@ -52,7 +52,8 @@ jobs:
         run: ci/record_verus_output.sh "$RUNNER_TEMP/recorded"
       - name: The records in the repository are this release's
         if: matrix.part == 'record'
-        run: diff -r "tests/recorded/${{ matrix.verus.release }}" "$RUNNER_TEMP/recorded"
+        # What a panic prints has addresses and the order of threads in it.
+        run: diff -r -x 'solver-dies.*' "tests/recorded/${{ matrix.verus.release }}" "$RUNNER_TEMP/recorded"
       - uses: actions/upload-artifact@v4
         if: always() && matrix.part == 'record'
         with:

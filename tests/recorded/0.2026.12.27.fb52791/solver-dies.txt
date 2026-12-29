@@ -1,0 +1,21 @@
+
+thread '<unnamed>' panicked at air/src/smt_process.rs:95:17:
+Got too many empty lines!
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread '<unnamed>' panicked at air/src/smt_process.rs:214:34:
+internal error: solver reader thread failure: RecvError
+
+thread '<unnamed>' panicked at rust_verify/src/verifier.rs:2265:29:
+worker thread panicked
+
+thread '<unnamed>' panicked at rust_verify/src/verifier.rs:246:14:
+could not send the message!: SendError { .. }
+
+thread '<unnamed>' panicked at rust_verify/src/verifier.rs:2264:34:
+mpsc open: SendError { .. }
+error: could not compile `verdicts` (lib)
+
+Caused by:
+  process didn't exit successfully: `/home/work/_temp/verus/verus-x86-linux/verus /home/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name verdicts --edition=2021 src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat,unused-externs-silent --crate-type lib --emit=dep-info,metadata -C embed-bitcode=no -C debuginfo=2 --allow=unexpected_cfgs --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=2f4c7fa84a6a14e0 -C extra-filename=-e46e0bea103f2e47 --out-dir /work/target/verus-partial/debug/deps -L dependency=/work/target/verus-partial/debug/deps --extern vstd=/work/target/verus-partial/debug/deps/libvstd-7d7c7ab11b7e2055.rmeta --force-warn=unused_crate_dependencies` (exit status: 1)
+exit 101

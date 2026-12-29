@@ -157,7 +157,7 @@ kind = "compiler"
 name = "mode-error"
 file = "src/cases.rs"
 replace = 'needs_small(9);'
-with = 'let g = crate::double(3); needs_small(9);'
+with = 'let g: u8 = vstd::pervasive::arbitrary(); needs_small(9);'
 site = "src/cases.rs::precondition"
 verdict = "invalid"
 kind = "compiler"

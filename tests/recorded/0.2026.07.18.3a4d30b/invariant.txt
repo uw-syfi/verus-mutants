@@ -16,6 +16,6 @@ error: invariant not satisfied at end of loop body
 29 |         invariant i <= 10,
    |                   ^^^^^^^
 
-verification results:: 13 verified, 1 errors
+verification results:: 21 verified, 1 errors
 error: could not compile `verdicts` (lib) due to 2 previous errors
 exit 101

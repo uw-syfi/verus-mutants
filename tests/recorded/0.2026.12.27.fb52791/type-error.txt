@@ -1,0 +1,17 @@
+error[E0277]: cannot divide `u8` by `bool`
+  --> src/cases.rs:45:7
+   |
+45 |     x / true
+   |       ^ no implementation for `u8 / bool`
+   |
+   = help: the trait `std::ops::Div<bool>` is not implemented for `u8`
+   = help: the following other types implement trait `std::ops::Div<Rhs>`:
+             `&u8` implements `std::ops::Div<u8>`
+             `&u8` implements `std::ops::Div`
+             `u8` implements `std::ops::Div<&u8>`
+             `u8` implements `std::ops::Div<std::num::NonZero<u8>>`
+             `u8` implements `std::ops::Div`
+
+For more information about this error, try `rustc --explain E0277`.
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

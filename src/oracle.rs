@@ -1425,6 +1425,41 @@ mod tests {
         }
     }
 
+    /// Real output of Verus 0.2026.12.27, and three runs that refuse nothing. Each is asked at its site and without one.
+    #[test]
+    fn regression_a_limit_is_no_refusal() {
+        no_refusal("error: assert_nonlinear_by: resource limit (rlimit) exceeded; consider rerunning with `--profile` for more details\n --> app/src/lib.rs:2:5\n\nverification results:: 14 verified, 1 errors\nerror: could not compile `app` (lib) due to 1 previous error\n");
+    }
+    #[test]
+    fn regression_an_unknown_error_is_no_refusal() {
+        no_refusal("error: the word of this project\n --> app/src/lib.rs:2:5\n\nverification results:: 14 verified, 1 errors\nerror: could not compile `app` (lib) due to 1 previous error\n");
+    }
+    #[test]
+    fn regression_a_run_that_died_is_no_refusal() {
+        no_refusal("error: postcondition not satisfied\n --> app/src/lib.rs:2:5\n\nthread 'rustc' panicked at rust_verify/src/verifier.rs:425:17:\nerror: could not compile `app` (lib)\n");
+    }
+    #[test]
+    fn regression_a_count_without_an_error_is_no_refusal() {
+        no_refusal(
+            "verification results:: 14 verified, 1 errors\nerror: could not compile `app` (lib)\n",
+        );
+    }
+    fn no_refusal(output: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("app/src")).unwrap();
+        std::fs::write(
+            dir.path().join("app/src/lib.rs"),
+            "fn checked() {\n    let a = 1;\n}\n",
+        )
+        .unwrap();
+        for site in [Some("app/src/lib.rs::checked".to_owned()), None] {
+            let mut m = planted();
+            m.oracle.expected_pattern = site.clone();
+            let got = classify(dir.path(), &m, Some(101), false, output);
+            assert_ne!(got.0, Outcome::KilledByProof, "{site:?}: {:?}", got.1);
+        }
+    }
+
     #[test]
     fn the_control_placeholder_names_the_planted_control() {
         let m = planted();
