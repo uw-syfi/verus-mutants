@@ -19,7 +19,7 @@ use std::process::Command;
 ///   when the whole package verifies (impossible for Verus; it shows that a
 ///   scoped refusal alone decides a pass).
 const VERUS: &str = r#"m=$1 f=$2
-echo "$m $f" >> ran.log
+echo "$m $f" >> "${PWD%/target/verus-mutants-sources/copy}/ran.log"
 refuse() { echo "error: postcondition not satisfied"; echo "  --> $1:${2:-1}:1"; exit 1; }
 clean() {
   d=$CARGO_TARGET_DIR/verus-partial/debug/.fingerprint/app-0123456789abcdef; mkdir -p $d
