@@ -121,6 +121,12 @@ impl Copy {
         Ok((copy, own))
     }
 
+    /// Every file that is put back from now on gets a new time, so what stands on a package that held planted text finds it built again, clean. Cargo tells the one build from the
+    /// other by times alone.
+    pub fn renew(&mut self) {
+        self.renewed = true;
+    }
+
     /// Where the copy lies.
     pub fn path(&self) -> &Path {
         &self.source
