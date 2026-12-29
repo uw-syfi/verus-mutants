@@ -1,0 +1,12 @@
+error: cannot show this call will not unwind, in function marked `no_unwind`
+  --> src/more.rs:49:5
+   |
+42 | pub fn silent()
+   | --------------- perhaps you need to mark this function as `no_unwind`?
+...
+49 |     silent();
+   |     ^^^^^^^^ call to verdicts::more::silent might unwind
+
+verification results:: 21 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

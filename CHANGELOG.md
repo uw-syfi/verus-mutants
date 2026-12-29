@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.20.0
+
+- A refusal by the proof is a finding now: a failed obligation of a known kind, in a run that came to its end, at the expected site. Before, any error that Verus counted was one, so a
+  message that this tool did not know, an exhausted solver among them, could pass for a refusal. Such a run is an `infrastructure-failure` now.
+- `summary.json`: each result has `verdict`, which tells apart what `outcome` puts together (crashed, cut off, an unknown error, a failed command), and `evidence`, the error it rests on;
+  `baselines` has Verus's counts for the clean source; `verdict_rule` is the number to keep with a verdict. The words of `outcome` are the same.
+- `run --class-exit-codes`: every class of failure has an exit status of its own. Without it they are all 1, as before.
+- `replay` reads the kept runs of an earlier campaign again by today's rule, and says which verdicts change.
+- Verus's messages for termination, `by (compute)`, `by (bit_vector)`, invariant masks, signed overflow, `Pin` and the safety conditions of `vstd`'s state machines have their kinds. A project names its
+  own `custom_err` messages in `verification.proof_messages`.
+- `obligation = { kind, says }` beside an expected site: which obligation has to fail there.
+- The compiler's JSON is read where the command is `cargo verus` itself (`structured_output = false` turns it off).
+- A failed proof in a run without a `verification results::` line behind it is no refusal, and an ordinary mutant whose run exits 0 without that line is no survivor.
+- The solver's limit in another function alone is a `timeout`; it was `killed-elsewhere`.
+- A manual mutant that does not compile fails the run, and one that changes nothing is refused by `list`.
+- `run` takes the summary of an earlier run away when it starts. `--require-verified-baselines` refuses a baseline that verified nothing.
+- Verus 0.2026.12.27 is supported. CI runs the end-to-end tests on it and on 0.2026.07.18.
+
 ## 0.19.2
 
 - Planted controls are built and asked in one folder, `verus-mutants-sources/copy` in the target directory: the baseline, `--baseline-only`, the shared runs, the controls with

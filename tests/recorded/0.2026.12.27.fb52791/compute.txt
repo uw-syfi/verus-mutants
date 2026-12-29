@@ -1,0 +1,8 @@
+error: expression simplifies to `2 == 3`, which evaluates to false
+  --> src/cases.rs:55:12
+   |
+55 |     assert(1 + 1 == 3) by (compute_only);
+   |            ^^^^^^^^^^
+
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

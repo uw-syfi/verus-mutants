@@ -17,7 +17,10 @@ use crate::discover;
 use crate::edits;
 use crate::inside;
 use crate::materialize;
-use crate::model::{Mutant, MutantResult, Outcome, PlainResult, PlainSummary, RunSummary, Verdict};
+use crate::model::{
+    Campaign, Class, CleanRun, Mutant, MutantResult, Outcome, PlainResult, PlainSummary,
+    RunSummary, Verdict,
+};
 use crate::modules::Mounts;
 use crate::oracle;
 use crate::parallel;
@@ -28,6 +31,7 @@ use crate::rust;
 use crate::slots::Slot;
 use crate::suites::Suites;
 use crate::together;
+use crate::verdict::Finding;
 
 /// Turns on the redundancy operators named by `--redundancy` or `--operator`.
 fn enable_redundancy(loaded: &mut config::LoadedConfig, all: bool, selected: &[String]) {
@@ -225,6 +229,8 @@ pub struct RunOptions<'a> {
     pub together: bool,
     /// `--worker-root`: where each worker keeps its source copy and target directory across runs.
     pub worker_root: Option<&'a Path>,
+    /// Fail when a clean run does not say what it verified.
+    pub verified_baselines: bool,
 }
 
 /// `--shard`'s value: `K/N` with 1 <= K <= N.
@@ -238,6 +244,144 @@ pub fn parse_shard(text: &str) -> Result<(usize, usize), String> {
 /// Every `of`-th mutant, from the `shard`-th (from 1) on.
 fn in_shard<T>(mutants: Vec<T>, shard: usize, of: usize) -> Vec<T> {
     mutants.into_iter().skip(shard - 1).step_by(of).collect()
+}
+
+/// Why a campaign that ran does not pass, with the exit status that says so. Every other error exits with 1.
+#[derive(Debug)]
+pub struct Failed {
+    pub code: u8,
+    why: String,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl std::error::Error for Failed {}
+
+impl Failed {
+    /// The exit status of a campaign whose worst answer is of `class`. 2 is that of a wrong argument.
+    fn by(class: Class, why: String) -> anyhow::Error {
+        let code = match class {
+            Class::RefusedByProof
+            | Class::RefusedByTest
+            | Class::RefusedByPolicy
+            | Class::RefusedByCompiler
+            | Class::Redundant
+            | Class::NotInBuild
+            | Class::Survived => 3,
+            Class::RefusedElsewhere => 4,
+            Class::Vacuous => 5,
+            Class::Invalid => 6,
+            Class::Inconclusive => 7,
+            Class::Crashed => 8,
+            Class::Incomplete => 9,
+            Class::UnknownDiagnostic => 10,
+            Class::ToolFailure => 11,
+        };
+        Failed { code, why }.into()
+    }
+
+    /// The clean source did not verify, so nothing was asked or nothing counts.
+    fn baseline(why: anyhow::Error) -> anyhow::Error {
+        Failed {
+            code: 12,
+            why: format!("{why:#}"),
+        }
+        .into()
+    }
+}
+
+/// `Err` where a result is no answer, or a finding by itself: by the first of these that there is. Any of them fails a run.
+fn unanswered(results: &[MutantResult]) -> Result<()> {
+    let named = |class: Class| -> Vec<&str> {
+        let of = results.iter().filter(|r| r.verdict == Some(class));
+        // An automatic edit that does not compile is common and no fault of the project's; one that a person wrote is.
+        let of = of.filter(|r| {
+            class != Class::Invalid
+                || r.outcome != Outcome::Invalid
+                || r.mutant.campaign == Campaign::Manual
+        });
+        of.map(|r| r.mutant.id.as_str()).collect()
+    };
+    for (class, why) in [
+        (
+            Class::Crashed,
+            "one or more mutation oracles failed for infrastructure reasons: the verifier died",
+        ),
+        (
+            Class::Incomplete,
+            "one or more mutation oracles failed for infrastructure reasons: a run was cut off, or verified nothing",
+        ),
+        (
+            Class::UnknownDiagnostic,
+            "one or more mutation oracles failed for infrastructure reasons: Verus printed an error this tool does not know",
+        ),
+        (
+            Class::ToolFailure,
+            "one or more mutation oracles failed for infrastructure reasons: the command failed",
+        ),
+        (Class::Inconclusive, "one or more mutants timed out"),
+        (
+            Class::Invalid,
+            "one or more curated mutants do not compile, so no proof was asked",
+        ),
+        (
+            Class::RefusedElsewhere,
+            "one or more planted controls or vacuity probes were refused away from their expected site",
+        ),
+        (
+            Class::Vacuous,
+            "one or more functions have requires that prove false (vacuous)",
+        ),
+    ] {
+        let ids = named(class);
+        if let [first, ..] = ids[..] {
+            return Err(Failed::by(
+                class,
+                format!("{why} ({}, the first {first})", ids.len()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The results of a worker, and its clean runs.
+type Worked = (Vec<MutantResult>, Vec<CleanRun>);
+
+/// The clean runs of the planted controls so far, and whether each has to say that it verified.
+struct Clean<'a> {
+    runs: &'a mut Vec<CleanRun>,
+    must_verify: bool,
+}
+
+fn unverified(clean: &CleanRun) -> String {
+    format!(
+        "--require-verified-baselines: the baseline of {} passed without a `verification results::` line, so it did not say \
+         that the clean source verifies: {}",
+        clean.package,
+        clean.command.join(" ")
+    )
+}
+
+/// The result of `mutant`, whose run was `execution`.
+fn result(mutant: Mutant, execution: oracle::Execution, log: PathBuf) -> MutantResult {
+    MutantResult {
+        mutant,
+        outcome: execution.outcome,
+        verdict: Some(execution.class),
+        evidence: execution.evidence,
+        command: execution.command,
+        returncode: execution.returncode,
+        elapsed_seconds: execution.elapsed_seconds,
+        diagnostic: execution.diagnostic,
+        kill: execution.kill,
+        verified_packages: Vec::new(),
+        verified: None,
+        log,
+    }
 }
 
 pub fn run(options: RunOptions<'_>) -> Result<()> {
@@ -265,6 +409,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         baseline_only,
         together,
         worker_root,
+        verified_baselines,
     } = options;
     anyhow::ensure!(jobs > 0, "--jobs must be greater than zero");
     anyhow::ensure!(
@@ -287,6 +432,10 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         can_share(&loaded.config)?;
     }
     let root = &loaded.root;
+    if !baseline_only {
+        // The verdicts of an earlier run must not stand there as those of this one, should it end before it has any.
+        report::forget(root)?;
+    }
     let accepted = baseline.map(baseline::load).transpose()?;
     // A run that names its planted controls is one part of a listed whole: it asks nothing about the others.
     let named: BTreeSet<&str> = selected_ids.iter().map(String::as_str).collect();
@@ -366,7 +515,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
             without.is_empty(),
             "--baseline-only: no planted control in {without:?}"
         );
-        return planted_baselines(root, &mutants, &loaded.config);
+        return planted_baselines(root, &mutants, &loaded.config, verified_baselines);
     }
     if mutants.is_empty() && scoped {
         // A change that touches no mutable code is not a failure.
@@ -382,11 +531,23 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         }
     }
     let digest = source_digest(root)?;
+    let mut baselines = Vec::new();
     let log_root = root.join("target/verus-mutants/logs");
     fs::create_dir_all(&log_root)?;
     let (planted_mutants, mutants): (Vec<_>, Vec<_>) =
         mutants.into_iter().partition(Mutant::is_planted);
-    let mut results = execute_planted(root, planted_mutants, &loaded.config, fail_fast, together)?;
+    let clean = Clean {
+        runs: &mut baselines,
+        must_verify: verified_baselines,
+    };
+    let mut results = execute_planted(
+        root,
+        planted_mutants,
+        &loaded.config,
+        fail_fast,
+        together,
+        clean,
+    )?;
     let stopped = fail_fast && results.iter().any(stops_fail_fast);
     let mutants = if stopped { Vec::new() } else { mutants };
     let dependents = dependents_of(&mutants, root)?;
@@ -401,8 +562,8 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     for (index, unit) in units.into_iter().enumerate() {
         assignments[index % worker_count].push(unit);
     }
-    results.extend(if worker_count == 0 {
-        Vec::new()
+    let (more, clean) = if worker_count == 0 {
+        (Vec::new(), Vec::new())
     } else if worker_count == 1 {
         execute_worker(
             0,
@@ -414,7 +575,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
             fail_fast,
         )?
     } else {
-        std::thread::scope(|scope| -> Result<Vec<MutantResult>> {
+        std::thread::scope(|scope| -> Result<Worked> {
             let mut handles = Vec::new();
             for (worker, assignment) in assignments.into_iter().enumerate() {
                 let verification = &loaded.config.verification;
@@ -432,54 +593,35 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
                     )
                 }));
             }
-            let mut combined = Vec::new();
+            let mut combined = Worked::default();
             for handle in handles {
-                combined.extend(
-                    handle
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("mutation worker panicked"))??,
-                );
+                let (results, clean) = handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("mutation worker panicked"))??;
+                combined.0.extend(results);
+                combined.1.extend(clean);
             }
             Ok(combined)
         })?
-    });
+    };
+    results.extend(more);
+    baselines.extend(clean);
+    if verified_baselines {
+        let unsaid = baselines.iter().find(|clean| clean.verified.is_none());
+        if let Some(clean) = unsaid {
+            return Err(Failed::baseline(anyhow::anyhow!(unverified(clean))));
+        }
+    }
     results.sort_by(|left, right| left.mutant.id.cmp(&right.mutant.id));
     let summary = RunSummary {
         schema_version: 1,
+        verdict_rule: crate::model::VERDICT_RULE,
+        baselines,
         source_digest: digest,
         results,
     };
     report::publish(root, &summary, json)?;
-    if summary
-        .results
-        .iter()
-        .any(|result| result.outcome == Outcome::InfrastructureFailure)
-    {
-        anyhow::bail!("one or more mutation oracles failed for infrastructure reasons");
-    }
-    if summary
-        .results
-        .iter()
-        .any(|result| result.outcome == Outcome::Timeout)
-    {
-        anyhow::bail!("one or more mutants timed out");
-    }
-    if summary
-        .results
-        .iter()
-        .any(|result| result.outcome == Outcome::KilledElsewhere)
-    {
-        anyhow::bail!(
-            "one or more planted controls or vacuity probes were refused away from their expected site"
-        );
-    }
-    if summary
-        .results
-        .iter()
-        .any(|result| result.outcome == Outcome::Vacuous)
-    {
-        anyhow::bail!("one or more functions have requires that prove false (vacuous)");
-    }
+    unanswered(&summary.results)?;
     let killed = summary
         .results
         .iter()
@@ -536,19 +678,23 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         })
         .map(|result| result.mutant.id.as_str())
         .collect();
-    anyhow::ensure!(
-        critical_survivors.is_empty(),
-        "required operators have surviving mutants: {critical_survivors:?}"
-    );
+    if !critical_survivors.is_empty() {
+        return Err(Failed::by(
+            Class::Survived,
+            format!("required operators have surviving mutants: {critical_survivors:?}"),
+        ));
+    }
     if let Some(verdict) = &verdict {
         report_baseline(verdict);
-        anyhow::ensure!(
-            verdict.is_clean(),
-            "baseline check failed: {} new survivors, {} entries no longer survive, {} entries no longer exist",
-            verdict.unlisted.len(),
-            verdict.no_longer_surviving.len(),
-            verdict.no_longer_exist.len()
-        );
+        if !verdict.is_clean() {
+            let why = format!(
+                "baseline check failed: {} new survivors, {} entries no longer survive, {} entries no longer exist",
+                verdict.unlisted.len(),
+                verdict.no_longer_surviving.len(),
+                verdict.no_longer_exist.len()
+            );
+            return Err(Failed::by(Class::Survived, why));
+        }
     }
     if let Some(required) = minimum_kill_rate {
         let observed = if killed + survived == 0 {
@@ -556,12 +702,15 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         } else {
             killed as f64 / (killed + survived) as f64
         };
-        anyhow::ensure!(
-            observed >= required,
-            "mutation kill rate {observed:.3} is below required {required:.3}"
-        );
+        if observed < required {
+            let why = format!("mutation kill rate {observed:.3} is below required {required:.3}");
+            return Err(Failed::by(Class::Survived, why));
+        }
     } else if survived > 0 && verdict.is_none() {
-        anyhow::bail!("one or more mutants survived");
+        return Err(Failed::by(
+            Class::Survived,
+            "one or more mutants survived".into(),
+        ));
     }
     Ok(())
 }
@@ -959,18 +1108,7 @@ fn execute_vacuity_batch(
             mutant.function.as_deref().unwrap_or("?"),
             execution.outcome
         );
-        results.push(MutantResult {
-            mutant,
-            outcome: execution.outcome,
-            command: execution.command,
-            returncode: execution.returncode,
-            elapsed_seconds: execution.elapsed_seconds,
-            diagnostic: execution.diagnostic,
-            kill: execution.kill,
-            verified_packages: Vec::new(),
-            verified: None,
-            log,
-        });
+        results.push(result(mutant, execution, log));
     }
     Ok(results)
 }
@@ -1120,6 +1258,7 @@ fn execute_planted(
     config: &config::Config,
     fail_fast: bool,
     share: bool,
+    mut runs: Clean<'_>,
 ) -> Result<Vec<MutantResult>> {
     let mut results = Vec::new();
     if mutants.is_empty() {
@@ -1132,7 +1271,8 @@ fn execute_planted(
     let copy = materialize::Copy::of(root, &target)?;
     let mut apart = None;
     let mutants = if share && !fail_fast {
-        let shared = execute_together(root, &target, mutants, config, &mut clean, &copy)?;
+        let shared =
+            execute_together(root, &target, mutants, config, &mut clean, &copy, &mut runs)?;
         results = shared.0;
         shared.1
     } else {
@@ -1145,7 +1285,7 @@ fn execute_planted(
     };
     for mutant in mutants {
         if clean.insert(mutant.package.clone()) {
-            planted_baseline(copy.path(), &target, &mutant, config, &log_root)?;
+            planted_baseline(copy.path(), &target, &mutant, config, &log_root, &mut runs)?;
         }
         eprintln!("planted {}: {}", mutant.package, mutant.control());
         let run = |source: &Path, target: &Path| {
@@ -1174,18 +1314,7 @@ fn execute_planted(
             "planted   {:?} ({:.2}s)",
             execution.outcome, execution.elapsed_seconds
         );
-        results.push(MutantResult {
-            mutant,
-            outcome: execution.outcome,
-            command: execution.command,
-            returncode: execution.returncode,
-            elapsed_seconds: execution.elapsed_seconds,
-            diagnostic: execution.diagnostic,
-            kill: execution.kill,
-            verified_packages: Vec::new(),
-            verified: None,
-            log,
-        });
+        results.push(result(mutant, execution, log));
         if fail_fast && results.last().is_some_and(stops_fail_fast) {
             break;
         }
@@ -1265,6 +1394,7 @@ fn execute_together(
     config: &config::Config,
     clean: &mut BTreeSet<String>,
     copy: &materialize::Copy,
+    runs: &mut Clean<'_>,
 ) -> Result<(Vec<MutantResult>, Vec<Mutant>)> {
     let log_root = root.join("target/verus-mutants/logs");
     let mut results = Vec::new();
@@ -1272,7 +1402,7 @@ fn execute_together(
     for (package, turns) in packages {
         for (turn, group) in turns.into_iter().enumerate() {
             if clean.insert(package.clone()) {
-                planted_baseline(copy.path(), target, &group[0].1, config, &log_root)?;
+                planted_baseline(copy.path(), target, &group[0].1, config, &log_root, runs)?;
             }
             let first = format!("run {}", turn + 1);
             let (mut group, mut name) = (group, first.clone());
@@ -1299,9 +1429,9 @@ fn execute_together(
             }
             let said = match asked.said {
                 oracle::Shared::Exact(said) => said,
-                _ => vec![false; group.len()],
+                _ => vec![None; group.len()],
             };
-            let refused = said.iter().filter(|refused| **refused).count();
+            let refused = said.iter().flatten().count();
             eprintln!(
                 "together {package}, {name}: {refused} refused, each at its site ({:.2}s); {} to be asked alone",
                 asked.execution.elapsed_seconds,
@@ -1310,24 +1440,28 @@ fn execute_together(
             let beside = format!("with {} others in one run", group.len() - 1);
             let each = asked.execution.elapsed_seconds / group.len() as f64;
             for ((_, mutant), refused) in group.into_iter().zip(said) {
-                if !refused {
+                let Some(evidence) = refused else {
                     alone.push(mutant);
                     continue;
-                }
+                };
                 eprintln!("planted {}: {}", mutant.package, mutant.control());
                 eprintln!("planted   refused at its site, {beside}");
                 eprintln!("planted   {:?} ({each:.2}s)", Outcome::KilledByProof);
+                let finding = Finding {
+                    evidence: Some(evidence),
+                    ..Finding::new(
+                        Class::RefusedByProof,
+                        Some(format!("refused at its site, {beside}")),
+                    )
+                };
                 results.push(MutantResult {
-                    mutant,
-                    outcome: Outcome::KilledByProof,
-                    command: asked.execution.command.clone(),
-                    returncode: asked.execution.returncode,
+                    kill: finding.kill(),
+                    outcome: finding.outcome,
+                    verdict: Some(finding.class),
+                    diagnostic: finding.why,
+                    evidence: finding.evidence,
                     elapsed_seconds: each,
-                    diagnostic: Some(format!("refused at its site, {beside}")),
-                    kill: None,
-                    verified_packages: Vec::new(),
-                    verified: None,
-                    log: asked.log.clone(),
+                    ..result(mutant, asked.execution.clone(), asked.log.clone())
                 });
             }
         }
@@ -1361,10 +1495,15 @@ fn ask_together(
         .filter_map(|(_, c)| c.oracle.expected_pattern.as_deref());
     let sites: Vec<_> = sites.filter_map(crate::site::Site::parse).collect();
     anyhow::ensure!(sites.len() == group.len(), "a control without a site");
+    let obligations: Vec<_> = group
+        .iter()
+        .map(|(_, c)| c.oracle.obligation.clone())
+        .collect();
     // The run names no control: with this name the cfg turns nothing on.
     let mut run = group[0].1.clone();
     run.replacement = "together".into();
     run.oracle.expected_pattern = None;
+    run.oracle.obligation = None;
     let modules: Vec<&str> = group.iter().map(|(module, _)| module.as_str()).collect();
     let command = oracle::expand_modules(&config.planted_features.scoped_command, &run, &modules);
     eprintln!(
@@ -1376,11 +1515,9 @@ fn ask_together(
             execute_in_slot(source, target, &run, command.clone(), &config.verification)?;
         // A run that passed refused nobody, and one that was cut says nothing.
         let said = if execution.returncode == Some(0) {
-            oracle::Shared::Exact(vec![false; sites.len()])
-        } else if execution.outcome == Outcome::Timeout {
-            oracle::Shared::Nothing
+            oracle::Shared::Exact(vec![None; sites.len()])
         } else {
-            oracle::together(source, &execution.output, &sites)
+            oracle::together(source, &execution.reading, &sites, &obligations)
         };
         Ok((execution, said))
     })?;
@@ -1397,7 +1534,12 @@ fn ask_together(
 }
 
 /// `--baseline-only`: the baseline of every package of `mutants` once, as a run of its controls has it.
-fn planted_baselines(root: &Path, mutants: &[Mutant], config: &config::Config) -> Result<()> {
+fn planted_baselines(
+    root: &Path,
+    mutants: &[Mutant],
+    config: &config::Config,
+    must_verify: bool,
+) -> Result<()> {
     let target = cargo::target_directory(root)?;
     let log_root = root.join("target/verus-mutants/logs");
     fs::create_dir_all(&log_root)?;
@@ -1410,7 +1552,12 @@ fn planted_baselines(root: &Path, mutants: &[Mutant], config: &config::Config) -
     for mutant in mutants {
         if done.insert(&mutant.package) {
             let started = Instant::now();
-            planted_baseline(copy.path(), &target, mutant, config, &log_root)?;
+            let mut runs = Vec::new();
+            let clean = &mut Clean {
+                runs: &mut runs,
+                must_verify,
+            };
+            planted_baseline(copy.path(), &target, mutant, config, &log_root, clean)?;
             let seconds = started.elapsed().as_secs_f64();
             eprintln!(
                 "planted {}: baseline passed ({seconds:.2}s)",
@@ -1431,13 +1578,14 @@ fn planted_baseline(
     mutant: &Mutant,
     config: &config::Config,
     log_root: &Path,
+    clean: &mut Clean<'_>,
 ) -> Result<()> {
     let package = &mutant.package;
     let command = oracle::expand(&config.planted_features.baseline_command, mutant, 0);
     eprintln!("planted baseline: {}", command.join(" "));
     let slot = Slot::take(target, package)?;
     let log = log_root.join(format!("baseline-planted-{package}.log"));
-    let output = oracle::baseline(
+    let (run, output) = oracle::baseline(
         source,
         target,
         &command,
@@ -1445,15 +1593,21 @@ fn planted_baseline(
         &crate::model::OracleKind::Command,
         None,
         &log,
-    )?;
+        package,
+    )
+    .map_err(Failed::baseline)?;
     if oracle::runs_cargo(&command) {
         built_here(&slot, &command, &output).map_err(|why| {
-            anyhow::anyhow!(
+            Failed::baseline(anyhow::anyhow!(
                 "planted baseline of {package}: {why}\nfull output: {}",
                 log.display()
-            )
+            ))
         })?;
     }
+    if clean.must_verify && run.verified.is_none() {
+        return Err(Failed::baseline(anyhow::anyhow!(unverified(&run))));
+    }
+    clean.runs.push(run);
     Ok(())
 }
 
@@ -1462,10 +1616,7 @@ fn planted_baseline(
 /// it may not have been, so its exit status says nothing.
 fn built_here(slot: &Slot<'_>, command: &[String], output: &str) -> Result<(), String> {
     if oracle::verified_nothing(command, output) {
-        return Err(
-            "cargo verus exited 0 without a `verification results::` line: it verified nothing"
-                .into(),
-        );
+        return Err(oracle::REPLAYED.into());
     }
     slot.forget()
 }
@@ -1479,12 +1630,10 @@ fn execute_in_slot(
     verification: &config::VerificationConfig,
 ) -> Result<oracle::Execution> {
     let slot = Slot::take(target, &mutant.package)?;
-    let mut execution =
-        oracle::execute_command(root, target, mutant, command, verification.timeout_seconds)?;
+    let mut execution = oracle::execute_command(root, target, mutant, command, verification)?;
     if execution.returncode == Some(0) {
         if let Err(why) = built_here(&slot, &execution.command, &execution.output) {
-            execution.outcome = Outcome::InfrastructureFailure;
-            execution.diagnostic = Some(why);
+            execution = execution.judged_as(Class::Incomplete, why);
         }
     }
     Ok(execution)
@@ -1614,7 +1763,7 @@ fn execute_worker(
     dependents: &Dependents,
     place: &WorkerPlace,
     fail_fast: bool,
-) -> Result<Vec<MutantResult>> {
+) -> Result<Worked> {
     let sandbox = TempDir::new().context("creating campaign worker sandbox")?;
     let (source, target) = match &place.root {
         Some(dir) => {
@@ -1637,6 +1786,7 @@ fn execute_worker(
         .cloned()
         .collect();
     let commands = baseline_commands(&judged, verification, worker, dependents)?;
+    let mut clean = Vec::new();
     for (key, baseline) in dependencies_first(&commands, dependents) {
         if place.root.is_some() && baseline.kind == crate::model::OracleKind::Verus {
             let dir = place.package_dirs.get(&baseline.package).with_context(|| {
@@ -1649,7 +1799,7 @@ fn execute_worker(
         }
         let command = &baseline.command;
         eprintln!("worker {worker} baseline: {}", command.join(" "));
-        oracle::baseline(
+        let (run, _) = oracle::baseline(
             &source,
             &target,
             command,
@@ -1657,7 +1807,10 @@ fn execute_worker(
             &baseline.kind,
             baseline.required_test_count,
             &log_root.join(format!("baseline-worker-{worker}-{key}.log")),
-        )?;
+            &baseline.package,
+        )
+        .map_err(Failed::baseline)?;
+        clean.push(run);
     }
 
     let mut results = Vec::new();
@@ -1706,13 +1859,7 @@ fn execute_worker(
                 execution
             })
         } else if let Some((_, command)) = own_module {
-            oracle::execute_command(
-                &source,
-                &target,
-                &mutant,
-                command,
-                verification.timeout_seconds,
-            )
+            oracle::execute_command(&source, &target, &mutant, command, verification)
         } else {
             oracle::execute(&source, &target, &mutant, verification, worker)
         };
@@ -1731,22 +1878,15 @@ fn execute_worker(
                 .unwrap_or_default()
         );
         results.push(MutantResult {
-            mutant,
-            outcome: execution.outcome,
-            command: execution.command,
-            returncode: execution.returncode,
-            elapsed_seconds: execution.elapsed_seconds,
-            diagnostic: execution.diagnostic,
-            kill: execution.kill,
             verified_packages,
             verified,
-            log,
+            ..result(mutant, execution, log)
         });
         if fail_fast && results.last().is_some_and(stops_fail_fast) {
             break;
         }
     }
-    Ok(results)
+    Ok((results, clean))
 }
 
 /// The new-side line ranges (first, last; 1-based) each changed file's diff since
@@ -2278,6 +2418,7 @@ mod tests {
                 command: Vec::new(),
                 expected_pattern: None,
                 refused_by: None,
+                obligation: None,
                 invalid_pattern: None,
                 required_test_count: None,
                 site_module: None,
@@ -2334,7 +2475,7 @@ mod tests {
             let script = format!(
                 "echo \"$*\" >> runs; {KNOWS} case \"$*\" in *a*b*) {both} ;; esac; case \"$*\" in *a*) \
                  printf 'error: assertion failed\\n --> src/a.rs:1:3\\n';; esac; \
-                 echo 'verification results:: 1 verified, 1 errors'"
+                 echo 'verification results:: 1 verified, 1 errors'; exit 1"
             );
             let words = ["sh", "-c", &script, "x", "--verify-module", "{module}"];
             let verification = crate::config::VerificationConfig {
@@ -2376,10 +2517,10 @@ mod tests {
         };
         let verification = crate::config::VerificationConfig {
             vacuity_command: words(&format!(
-                "{KNOWS} printf 'error: Resource limit (rlimit) exceeded\\n --> src/a.rs:1:1\\nverification results:: 1 verified, 1 errors\\n'",
+                "{KNOWS} printf 'error: Resource limit (rlimit) exceeded\\n --> src/a.rs:1:1\\nverification results:: 1 verified, 1 errors\\n'; exit 1",
             )),
             vacuity_retry_command: words(
-                "echo \"$*\" > retry; printf 'error: assertion failed\\n --> src/a.rs:1:3\\nverification results:: 0 verified, 1 errors\\n'",
+                "echo \"$*\" > retry; printf 'error: assertion failed\\n --> src/a.rs:1:3\\nverification results:: 0 verified, 1 errors\\n'; exit 1",
             ),
             ..crate::config::VerificationConfig::default()
         };
@@ -2500,7 +2641,7 @@ mod tests {
              echo 'error[E0425]: cannot find function `verus_mutants_no_such_function` in this scope'; \
              echo ' --> src/a.rs:1:4'; exit 1; fi; \
              case \"$*\" in *gone*) echo 'error: could not find module a::gone specified by --verify-module'; exit 1;; esac; \
-             printf 'error: assertion failed\\n --> src/a.rs:1:4\\nverification results:: 0 verified, 1 errors\\n'";
+             printf 'error: assertion failed\\n --> src/a.rs:1:4\\nverification results:: 0 verified, 1 errors\\n'; exit 1";
         assert_eq!(
             run(first_line, &both),
             [crate::model::Outcome::KilledByProof, NotInBuild]
@@ -2759,7 +2900,7 @@ mod tests {
         };
         let mut dependents = Dependents::new();
         dependents.insert("base".into(), vec!["app".into()]);
-        assert_eq!(run(&dependents).unwrap().len(), 2);
+        assert_eq!(run(&dependents).unwrap().0.len(), 2);
         // The same graph read backwards puts `app` first: `base` is then fresh and prints nothing.
         let mut reversed = Dependents::new();
         reversed.insert("app".into(), vec!["base".into()]);
@@ -2809,7 +2950,7 @@ mod tests {
                     .set_modified(old)
                     .unwrap();
             }
-            let results = super::execute_worker(
+            let (results, clean) = super::execute_worker(
                 0,
                 project.path(),
                 one_each(mutants.clone()),
@@ -2820,6 +2961,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(results.len(), 1);
+            assert!(clean.iter().all(|clean| clean.verified > Some(0)));
         }
         assert!(
             workers.path().join("worker-0/target/stamp").exists(),
@@ -2859,7 +3001,7 @@ mod tests {
             baseline_timeout_seconds: Some(60),
             ..config::VerificationConfig::default()
         };
-        let results = super::execute_worker(
+        let (results, _) = super::execute_worker(
             0,
             project.path(),
             one_each(mutants.clone()),

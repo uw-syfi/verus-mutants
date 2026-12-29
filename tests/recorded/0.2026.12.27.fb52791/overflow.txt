@@ -1,0 +1,9 @@
+error: possible arithmetic underflow/overflow
+  --> src/cases.rs:39:5
+   |
+39 |     x + 1
+   |     ^^^^^
+
+verification results:: 21 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

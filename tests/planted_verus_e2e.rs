@@ -185,6 +185,19 @@ fn controls_run_and_clean_builds_stay() {
         cargo(&root, &target, &["verus", "focus", "-p", name]);
     }
     cargo(&root, &target, &["check", "-p", "crate-b"]);
+    // From 0.2026.12.27 on, a crate's build for itself and its build as another's dependency take each other's place: Verus tells
+    // cargo to track whether it is verified. So only the crate that was asked last is sure to be a cache hit in every release.
+    let cached = |name: &str| {
+        let said = cargo(&root, &target, &["verus", "focus", "-p", name]);
+        let rebuilt = said.contains("Checking ") || said.contains("Compiling ");
+        assert_eq!(rebuilt, said.contains("verification results"), "{said}");
+        !rebuilt
+    };
+    cached("crate-a");
+    // In the order in which they are asked after the controls.
+    let others = ["crate-b", "crate-a-more"].map(|name| (name, cached(name)));
+    cached("crate-a");
+    assert!(cached("crate-a"), "before any control");
 
     // A survivor and a clean scoped run, each with a command after it.
     let output = tool(&root, &target, &[], &[]).output().unwrap();
@@ -198,11 +211,12 @@ fn controls_run_and_clean_builds_stay() {
     assert!(output.status.success(), "{}", text(&output));
     assert_eq!(pairs(&outcomes(&root, &output)), [INC, TRAIT]);
 
-    // Every clean build is still a cache hit.
-    for name in PACKAGES {
-        let said = cargo(&root, &target, &["verus", "focus", "-p", name]);
-        let rebuilt = said.contains("Checking ") || said.contains("Compiling ");
-        assert!(!rebuilt && !said.contains("verification results"), "{said}");
+    // Every clean build is still a cache hit, in a release where a build is good for the project and for the private copy. In one
+    // where each place takes the other's away, `a_control_builds_one_crate` counts what is built.
+    if others.iter().all(|(_, before)| *before) {
+        for name in ["crate-a", "crate-b", "crate-a-more"] {
+            assert!(cached(name), "{name}");
+        }
     }
     let said = cargo(&root, &target, &["check", "-v", "-p", "crate-b"]);
     assert!(
@@ -210,18 +224,29 @@ fn controls_run_and_clean_builds_stay() {
         "{said}"
     );
 
-    // The leftover of a killed run: a control's build that nobody forgot. By hand the next control replays it.
+    // The leftover of a killed run: a control's build that nobody forgot. By hand the next control replays it, until 0.2026.12.27,
+    // from which on cargo tracks what comes after `--` too. The tool has to be right in both.
     let by_hand = |control: &str| {
         let cfg = format!("verus_mutant=\"{control}\"");
-        let focus = ["verus", "focus", "-p", "crate-a", "--features", "mutant"];
-        cargo(
-            &root,
-            &target,
-            &[&focus[..], &["--", "--cfg", &cfg]].concat(),
-        )
+        let output = Command::new("cargo")
+            .args(["verus", "focus", "-p", "crate-a", "--features", "mutant"])
+            .args(["--", "--cfg", &cfg])
+            .current_dir(&root)
+            .env("CARGO_TARGET_DIR", &target)
+            .output()
+            .unwrap();
+        (output.status.success(), text(&output))
     };
-    assert!(by_hand("mut-k").contains("verification results:: "));
-    assert!(!by_hand("mut-inc").contains("verification results:: "));
+    let (passed, said) = by_hand("mut-k");
+    assert!(passed && said.contains("verification results:: "), "{said}");
+    let (replayed, said) = by_hand("mut-inc");
+    assert_eq!(replayed, !said.contains(" verified, 1 errors"), "{said}");
+    assert_eq!(
+        replayed,
+        !said.contains("verification results:: "),
+        "{said}"
+    );
+    assert!(by_hand("mut-k").0);
     let verified = ["--planted-profile", "verified"];
     let output = tool(&root, &target, &["mut-inc"], &verified)
         .output()
@@ -268,7 +293,8 @@ fn controls_run_and_clean_builds_stay() {
         "{logs}"
     );
     // Whatever ended last, nothing fresh is left: a refused build's record is none.
-    assert!(by_hand("mut-k").contains("verification results:: "));
+    let (passed, said) = by_hand("mut-k");
+    assert!(passed && said.contains("verification results:: "), "{said}");
 }
 
 /// The built-in commands, `cargo verus build`, whose slots are below `debug/`.
@@ -282,4 +308,53 @@ fn the_built_in_commands_find_their_slot() {
     let log = text(&output);
     assert_eq!(pairs(&outcomes(&root, &output)), [INC, K, TRAIT], "{log}");
     assert!(log.contains("planted baseline: cargo verus build -p crate-a --features mutant\n"));
+}
+
+/// A control with edits builds its own crate and nothing below it: not in the first run, whose baseline built the rest in the
+/// same place, and not in a second one, which makes its private copy anew.
+#[test]
+#[ignore = "needs cargo verus and VERUS_FIXTURE_VSTD"]
+fn a_control_builds_one_crate() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, target) = (dir.path().join("w"), dir.path().join("target"));
+    workspace(&root, FOCUS);
+    let add = |file: &str, before: &str, text: &str| {
+        let old = fs::read_to_string(root.join(file)).unwrap();
+        let at = old.find(before).filter(|_| !before.is_empty());
+        let (head, tail) = old.split_at(at.unwrap_or(old.len()));
+        fs::write(root.join(file), format!("{head}{text}{tail}")).unwrap();
+    };
+    add(
+        "crate-b/Cargo.toml",
+        "[package.metadata",
+        "[features]\nmutant = []\n",
+    );
+    add(
+        ".verus-mutants.toml",
+        "",
+        "[planted_features.expect.\"PF-crate-b.mut-edit\"]\nsite = \"crate-b/src/lib.rs::one\"\n\
+         [[planted_features.expect.\"PF-crate-b.mut-edit\".edit]]\nfile = \"crate-b/src/lib.rs\"\n\
+         replace = \"1 + 1 == 2\"\nwith = \"1 + 1 == 3\"\n",
+    );
+    // The project's own build is there already, as on a machine that has verified it.
+    cargo(&root, &target, &["verus", "focus", "-p", "crate-b"]);
+    for run in ["first", "second"] {
+        let output = tool(&root, &target, &[], &["--mutant", "PF-crate-b.mut-edit"])
+            .output()
+            .unwrap();
+        let said = text(&output);
+        assert!(output.status.success(), "{run}: {said}");
+        let log = root.join("target/verus-mutants/logs/PF-crate-b.mut-edit.log");
+        let log = fs::read_to_string(log).unwrap();
+        let built: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("Checking ") || line.contains("Compiling "))
+            .collect();
+        assert_eq!(
+            built.len(),
+            1,
+            "{run} run, inside the control's time: {log}"
+        );
+        assert!(built[0].contains("crate-b "), "{run}: {log}");
+    }
 }

@@ -1,0 +1,5 @@
+{"reason":"compiler-message","package_id":"path+file:///work/verdicts#0.0.0","manifest_path":"/work/verdicts/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"verdicts","src_path":"/work/verdicts/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"message":{"rendered":"error: could not prove termination\n  --> src/cases.rs:51:28\n   |\n51 |     if n == 0 { 0 } else { count(n) }\n   |                            ^^^^^^^^\n\n","$message_type":"diagnostic","children":[],"level":"error","message":"could not prove termination","spans":[{"byte_end":688,"byte_start":680,"column_end":36,"column_start":28,"expansion":null,"file_name":"src/cases.rs","is_primary":true,"label":null,"line_end":51,"line_start":51,"suggested_replacement":null,"suggestion_applicability":null,"text":[{"highlight_end":36,"highlight_start":28,"text":"    if n == 0 { 0 } else { count(n) }"}]}],"code":null}}
+verification results:: 21 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 1 previous error
+{"reason":"build-finished","success":false}
+exit 101

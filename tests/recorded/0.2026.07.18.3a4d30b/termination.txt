@@ -1,0 +1,9 @@
+error: could not prove termination
+  --> src/cases.rs:51:28
+   |
+51 |     if n == 0 { 0 } else { count(n) }
+   |                            ^^^^^^^^
+
+verification results:: 21 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

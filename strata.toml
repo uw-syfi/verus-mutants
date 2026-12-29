@@ -26,11 +26,23 @@ deny = ["adapters::*"]
 path = "adapters"
 depends_on = ["model"]
 
-# Classifies oracle output; the only module that consults the adapters, and
-# only through the dispatch point.
+# What one run of Verus printed, as typed errors and as the way it ended: cargo's JSON first, the text behind it. What a
+# sentence means only the adapters know.
+[[crate.module]]
+path = "reading"
+depends_on = ["adapters", "model", "site"]
+deny = ["adapters::*"]
+
+# The verdict on a mutant from what its run said. It runs nothing.
+[[crate.module]]
+path = "verdict"
+depends_on = ["adapters", "model", "reading", "site"]
+deny = ["adapters::*"]
+
+# Runs the commands of the oracles.
 [[crate.module]]
 path = "oracle"
-depends_on = ["adapters", "config", "model", "modules", "process", "site"]
+depends_on = ["adapters", "config", "model", "modules", "process", "reading", "site", "verdict"]
 deny = ["adapters::*"]
 
 # Where a crate mounts a source file. It reads `mod` declarations only, several crates side by side.
@@ -142,6 +154,11 @@ depends_on = ["cargo", "config", "controls", "model", "planted"]
 path = "compiled"
 depends_on = ["cargo", "edits", "materialize", "model", "oracle", "planted", "site"]
 
+# Reads kept runs again. It runs nothing: `oracle` only tells it what an exit status of 0 is worth.
+[[crate.module]]
+path = "replay"
+depends_on = ["edits", "find", "model", "oracle", "planted", "reading", "verdict"]
+
 [[crate.module]]
 path = "materialize"
 depends_on = ["find", "model"]
@@ -158,7 +175,7 @@ depends_on = ["model"]
 # The orchestrator. It reaches Verus output only through `oracle`.
 [[crate.module]]
 path = "runner"
-depends_on = ["baseline", "cargo", "compiled", "config", "discover", "edits", "inside", "materialize", "model", "modules", "oracle", "parallel", "plain", "planted", "report", "rust", "site", "slots", "suites", "together"]
+depends_on = ["baseline", "cargo", "compiled", "config", "discover", "edits", "inside", "materialize", "model", "modules", "oracle", "parallel", "plain", "planted", "report", "rust", "site", "slots", "suites", "together", "verdict"]
 
 # Source syntax: one `verus_syn` release parses every supported Verus release,
 # and only discovery, the reader of `mod` declarations, the reader of `cfg`s and that of imports may use it.

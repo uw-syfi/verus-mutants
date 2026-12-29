@@ -21,9 +21,10 @@ metadata or `verus!` source, and verifies each package with
 | --- | --- | --- |
 | 0.2026.07.18.3a4d30b | `verus_syn` 0.0.0-2026-08-02-0125 | `adapters::v2026` |
 | 0.2026.08.30.b432e82 | `verus_syn` 0.0.0-2026-08-02-0125 | `adapters::v2026` |
+| 0.2026.12.27.fb52791 | `verus_syn` 0.0.0-2026-08-02-0125 | `adapters::v2026` |
 
-`cargo verus-mutants --version` prints the same list. Both releases are
-covered by the Verus end-to-end tests (see Development). Verus syntax only
+`cargo verus-mutants --version` prints the same list. CI runs the Verus end-to-end tests on the first and the last of
+them, each with its own Rust (`.github/workflows/verus.yml`). Verus syntax only
 grows, so one `verus_syn` release parses every supported release. Verus
 output carries no release number, so every supported output adapter's
 patterns are accepted; see "Adding a Verus release" below.
@@ -56,8 +57,8 @@ applied and restored one at a time in that tree, reusing its Cargo target so
 incremental Verus builds remain effective. Logs and an atomic JSON summary are
 written to `target/verus-mutants/` in the analyzed project.
 The process exits unsuccessfully for survivors, timeouts, or infrastructure
-failures, after publishing the report. Invalid mutants remain visible but do
-not fail the campaign.
+failures, after publishing the report ([exit status](#exit-status)). Automatic mutants that are invalid remain
+visible but do not fail the campaign.
 
 ## Layout
 
@@ -77,15 +78,18 @@ src/controls.rs     the form of a planted control in the source
 src/slots.rs        Cargo's fingerprint slots: one command at a time, no replay
 src/site.rs         where a planted control was refused, and its expected site
 src/materialize.rs  isolated copies and guarded source edits
-src/oracle.rs       oracle commands and result classification
+src/oracle.rs       the commands of the oracles
+src/reading.rs      what one run printed: typed errors, and how the run ended
+src/verdict.rs      the verdict on a mutant from what its run said
+src/replay.rs       kept runs read again by today's rule
 src/adapters/       Verus output knowledge, one adapter per output generation
 src/process.rs      process groups, timeouts and interrupts
 src/runner.rs       baselines, selection, and campaign orchestration
 src/report.rs       terminal and JSON reports
 ```
 
-`strata.toml` states the module layering (for example: only `oracle`
-consults the adapters, only through `adapters`; adapters never reference each
+`strata.toml` states the module layering (for example: only `oracle`,
+`reading` and `verdict` consult the adapters, only through `adapters`; adapters never reference each
 other; only `discover.rs`, `modules.rs` and `gate.rs` use `verus_syn`; only `process.rs` waits on child
 processes). `cargo strata check` enforces it in CI.
 
@@ -188,6 +192,13 @@ baseline_timeout_seconds = 900
 #   command = ["env", "TARGET_VOL=vol-{worker}", "./verify", "cargo", "verus",
 #              "build", "-p", "{package}", "--", "--verify-module", "{module}"]
 
+# Default: `cargo verus build`, `focus`, `verify` and `check` are asked for the compiler's JSON (`--message-format=json`),
+# and the log holds its text. false: the text alone is read, as it is for a command that is a script.
+structured_output = true
+# The messages, each whole, that the project itself gives to proof obligations by `#[verifier::custom_err("..")]`.
+# An error with one of them is a failed proof (kind `custom`). An unknown message is never one.
+proof_messages = ["the queue may be full here"]
+
 [operators]
 # Optional assurance-hardening campaigns. Disabled by default because these
 # mutate the oracle itself rather than only executable implementation code.
@@ -275,7 +286,15 @@ with = "else { 8 }"
 [manual_mutant.oracle]
 kind = "verus"
 expect = "crates/verified-crate/src/checks.rs::clamp"
+obligation = { kind = "postcondition", says = ["r <= 7"] }   # optional
 ```
+
+A site says where the proof fails. `obligation` also says which one: one error at the site has to be of that `kind`
+([the kinds](#verdicts)) and hold each text of `says` in Verus's report of it, its sentence or the source it quotes (white
+space does not matter). When only another obligation fails there, the mutant is `killed-elsewhere`. An entry of
+`[planted_features.expect]` takes the same key; with `by = "compiler"` it takes `says` alone.
+
+A manual mutant whose text is the same Rust tokens as before changes nothing, and is an error in `list` and `run`.
 
 ## Mutation and oracle semantics
 
@@ -454,8 +473,10 @@ place:
 - a control in a package without `mutant = []`;
 - an `expect` entry whose control is not in that package's library and, with `require_sites`, a control without an entry.
 
-A control edits no file, so these run one at a time in place: in the project's own tree and Cargo's target directory
-(`CARGO_TARGET_DIR`, a Cargo config file, else `target/`), where an already-built workspace keeps every dependency warm.
+All planted controls run one at a time in one private copy of the project, `verus-mutants-sources/copy` in Cargo's target directory
+(`CARGO_TARGET_DIR`, a Cargo config file, else `target/`), and build into that target directory. The copy has the same path in every run and keeps every file's
+modification time: from Verus 0.2026.12.27 on, a crate that Verus builds is fresh only in the directory it was built in, so what one run built there the next one finds
+built, and the baseline builds the package's dependencies in its own time limit. The project's own tree is never written.
 `--jobs` applies to the source-editing campaigns. Each package is first built once with `baseline_command`: the switch
 on, no control. It must succeed.
 
@@ -493,12 +514,13 @@ body of the function that is its site. That function is no spec function, no `co
 body its contract. The change adds no call, no path that stands for a value, no macro and no item. One run has one control a module at most, and verifies these modules
 with the `scoped_command`, its module flag given once for each. What counts:
 
-- A run counts only when Verus verified the program and every error lies at the site of exactly one of the run's controls. A run with an error too many counts for nobody.
+- A run counts only when it came to its end, Verus verified the program and every error lies at the site of exactly one of the run's controls. A run with an error too many
+  counts for nobody, nor does one with an error this tool does not know, or with fewer errors on the page than Verus counted.
 - A control that is missing from the refusals is asked alone. The others, each refused at its exact site in a run without an unexplained error, count.
 - Controls whose module had an error too many leave the group and are asked alone. The rest is asked together once more. That run counts only if it is exact, with no error
   too many; else each of them is asked alone.
-- After an error in another file or about termination (functions that reach each other are proved to end together), after a compile error, and after a timeout each is
-  asked alone at once.
+- After an error in another file, an unknown one or one about termination (functions that reach each other are proved to end together), after a compile error, after a
+  timeout and after a run that was cut off each is asked alone at once.
 
 So no control survives, and none is refused elsewhere, by the word of a shared run. The output has the same lines for each control, with its share of the run's seconds. `list --planted-only --json
 --together` says of each control in which run of its package it would be (`turn`), for the profile that
@@ -510,8 +532,7 @@ refuse it). In the second case the planted text is in every build between the tw
 inside the private copy, which starts empty and goes with it.
 
 The control's commands are the same as those of a control behind the cfg, `--cfg` included (it then names the control in the command and
-turns nothing on), and run in a private copy of the project under the target directory. The copy keeps every file's modification time and
-builds into the project's own target directory, so Cargo finds the dependencies built. The project's own tree is never written.
+turns nothing on), and run in the same copy.
 
 `cargo verus-mutants convert-planted` moves controls there: `-p PACKAGE`, `--file PATH`, `--mutant ID`, or `--ids FILE` with one id a line;
 `--dry-run` only compares. It writes nothing unless, by Rust tokens, the source without the controls is the same as before with none of them
@@ -574,10 +595,9 @@ and fails the run. Any other failure, such as a manifest error or a missing
 tool, is an
 `infrastructure-failure` and also fails the run: it is never counted as a kill.
 
-The solver's limit (`Resource limit (rlimit) exceeded`, whatever its capitals) at the expected site is
+The solver's limit at the expected site is
 no refusal either: Verus gave up on the function, as it also does on a correct
-one. That control is a `timeout` (no verdict), which fails the run; a limit in
-another function never decides it.
+one. That control is a `timeout` (no verdict), which fails the run. [Verdicts](#verdicts) has the whole rule.
 
 A control that is refused for a reason unrelated to the check it targets (a
 compile error elsewhere, another proof) passes that rule while its check may
@@ -595,7 +615,8 @@ rejecting error's primary span is read under the workspace root (paths as the
 tool prints them: workspace-relative or absolute; a crate-relative path never
 matches) and the innermost `fn` around it, inside `verus!` too, is compared
 with the entry. For a failed precondition the primary span is the call, so
-name the caller. For a failed postcondition the primary span is the `ensures`
+name the caller. For an invariant namespace that a caller may not open it is
+the clause of the called function. For a failed postcondition the primary span is the `ensures`
 clause; the function whose body Verus says ends without it counts too, so a
 fault in an `impl` of a trait may name the `impl`'s function or the trait's. The
 `impl`'s says more, since several can share one promise. A control refused only elsewhere is `killed-elsewhere`, a
@@ -631,8 +652,8 @@ package:
 
 ```toml
 [planted_features]
-scoped_command = ["cargo", "verus", "build", "-p", "{package}", "--features", "mutant", "--fwd-verus-args-to", "roots",
-                  "--", "--cfg", '{cfg_key}="{control}"', "--verify-module", "{site_module}"]
+scoped_command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "mutant", "--", "--cfg",
+                  '{cfg_key}="{control}"', "--verify-module", "{site_module}"]
 ```
 
 `{site_module}` is the module path of the site's file below its package's
@@ -773,34 +794,98 @@ function (add `original` to pick one); changing the mutated source text, the
 function name, or the file moves the mutant and the entry becomes "no longer
 exists". Unlisted survivors are printed as ready-to-edit `[[mutant]]` blocks.
 
-Results have distinct meanings:
+## Verdicts
 
-- `killed-by-proof`: Verus rejected a well-formed mutant with a recognized
-  proof diagnostic.
-- `killed-by-test` or `killed-by-policy`: a configured dynamic or structural
-  oracle rejected it.
-- `killed-by-compiler`: the compiler rejected a planted control with an error
-  located in a source file.
-- `survived`: the oracle accepted the mutant. This is the result to inspect.
-- `redundant`: a redundancy-operator mutant that still verified (see above).
-- `invalid`: the edit did not produce a type-correct, supported Verus program.
-- `timeout`: inconclusive: the run timed out, or Verus ran into the solver's
-  limit (rlimit) and refused nothing. Never a kill; fails the run.
-- `infrastructure-failure`: the oracle failed without its expected rejection.
+"Refused by the proof" is a finding, not what is left when nothing else fits: a proof obligation of a known kind failed, in a
+run that came to its end, at the expected site and with the expected obligation where the project names them. Everything else has
+a class of its own. `summary.json` has it as `verdict`, beside `outcome`, whose words are older and stay as they were:
 
-Each killed-by-proof result in `summary.json` carries a `kill` object with the
-failed obligation's `kind`, `file`, `line`, `column`, and `from_ensures` (true
-when the error is at a postcondition rather than an in-body assert, invariant,
-call precondition, or arithmetic check). The kinds are `postcondition`,
-`precondition`, `invariant` (loop invariants and invariant blocks), `atomic`,
-`assertion`, `decreases`, `division`, `arithmetic`, `bounds`, `unwind`
-and `type-invariant`. A failure Verus counts in its summary line under a
-diagnostic the tool does not know is still a kill, without a `kill` object.
-The terminal report counts both.
+| `verdict` | `outcome` | Means |
+| --- | --- | --- |
+| `refused-by-proof` | `killed-by-proof` | the finding above |
+| `refused-by-test`, `refused-by-policy` | `killed-by-test`, `killed-by-policy` | a configured dynamic or structural oracle rejected it |
+| `refused-by-compiler` | `killed-by-compiler` | a compiler error in a source file, where a planted control asks for one |
+| `refused-elsewhere` | `killed-elsewhere` | something refused it, but not there, or not the expected obligation or check |
+| `survived` | `survived` | the oracle accepted the mutant. This is the result to inspect |
+| `redundant`, `vacuous`, `not-in-build` | the same | see the redundancy campaign and the vacuity probe |
+| `invalid` | `invalid`; `killed-elsewhere` for a planted control | it does not compile, so no proof was asked |
+| `inconclusive` | `timeout` | the solver's limit (rlimit) or the clock: neither proved nor refused |
+| `crashed` | `infrastructure-failure` | Verus, the compiler or the solver died: a panic, a signal |
+| `incomplete` | `infrastructure-failure` | the run was cut off: Verus printed no count of errors behind its errors; or it exited 0 and verified nothing |
+| `unknown-diagnostic` | `infrastructure-failure` | Verus counted an error whose message this tool does not know |
+| `tool-failure` | `infrastructure-failure` | the command failed before it said anything of the program |
 
-Invalid mutants and timeouts are not kills. A clean Verus baseline must report
-at least one verified function and zero errors. A focused test baseline must
-pass at least `required_test_count` tests, or one test by default.
+What Verus itself does not tell apart, this tool cannot: where the solver answers "unknown" without having reached its limit, Verus
+prints the same error as for a proof that is wrong.
+
+### A run that says several things
+
+A run can hold a failed proof, a limit and errors in other functions at once. The first of these that holds decides:
+
+1. The run did not come to its end: `inconclusive` (the clock), `crashed` or `incomplete`, whatever it printed before.
+2. The program does not compile: `invalid`.
+3. The expected obligation failed at the site: `refused-by-proof`, whatever else the run says.
+4. The solver's limit at the site: `inconclusive`.
+5. An unknown error at the site: `unknown-diagnostic`.
+6. Another obligation at the site, or a proof elsewhere: `refused-elsewhere`.
+7. An unknown error elsewhere: `unknown-diagnostic`. The limit elsewhere: `inconclusive`.
+
+A mutant without an expected site has the whole program for its site: the clean source verified, so any failed proof is its doing. A
+vacuity probe has its own assertion for its site, and an error in another function never changes its verdict. The shared runs of `--together` are stricter, see there.
+
+### What a verdict rests on
+
+Each result has `evidence` where one error decided: its first line (`message`), its `kind`, and where it is (`file`, `line`,
+`column`, `function`). Each `killed-by-proof` result also carries the older `kill` object with `kind`, `file`, `line`, `column` and
+`from_ensures` (true when the error is at a postcondition). Both name the error at the site, not the first in the output. The kinds of a
+failed proof are `postcondition`, `precondition`, `assertion`, `invariant` (loop invariants and invariant blocks), `invariant-mask` (which
+invariants may be open at once), `atomic`, `bit-vector`, `compute` (`by (compute)`), `decreases`, `division`, `arithmetic`, `bounds`,
+`unwind`, `pin`, `type-invariant` and `custom` (a message of `proof_messages`); `evidence.kind` can also be `limit`, `compiler` or
+`unknown`. The terminal report counts the kills at an ensures clause and in a body.
+
+### The clean source first
+
+`baselines` in the summary lists every clean run with its command and Verus's counts (`verified`, `errors`), and the report prints them. A
+baseline that fails ends the run with no verdict, and the summary of an earlier run is taken away when a run starts. A Verus
+baseline must report at least one verified function and no error. The baseline of planted controls and of the redundancy campaign may also be a
+command that does not verify (an `echo`, `--no-verify`), for a source that was verified before: its `verified` is `null`, the report says so,
+and `--require-verified-baselines` refuses it. That the baseline has the flags of the mutants' own commands is up to the configuration; the
+built-in commands do. A focused test baseline must pass at least `required_test_count` tests, or one test by default. A vacuity
+probe has no baseline and needs none.
+
+### Verdicts that are kept
+
+This tool keeps no verdicts and takes none from an earlier run. Whoever does has to keep `verdict_rule` with them, a number in the summary
+and in `--version`, and ask again when it is another one: it grows whenever the same output can get another verdict. A summary
+without it is of rule 1 (until 0.19.1), where any error that Verus counted was a refusal, an exhausted solver in some releases too.
+
+### Reading kept runs again
+
+`cargo verus-mutants replay SUMMARY.. [--logs DIR] [--json]` reads the runs of an earlier campaign by today's rule and runs nothing. It needs
+each run's `summary.json` whole (the exit status and the mutant stand there), the logs that it names, and the source on the commit that the runs were on, since
+an error is a line and a site is a function. It prints how many verdicts change from which class to which, each of them by name, and the runs that do not hold
+enough to say: a log that is gone, a shared run that would not count today. Vacuity probes and redundancy mutants are not read again.
+
+### Exit status
+
+0: every mutant was refused as expected (or a survivor was accepted, by `--baseline` or `--minimum-kill-rate`). 2: a wrong argument. Everything else
+is 1, and `verdict` in the summary says what it was. With `run --class-exit-codes` each class has a status of its own:
+
+| Status | Means |
+| --- | --- |
+| 1 | an error of the configuration, the selection or the machine |
+| 3 | a survivor |
+| 4 | `refused-elsewhere` |
+| 5 | `vacuous` |
+| 6 | `invalid`, of a manual mutant or a planted control |
+| 7 | `inconclusive` |
+| 8 | `crashed` |
+| 9 | `incomplete` |
+| 10 | `unknown-diagnostic` |
+| 11 | `tool-failure` |
+| 12 | a clean baseline failed, so there is no verdict |
+
+With several of them it is that of the first in this order: 8, 9, 10, 11, 7, 6, 4, 5, 3.
 
 ## MVP limits
 
@@ -826,31 +911,29 @@ cargo strata check
 ```
 
 The end-to-end tests (`tests/*_e2e.rs`) run real Verus and are ignored by
-default. Run them once per supported release, with an executable that runs
-`cargo verus build "$@"` (for example the `verify` script above with `cargo
-verus build` appended):
+default. `.github/workflows/verus.yml` runs them on two published releases; its steps are the way to run them by hand. They need
+`cargo verus` on PATH, `VERUS_FIXTURE_VSTD` (the `vstd` dependency for that release, a TOML value), and `VERUS_FIXTURE_VERIFY` and
+`VERUS_FIXTURE_FOCUS`, executables that run `cargo verus build "$@"` and `cargo verus focus "$@"`.
 
-```sh
-VERUS_FIXTURE_VERIFY=./verify-0.2026.07.18 cargo test -- --ignored
-VERUS_FIXTURE_VERIFY=./verify-0.2026.08.30 \
-  VERUS_FIXTURE_VSTD='"=0.0.0-2026-08-30-0159"' cargo test -- --ignored
-```
-
-The fixtures depend on the oldest supported release's `vstd`;
-`VERUS_FIXTURE_VSTD` replaces that dependency for another release.
+`tests/fixtures/verdicts/faults.toml` lists faults with the verdict that each has to get. `ci/record_verus_output.sh` records what a
+release prints for them, as text and as JSON; the unit tests read those records (`tests/recorded/`), and CI compares them with what the
+release prints now.
 
 ### Adding a Verus release
 
-1. Run the end-to-end tests against it (above). If they pass and
+1. Add it to the matrix of `.github/workflows/verus.yml` (the archive's SHA-256, the Rust version of Verus's
+   `rust-toolchain.toml`, the `vstd` that fits) and take the records of its `record` job into `tests/recorded/`. If all is green and
    `cargo verus-mutants list` reports no parse warnings on real code, add the
    release to `adapters::SUPPORTED` and the table at the top.
 2. If its syntax needs a newer parser, raise `verus_syn` to the release that
    ships with it (the `dependencies/syn` version in Verus at that commit; it is
    published on crates.io) and check that the older releases' fixtures still
    parse.
-3. If its diagnostics or summary lines change, add an adapter beside
-   `adapters/v2026.rs` for the new patterns and consult it from the functions
+3. Compare its messages of failed obligations with the list in `adapters/v2026.rs`, which names the files of Verus that
+   hold them. A reworded message is no false refusal, but an `unknown-diagnostic`. If the summary lines change, add an adapter beside
+   `adapters/v2026.rs` and consult it from the functions
    in `adapters/mod.rs`. Keep the old adapter for the older releases.
+4. When the same output now gets another verdict, raise `VERDICT_RULE` (`src/model.rs`).
 
 Licensed under either the Apache License, Version 2.0 or the MIT License, at
 your option.

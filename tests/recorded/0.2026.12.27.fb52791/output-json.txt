@@ -1,0 +1,31 @@
+error: postcondition not satisfied
+ --> src/cases.rs:6:13
+  |
+6 |     ensures r <= 9,
+  |             ^^^^^^ failed this postcondition
+7 | {
+8 |     if x < 8 { x } else { 10 }
+  |     -------------------------- at the end of the function body
+
+{
+  "verification-results": {
+    "encountered-error": true,
+    "encountered-vir-error": false,
+    "success": false,
+    "verified": 21,
+    "errors": 1,
+    "is-verifying-entire-crate": true
+  },
+  "verus": {
+    "profile": "release",
+    "version": "0.2026.12.27.fb52791",
+    "platform": {
+      "os": "linux",
+      "arch": "x86_64"
+    },
+    "toolchain": "1.100.1-x86_64-unknown-linux-gnu (overridden by environment variable RUSTUP_TOOLCHAIN)",
+    "commit": "fb5279106582f89d3b3124a4650f55c31780443c"
+  }
+}
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

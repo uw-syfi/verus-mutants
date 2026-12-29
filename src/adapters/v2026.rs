@@ -1,255 +1,316 @@
-//! Verus output of the 2026 releases (0.2026.07.18.3a4d30b,
-//! 0.2026.08.30.b432e82 and 0.2026.12.27.fb52791 print the same diagnostics
-//! and summary lines, but for the first letter of some): which
-//! output is a failed proof obligation, a program Verus rejected before
-//! verifying, or a clean run, and where a proof failed.
+//! Verus output of the 2026 releases (0.2026.07.18.3a4d30b, 0.2026.08.30.b432e82 and 0.2026.12.27.fb52791): which sentence
+//! says what, and the counts at the end of a run. `tests/recorded` holds what two of them print, fault by fault.
+//!
+//! A sentence that stands in no list here is unknown, and an unknown one is never a refusal.
 
-use crate::model::KillLocation;
+use crate::model::{Counts, Said};
 
-/// Verus diagnostics that report a failed proof obligation in a well-typed
-/// program, with the kind label each reports. A diagnostic matches when its
-/// message contains the pattern, whatever its capitals (releases differ in
-/// them); the patterns are in small letters. The first match gives the label. The texts
-/// are from Verus's `vir` crate (`def.rs`, `ast_to_sst.rs`, `sst_to_air.rs`).
-const PROOF_DIAGNOSTICS: &[(&str, &str)] = &[
+/// The sentences of a failed proof obligation, with the kind of each. An error is one when its message, normalized
+/// ([`normal`]), starts with the sentence. They are from Verus's `vir` crate (`def.rs`, `ast_to_sst.rs`, `sst_to_air.rs`,
+/// `inv_masks.rs`, `recursion.rs`, `bitvector_to_air.rs`, `interpreter.rs`) and from the `custom_err`s of `vstd`, which
+/// Verus prints in place of its own sentence.
+const PROOF: &[(&str, &str)] = &[
     ("postcondition not satisfied", "postcondition"),
+    ("split postcondition failure", "postcondition"),
     ("precondition not satisfied", "precondition"),
+    ("split precondition failure", "precondition"),
     ("requires not satisfied", "precondition"),
-    // Loop invariants ("invariant not satisfied before loop", "loop invariant
-    // not satisfied").
+    (
+        "call to non-static function fails to satisfy callee.requires(args)",
+        "precondition",
+    ),
+    // `vstd::state_machine_internal`.
+    (
+        "unable to prove inherent safety condition: ",
+        "precondition",
+    ),
+    (
+        "unable to prove safety condition that the pattern matches",
+        "precondition",
+    ),
+    ("unable to prove assertion safety condition", "assertion"),
     ("invariant not satisfied", "invariant"),
-    // The invariant of an `open_atomic_invariant!` or
-    // `open_local_invariant!` block.
+    ("loop invariant not satisfied", "invariant"),
+    // The invariant of an `open_atomic_invariant!` or `open_local_invariant!` block.
     ("cannot show invariant holds at end of block", "invariant"),
-    // Logically atomic functions: "cannot show the atomic update was
-    // committed", "cannot show atomic postcondition hold at end of block".
+    // Which invariants may be open at once.
+    ("possible invariant collision", "invariant-mask"),
+    ("cannot show invariant namespace is in", "invariant-mask"),
+    (
+        "cannot show this invariant namespace is allowed",
+        "invariant-mask",
+    ),
+    ("callee may open invariants", "invariant-mask"),
+    ("atomic update may open invariants", "invariant-mask"),
+    (
+        "inner mask of atomic update is not contained",
+        "invariant-mask",
+    ),
+    // Logically atomic functions.
     ("cannot show the atomic update", "atomic"),
     ("cannot show atomic", "atomic"),
     ("assertion failed", "assertion"),
     ("assertion failure", "assertion"),
+    ("split assertion failure", "assertion"),
+    ("bitvector assertion not satisfied", "bit-vector"),
+    ("bit_vector assertion not satisfied", "bit-vector"),
+    // `by (compute)` and `by (compute_only)`.
+    ("expression simplifies to", COMPUTE),
+    (
+        "assert_by_compute_only failed to simplify down to true",
+        COMPUTE,
+    ),
     ("decreases not satisfied", "decreases"),
+    ("could not prove termination", "decreases"),
     ("possible division by zero", "division"),
     ("possible arithmetic underflow/overflow", "arithmetic"),
     ("possible bit shift underflow/overflow", "arithmetic"),
+    ("possible overflow case for signed", "arithmetic"),
     ("possible array index out of bounds", "bounds"),
     ("cannot show this call will not unwind", "unwind"),
     (
-        "may fail to meet its declared type invariant",
+        "possible safety violation: unable to check that the argument to pin::new_unchecked",
+        "pin",
+    ),
+    (
+        "value may fail to meet its declared type invariant",
+        "type-invariant",
+    ),
+    (
+        "constructed value may fail to meet its declared type invariant",
         "type-invariant",
     ),
 ];
 
-fn diagnostic(message: &str) -> Option<(&'static str, &'static str)> {
-    let message = message.to_ascii_lowercase();
-    PROOF_DIAGNOSTICS
+/// The kind of a failed `by (compute)`. Verus stops at it and prints no results line.
+const COMPUTE: &str = "compute";
+
+/// Sentences of a proof that ran out of its bounds, anywhere in the message: it says neither yes nor no.
+const LIMIT: &[&str] = &[
+    // `<what>: Resource limit (rlimit) exceeded`, with a small `r` since 0.2026.12.27.
+    "resource limit (rlimit) exceeded",
+    "assert_by_compute timed out",
+    "assert_by_compute exceeded maximum recursion depth",
+    "singular did not finish within the time limit",
+];
+
+/// Errors that say the verifier or the compiler broke down.
+const BROKE: &[&str] = &[
+    "internal compiler error",
+    "the compiler unexpectedly panicked",
+    "internal error",
+    "verus internal error",
+    "could not execute z3 process",
+    "could not execute cvc5 process",
+    "integer_ring: singular exited unexpectedly",
+];
+
+/// A message as the lists above write it: small letters, no backquotes. Releases differ in both.
+fn normal(message: &str) -> String {
+    message.to_ascii_lowercase().replace('`', "")
+}
+
+pub fn said(message: &str) -> Said {
+    let message = normal(message);
+    if LIMIT.iter().any(|limit| message.contains(limit)) {
+        return Said::Limit;
+    }
+    if BROKE.iter().any(|broke| message.starts_with(broke)) {
+        return Said::Broke;
+    }
+    let proof = PROOF
         .iter()
-        .find(|(pattern, _)| message.contains(pattern))
-        .copied()
+        .find(|(sentence, _)| message.starts_with(sentence));
+    proof.map_or(Said::Unknown, |(_, kind)| Said::Proof(kind))
 }
 
-/// Whether one diagnostic header (`error: ...`) says the solver ran into its
-/// resource limit (`<what>: Resource limit (rlimit) exceeded`, with a small
-/// `r` since 0.2026.12.27): it proved nothing and refused nothing.
-pub fn is_solver_limit(header: &str) -> bool {
-    header.starts_with("error: ")
-        && header
-            .to_ascii_lowercase()
-            .contains("resource limit (rlimit) exceeded")
+pub fn ends_the_run(kind: &str) -> bool {
+    kind == COMPUTE
 }
 
-/// Verus's words for it: `decreases not satisfied at ..`, `recursive function must have a decreases clause`, `.. termination ..`.
-pub fn is_termination(header: &str) -> bool {
+/// `decreases not satisfied at ..`, `could not prove termination`, `recursive function must have a decreases clause`.
+pub fn is_termination(message: &str) -> bool {
+    let message = normal(message);
     ["decreases", "recursive", "terminat"]
         .iter()
-        .any(|word| header.contains(word))
+        .any(|word| message.contains(word))
 }
 
-pub fn proof_failure(output: &str) -> Option<&'static str> {
-    if let Some((pattern, _)) = diagnostic(output) {
-        return Some(pattern);
-    }
-    // Verus prints a `verification results:: N verified, M errors` line only
-    // after the program type-checked, so M > 0 is a proof failure even when the
-    // diagnostic is one this list does not know.
-    verification_errors(output)
-        .filter(|errors| *errors > 0)
-        .map(|_| "verification error")
-}
-
-/// Whether one diagnostic header reports a failed proof obligation: an
-/// `error: ` header (never `error[E...]`) with a known proof diagnostic.
-pub fn is_proof_error(header: &str) -> bool {
-    header
-        .strip_prefix("error: ")
-        .and_then(diagnostic)
-        .is_some()
-}
-
-/// Locates the first failed proof obligation in Verus output: the diagnostic
-/// class and the `--> file:line:col` line that follows its `error:` header.
-pub fn kill_location(output: &str) -> Option<KillLocation> {
-    let mut lines = output.lines();
-    while let Some(line) = lines.next() {
-        let Some(message) = line.strip_prefix("error: ") else {
-            continue;
-        };
-        let Some((_, kind)) = diagnostic(message) else {
-            continue;
-        };
-        let Some(arrow) = lines
-            .next()
-            .and_then(|next| next.trim_start().strip_prefix("--> "))
-        else {
-            continue;
-        };
-        let mut parts = arrow.rsplitn(3, ':');
-        let column = parts.next()?.trim().parse().ok()?;
-        let line = parts.next()?.trim().parse().ok()?;
-        let file = parts.next()?.to_owned();
-        return Some(KillLocation {
-            kind: kind.into(),
-            file,
-            line,
-            column,
-            from_ensures: kind == "postcondition",
-        });
-    }
-    None
-}
-
-/// The largest error count among Verus's `verification results::` summary
-/// lines. A command that verifies several crates prints one line per crate,
-/// and the failing crate need not come first.
-/// Whether Verus verified the program and reported a failed obligation (a
-/// `verification results:: N verified, M errors` line with `M > 0`): the
-/// program type-checked, so none of its errors is a compile error.
-pub fn verified_with_errors(output: &str) -> bool {
-    verification_errors(output).is_some_and(|errors| errors > 0)
-}
-
-fn verification_errors(output: &str) -> Option<usize> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let rest = line.strip_prefix("verification results:: ")?;
-            let (_, errors) = rest.split_once(" verified, ")?;
-            errors.split_whitespace().next()?.parse().ok()
+/// The counts of each crate that a run verified: `verification results:: N verified, M errors`, alone or with ` (partial
+/// verification with ..)` behind it, and the object that `--output-json` prints in its place. A line with anything else behind
+/// it is none: it says something that this reader does not know.
+pub fn counts(output: &str) -> Vec<Counts> {
+    let lines = output.lines().filter_map(|line| {
+        let rest = line.strip_prefix("verification results:: ")?;
+        let (verified, rest) = rest.split_once(" verified, ")?;
+        let (errors, rest) = rest.split_once(" error")?;
+        let rest = rest.strip_prefix('s').unwrap_or(rest).trim_end();
+        let known = rest.is_empty() || rest.starts_with(" (partial verification");
+        known.then_some(Counts {
+            verified: verified.parse().ok()?,
+            errors: errors.parse().ok()?,
         })
-        .max()
+    });
+    lines.chain(objects(output)).collect()
 }
 
-pub fn looks_invalid(output: &str) -> bool {
-    output.contains("error[E")
-        || output.contains("mismatched types")
-        || output.contains("expected ") && output.contains("found ")
-        || output.contains("could not compile")
-        || output.contains("The verifier does not yet support")
+/// The `verification-results` of the pretty-printed objects in `output`, each from a line `{` on.
+fn objects(output: &str) -> Vec<Counts> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = output[from..].find("{\n").map(|at| from + at) {
+        from = at + 1;
+        if at > 0 && output.as_bytes()[at - 1] != b'\n' {
+            continue;
+        }
+        let mut values =
+            serde_json::Deserializer::from_str(&output[at..]).into_iter::<serde_json::Value>();
+        let Some(Ok(value)) = values.next() else {
+            continue;
+        };
+        from = at + values.byte_offset();
+        let count = |name: &str| {
+            let count = &value["verification-results"][name];
+            // Verus appends its counts to the object, which makes a list of each: `"verified": [3]`.
+            let count = count.get(0).unwrap_or(count).as_u64()?;
+            usize::try_from(count).ok()
+        };
+        if let (Some(verified), Some(errors)) = (count("verified"), count("errors")) {
+            found.push(Counts { verified, errors });
+        }
+    }
+    found
 }
 
-pub fn has_positive_verification(output: &str) -> bool {
-    output.lines().any(|line| {
-        let Some(rest) = line.strip_prefix("verification results:: ") else {
-            return false;
-        };
-        let Some((verified, errors)) = rest.split_once(" verified, ") else {
-            return false;
-        };
-        verified.parse::<usize>().is_ok_and(|count| count > 0) && errors.starts_with("0 errors")
+/// The line by which the verifier, the compiler or a solver says that it died: a panic of its own, or cargo's word for a
+/// signal.
+pub fn broke_down(output: &str) -> Option<&str> {
+    output.lines().find(|line| {
+        line.starts_with("thread '") && line.contains(" panicked at ")
+            || line.contains("process didn't exit successfully") && line.contains("(signal: ")
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{has_positive_verification, kill_location};
+    use super::*;
 
     #[test]
-    fn kill_location_reports_file_line_and_ensures() {
-        let post = "note: x\n\nerror: postcondition not satisfied\n   --> crates/c/src/mgr_pages.rs:118:13\n    |\n118 |   final(self).rows(r) == 0,\n    |   ^^^ failed this postcondition\n...\n158 |   r\n    |   - at the end of the function body\n";
-        let kill = kill_location(post).unwrap();
-        assert_eq!(kill.file, "crates/c/src/mgr_pages.rs");
-        assert_eq!((kill.line, kill.column), (118, 13));
-        assert!(kill.from_ensures);
-        assert_eq!(kill.kind, "postcondition");
+    fn every_sentence_is_normalized_and_its_kind_is_in_the_vocabulary() {
+        for (sentence, kind) in PROOF {
+            assert_eq!(*sentence, normal(sentence));
+            assert!(crate::model::PROOF_KINDS.contains(kind), "{kind}");
+            assert_eq!(
+                said(sentence),
+                Said::Proof(kind),
+                "{sentence}: an earlier one hides it"
+            );
+        }
+        for sentence in LIMIT.iter().chain(BROKE) {
+            assert_eq!(*sentence, normal(sentence));
+        }
+    }
 
-        let body = "error: assertion failed\n   --> src/pool.rs:677:62\n";
-        let kill = kill_location(body).unwrap();
-        assert!(!kill.from_ensures);
-        assert_eq!((kill.kind.as_str(), kill.line), ("assertion", 677));
-
-        // Verus 0.2026.08.30 output for a mutant inside an invariant block.
-        let block = "   Compiling app v0.0.0 (/w/source/app)\n\
-                     error: Cannot show invariant holds at end of block\n    \
-                     --> app/src/lib.rs:623:5\n     |\n\
-                     623 | /     open_atomic_invariant!(q.inv.borrow() => g => {\n\n\
-                     verification results:: 64 verified, 1 errors\n";
-        let kill = kill_location(block).unwrap();
-        assert_eq!(
-            (kill.kind.as_str(), kill.line, kill.column),
-            ("invariant", 623, 5)
-        );
-        assert_eq!(kill.file, "app/src/lib.rs");
+    /// Each sentence as two releases write it.
+    #[test]
+    fn a_sentence_is_known_in_the_words_of_each_release() {
         for (message, kind) in [
-            // As 0.2026.12.27 writes it.
+            ("Cannot show invariant holds at end of block", "invariant"),
             ("cannot show invariant holds at end of block", "invariant"),
-            ("loop invariant not satisfied", "invariant"),
-            ("invariant not satisfied before loop", "invariant"),
-            ("cannot show the atomic update was committed", "atomic"),
+            ("bitvector assertion not satisfied", "bit-vector"),
             (
-                "cannot show atomic postcondition hold at end of block",
-                "atomic",
+                "`bit_vector` assertion not satisfied (with arch-size set to 32 bits)",
+                "bit-vector",
             ),
-            ("assertion failure", "assertion"),
+            (
+                "assert_by_compute_only failed to simplify down to true.  Instead got: x.",
+                "compute",
+            ),
+            (
+                "`assert_by_compute_only` failed to simplify down to true; instead got: x",
+                "compute",
+            ),
+            ("could not prove termination", "decreases"),
+            (
+                "possible overflow case for signed i8: cannot prove that ..",
+                "arithmetic",
+            ),
+            (
+                "Call to non-static function fails to satisfy `callee.requires(args)`",
+                "precondition",
+            ),
             (
                 "value may fail to meet its declared type invariant after assignment",
                 "type-invariant",
             ),
         ] {
-            let output = format!("error: {message}\n  --> src/a.rs:3:4\n");
-            assert_eq!(
-                kill_location(&output).map(|k| k.kind),
-                Some(kind.to_owned()),
-                "{message}"
-            );
-            assert!(super::proof_failure(&output).is_some(), "{message}");
+            assert_eq!(said(message), Said::Proof(kind), "{message}");
         }
-
-        // A compile error is not a located kill.
-        assert!(kill_location("error[E0308]: mismatched types\n --> src/a.rs:1:1").is_none());
-    }
-
-    /// Every pattern is in small letters, for messages are compared so.
-    #[test]
-    fn the_patterns_are_in_small_letters() {
-        for (pattern, _) in super::PROOF_DIAGNOSTICS {
-            assert_eq!(*pattern, pattern.to_ascii_lowercase());
-        }
-    }
-
-    /// The solver's limit as each release writes it is no refusal, and only it is the limit.
-    #[test]
-    fn the_solver_limit_is_known_in_both_spellings() {
-        for header in [
-            "error: function body check: Resource limit (rlimit) exceeded",
-            "error: function body check: resource limit (rlimit) exceeded; consider rerunning with `--profile` for more details",
+        for message in [
+            "function body check: Resource limit (rlimit) exceeded",
+            "function body check: resource limit (rlimit) exceeded; consider rerunning with `--profile` for more details",
+            "`assert_by_compute` timed out",
+            "integer_ring: Singular did not finish within the time limit (10s)",
         ] {
-            assert!(super::is_solver_limit(header), "{header}");
-            assert!(!super::is_proof_error(header), "{header}");
+            assert_eq!(said(message), Said::Limit, "{message}");
         }
-        assert!(!super::is_solver_limit(
-            "error: postcondition not satisfied"
-        ));
-        assert!(!super::is_solver_limit(
-            "note: resource limit (rlimit) exceeded"
-        ));
+    }
+
+    /// A known sentence has to stand at the start: one that is only quoted says nothing.
+    #[test]
+    fn anything_else_is_unknown() {
+        for message in [
+            "some future diagnostic",
+            "the word of this project",
+            "evaluation panicked: assertion failed: N == 10",
+            "`x` is not `postcondition not satisfied`",
+            "disallowed: constructor for an opaque datatype",
+            "",
+        ] {
+            assert_eq!(said(message), Said::Unknown, "{message}");
+        }
     }
 
     #[test]
-    fn verification_summary_must_be_positive() {
-        assert!(has_positive_verification(
-            "verification results:: 3 verified, 0 errors"
-        ));
-        assert!(!has_positive_verification(
-            "verification results:: 0 verified, 0 errors"
-        ));
+    fn counts_are_read_from_whole_lines_and_from_the_object() {
+        let of = |output: &str| -> Vec<(usize, usize)> {
+            counts(output)
+                .iter()
+                .map(|c| (c.verified, c.errors))
+                .collect()
+        };
+        assert_eq!(
+            of("verification results:: 3 verified, 0 errors\n"),
+            [(3, 0)]
+        );
+        assert_eq!(of("verification results:: 3 verified, 1 error"), [(3, 1)]);
+        assert_eq!(
+            of("verification results:: 9 verified, 0 errors\nx\nverification results:: 3 verified, 2 errors (partial verification with `--verify-*`)\n"),
+            [(9, 0), (3, 2)]
+        );
+        for other in [
+            "note: verification results:: 1 verified, 0 errors",
+            "verification results:: 0 verified, 0 errors, and yet no success",
+            "verification results:: 12 verified, 0 err",
+            "verification results:: 12 verified, ",
+        ] {
+            assert_eq!(of(other), [], "{other}");
+        }
+        let object = "    Checking app\n{\n  \"func-details\": {},\n  \"verification-results\": {\n    \"encountered-vir-error\": false,\n    \"errors\": [\n      1\n    ],\n    \"verified\": [\n      13\n    ]\n  }\n}\nerror: could not compile `app` (lib)\n";
+        assert_eq!(of(object), [(13, 1)]);
+        assert_eq!(of(&object.replace("[\n      1\n    ]", "1")), [(13, 1)]);
+        assert_eq!(of(&object[..object.len() / 2]), [], "cut off");
+    }
+
+    #[test]
+    fn a_breakdown_is_seen() {
+        for line in [
+            "thread '<unnamed>' (4877) panicked at air/src/smt_process.rs:95:17:",
+            "thread 'rustc' panicked at vir/src/ast.rs:1:1:",
+            "  process didn't exit successfully: `rustc --crate-name app` (signal: 9, SIGKILL: kill)",
+        ] {
+            assert_eq!(broke_down(&format!("x\n{line}\ny")), Some(line));
+        }
+        assert_eq!(broke_down("error[E0080]: evaluation panicked: no"), None);
     }
 }

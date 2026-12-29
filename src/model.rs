@@ -33,6 +33,9 @@ pub struct OracleSpec {
     /// For a planted control with an expected site: how it must be refused.
     #[serde(default)]
     pub refused_by: Option<RefusedBy>,
+    /// For a control or a manual mutant with an expected site: which obligation has to fail there. `None`: any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obligation: Option<Obligation>,
     #[serde(default)]
     pub invalid_pattern: Option<String>,
     #[serde(default)]
@@ -155,6 +158,132 @@ pub enum RefusedBy {
     Compiler,
 }
 
+/// The obligation that has to fail at an expected site: one error there has to be of this kind and hold all these texts.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Obligation {
+    /// One of [`PROOF_KINDS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Texts of Verus's report of that error: its sentence, or the source it quotes. White space does not matter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub says: Vec<String>,
+}
+
+/// The kinds of failed proof obligations, as `kill.kind` and `evidence.kind` name them.
+pub const PROOF_KINDS: &[&str] = &[
+    "postcondition",
+    "precondition",
+    "assertion",
+    "invariant",
+    "invariant-mask",
+    "atomic",
+    "bit-vector",
+    "compute",
+    "decreases",
+    "division",
+    "arithmetic",
+    "bounds",
+    "unwind",
+    "pin",
+    "type-invariant",
+    // An obligation with a message of the project's own (`verification.proof_messages`).
+    "custom",
+];
+
+/// The rule by which a run's output is read. It grows whenever the same output can get another verdict, so whoever keeps
+/// verdicts has to keep this number with them and ask again when it is another one. 1: until 0.19.1, where any error that
+/// Verus counted was a refusal. A summary without the number is of rule 1.
+pub const VERDICT_RULE: u32 = 2;
+
+/// What the message of one `error: ..` diagnostic says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// A proof obligation failed, of this kind ([`PROOF_KINDS`]).
+    Proof(&'static str),
+    /// A proof ran out of its bounds: neither proved nor refused.
+    Limit,
+    /// The verifier, the compiler or a solver broke down.
+    Broke,
+    /// A message that no adapter knows. Never a refusal by a proof.
+    Unknown,
+}
+
+/// What Verus counted in one crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Counts {
+    pub verified: usize,
+    pub errors: usize,
+}
+
+/// What a run says of a mutant. Several of these can stand behind one [`Outcome`], whose words are older.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+pub enum Class {
+    /// A proof obligation of a known kind failed, in a run that came to its end; at the expected site, where there is one, and
+    /// the expected obligation.
+    RefusedByProof,
+    RefusedByTest,
+    RefusedByPolicy,
+    /// The compiler refused it, where that was expected.
+    RefusedByCompiler,
+    /// Something refused it, but not what was expected, or not there.
+    RefusedElsewhere,
+    Survived,
+    Redundant,
+    Vacuous,
+    NotInBuild,
+    /// It does not compile, so no proof was asked.
+    Invalid,
+    /// The solver's limit or the clock: neither proved nor refused.
+    Inconclusive,
+    /// The verifier, the compiler or a solver died.
+    Crashed,
+    /// The run was cut off: Verus printed no results for what it verified.
+    Incomplete,
+    /// Verus counted an error whose message no adapter knows.
+    UnknownDiagnostic,
+    /// The command failed before Verus or the compiler said anything of the program.
+    ToolFailure,
+}
+
+impl Class {
+    /// The word of [`Outcome`] for it.
+    pub fn outcome(self) -> Outcome {
+        match self {
+            Class::RefusedByProof => Outcome::KilledByProof,
+            Class::RefusedByTest => Outcome::KilledByTest,
+            Class::RefusedByPolicy => Outcome::KilledByPolicy,
+            Class::RefusedByCompiler => Outcome::KilledByCompiler,
+            Class::RefusedElsewhere => Outcome::KilledElsewhere,
+            Class::Survived => Outcome::Survived,
+            Class::Redundant => Outcome::Redundant,
+            Class::Vacuous => Outcome::Vacuous,
+            Class::NotInBuild => Outcome::NotInBuild,
+            Class::Invalid => Outcome::Invalid,
+            Class::Inconclusive => Outcome::Timeout,
+            Class::Crashed | Class::Incomplete | Class::UnknownDiagnostic | Class::ToolFailure => {
+                Outcome::InfrastructureFailure
+            }
+        }
+    }
+}
+
+/// The error a verdict rests on.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Evidence {
+    /// Its first line.
+    pub message: String,
+    /// One of [`PROOF_KINDS`]; or `limit`, `compiler`, `unknown`.
+    pub kind: String,
+    pub file: Option<String>,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+    /// The function that holds the line, `name` or `Type::method`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Outcome {
@@ -189,10 +318,9 @@ pub enum Outcome {
 /// Where Verus reported the failed obligation that killed a mutant.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct KillLocation {
-    /// Diagnostic class: `postcondition`, `precondition`, `assertion`,
-    /// `invariant`, `decreases`, `arithmetic`, `division`, `bounds`, or `other`.
+    /// One of [`PROOF_KINDS`].
     pub kind: String,
-    /// File named by the first proof error, as printed by Verus.
+    /// File of the error that the verdict rests on, as printed by Verus.
     pub file: String,
     pub line: usize,
     pub column: usize,
@@ -206,6 +334,12 @@ pub struct KillLocation {
 pub struct MutantResult {
     pub mutant: Mutant,
     pub outcome: Outcome,
+    /// The class of the answer; it says which of several failures `outcome` stands for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Class>,
+    /// The error that the verdict rests on, where there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Evidence>,
     pub command: Vec<String>,
     pub returncode: Option<i32>,
     pub elapsed_seconds: f64,
@@ -226,8 +360,30 @@ pub struct MutantResult {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RunSummary {
     pub schema_version: u32,
+    /// [`VERDICT_RULE`]; 1 in a summary that has none.
+    #[serde(default = "first_rule")]
+    pub verdict_rule: u32,
+    /// The runs of the clean source before the mutants.
+    #[serde(default)]
+    pub baselines: Vec<CleanRun>,
     pub source_digest: String,
     pub results: Vec<MutantResult>,
+}
+
+fn first_rule() -> u32 {
+    1
+}
+
+/// A run of the source with no mutant in it, which has to pass before any is asked.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CleanRun {
+    pub package: String,
+    pub command: Vec<String>,
+    /// What Verus counted: functions verified and errors. `None`: the command passed and printed no results, so it did not
+    /// say that the clean source verifies.
+    pub verified: Option<usize>,
+    pub errors: Option<usize>,
+    pub log: PathBuf,
 }
 
 /// One edit of the `plain` campaign: `mutant` changes code outside `verus!`.

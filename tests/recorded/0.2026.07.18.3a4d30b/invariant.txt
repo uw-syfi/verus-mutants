@@ -1,0 +1,21 @@
+note: while loop: not all errors may have been reported; rerun with a higher value for --multiple-errors to find other potential errors in this function
+  --> src/cases.rs:28:5
+   |
+28 |     while i < 10
+   |     ^^^^^^^^^^^^
+
+error: decreases not satisfied at end of loop
+  --> src/cases.rs:28:5
+   |
+28 |     while i < 10
+   |     ^^^^^^^^^^^^
+
+error: invariant not satisfied at end of loop body
+  --> src/cases.rs:29:19
+   |
+29 |         invariant i <= 10,
+   |                   ^^^^^^^
+
+verification results:: 21 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 2 previous errors
+exit 101

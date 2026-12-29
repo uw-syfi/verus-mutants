@@ -1,0 +1,11 @@
+error: possible invariant collision
+  --> src/more.rs:23:27
+   |
+23 |     open_local_invariant!(a => u => {
+   |                           ^ this invariant
+24 |         open_local_invariant!(b => v => { });
+   |                               ^ might be the same as this invariant
+
+verification results:: 21 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

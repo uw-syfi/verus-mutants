@@ -1,0 +1,8 @@
+error: `assert_by_compute_only` failed to simplify down to true; instead got: x == 2
+  --> src/cases.rs:55:12
+   |
+55 |     assert(x == 2) by (compute_only);
+   |            ^^^^^^
+
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

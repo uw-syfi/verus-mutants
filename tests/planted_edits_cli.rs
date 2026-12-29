@@ -13,7 +13,7 @@ const CLEAN: &str =
 /// ran and the time of a file that no control changes.
 const VERIFY: &str = "pwd >> $CARGO_TARGET_DIR/ran; stat -c %Y app/src/other.rs >> $CARGO_TARGET_DIR/times; \
      n=$(grep -n -e 'let r = true' -e 'assert(false)' app/src/lib.rs | head -1 | cut -d: -f1); \
-     if [ -n \"$n\" ]; then echo 'error: postcondition not satisfied'; echo \" --> app/src/lib.rs:$n:5\"; exit 1; fi; \
+     if [ -n \"$n\" ]; then echo 'error: postcondition not satisfied'; echo \" --> app/src/lib.rs:$n:5\"; echo 'verification results:: 2 verified, 1 errors'; exit 1; fi; \
      d=$CARGO_TARGET_DIR/debug/.fingerprint/app-0123456789abcdef; mkdir -p $d; \
      printf '%s' '{\"features\":\"[\\\"mutant\\\"]\"}' > $d/lib-app.json; echo 'verification results:: 3 verified, 0 errors'";
 
@@ -621,7 +621,7 @@ fn two_packages(edit_file: &str, second: &str) -> tempfile::TempDir {
     );
     let config = fs::read_to_string(root.join(".verus-mutants.toml")).unwrap();
     let verify = "echo $CARGO_TARGET_DIR >> $OUT/targets; if grep -q true base/src/lib.rs; then \
-         echo 'error: postcondition not satisfied'; echo ' --> app/src/lib.rs:2:5'; exit 1; fi; exit 3";
+         echo 'error: postcondition not satisfied'; echo ' --> app/src/lib.rs:2:5'; echo 'verification results:: 2 verified, 1 errors'; exit 1; fi; exit 3";
     let line = toml::Value::String(VERIFY.to_owned()).to_string();
     let verify = verify.replace("$OUT", root.to_str().unwrap());
     let verify = toml::Value::String(verify).to_string();

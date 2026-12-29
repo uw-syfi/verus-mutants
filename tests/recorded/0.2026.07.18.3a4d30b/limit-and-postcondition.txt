@@ -1,0 +1,17 @@
+error: assert_nonlinear_by: Resource limit (rlimit) exceeded; consider rerunning with --profile for more details
+  --> src/cases.rs:71:5
+   |
+71 |     assert((a + b + c + d) * (a + b + c + d) * (a * b - c * d) * (a - b) == (a * a * b - a * c * d - a * b * b + b * c * d) * (a + b...
+   |     ^^^^^^
+
+error: postcondition not satisfied
+  --> src/cases.rs:69:13
+   |
+68 | pub proof fn limit(a: int, b: int, c: int, d: int)
+   | -------------------------------------------------- at the end of the function body
+69 |     ensures false,
+   |             ^^^^^ failed this postcondition
+
+verification results:: 21 verified, 2 errors
+error: could not compile `verdicts` (lib) due to 2 previous errors
+exit 101

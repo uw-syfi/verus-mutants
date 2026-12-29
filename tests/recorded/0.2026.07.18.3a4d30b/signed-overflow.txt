@@ -1,0 +1,14 @@
+error: precondition not satisfied
+  --> src/cases.rs:45:5
+   |
+45 |     x / y
+   |     ^^^^^
+   |
+  ::: /cargo/git/checkouts/verus-e4ebf515fa1de14c/3a4d30b/source/vstd/std_specs/ops.rs:68:25
+   |
+68 |                         self.$req(rhs),
+   |                         -------------- failed precondition
+
+verification results:: 21 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

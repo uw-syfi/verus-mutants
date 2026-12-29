@@ -35,8 +35,22 @@ fn manifests(dir: &Path, found: &mut Vec<PathBuf>) {
 
 /// Copies `tests/fixtures/<name>` into a temporary project whose
 /// `.verus-mutants.toml` verifies with `VERUS_FIXTURE_VERIFY -p {package}`.
+#[allow(dead_code)]
 pub fn fixture_project(name: &str) -> tempfile::TempDir {
     let verify = std::env::var("VERUS_FIXTURE_VERIFY").expect("VERUS_FIXTURE_VERIFY");
+    let project = fixture(name);
+    fs::write(
+        project.path().join(".verus-mutants.toml"),
+        format!(
+            "[verification]\ncommand = [{verify:?}, \"-p\", \"{{package}}\"]\ntimeout_seconds = 900\n"
+        ),
+    )
+    .unwrap();
+    project
+}
+
+/// Copies `tests/fixtures/<name>` into a temporary project without a config, on the `vstd` of `VERUS_FIXTURE_VSTD`.
+pub fn fixture(name: &str) -> tempfile::TempDir {
     let project = tempfile::tempdir().unwrap();
     copy_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -62,18 +76,12 @@ pub fn fixture_project(name: &str) -> tempfile::TempDir {
             fs::write(&manifest, text.join("\n") + "\n").unwrap();
         }
     }
-    fs::write(
-        project.path().join(".verus-mutants.toml"),
-        format!(
-            "[verification]\ncommand = [{verify:?}, \"-p\", \"{{package}}\"]\ntimeout_seconds = 900\n"
-        ),
-    )
-    .unwrap();
     project
 }
 
 /// Runs the tool in `project` and returns whether it succeeded and the
 /// `(function, operator, original, outcome)` of every result.
+#[allow(dead_code)]
 pub fn run(project: &Path, args: &[&str]) -> (bool, Vec<(String, String, String, String)>) {
     let status = Command::new(env!("CARGO_BIN_EXE_cargo-verus-mutants"))
         .arg("run")

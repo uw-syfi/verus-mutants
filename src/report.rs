@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::model::{Mutant, Outcome, PlainResult, PlainSummary, RunSummary, Verdict};
+use crate::model::{Class, Mutant, Outcome, PlainResult, PlainSummary, RunSummary, Verdict};
 
 /// `turns`: the run of its package that each control shares with others, by its id; the others have no `turn`.
 pub fn print_list(mutants: &[Mutant], json: bool, turns: &BTreeMap<String, usize>) -> Result<()> {
@@ -31,6 +31,23 @@ pub fn print_list(mutants: &[Mutant], json: bool, turns: &BTreeMap<String, usize
         println!("{} mutants", mutants.len());
     }
     Ok(())
+}
+
+/// Takes the summary of an earlier run away.
+pub fn forget(root: &Path) -> Result<()> {
+    let path = root.join("target/verus-mutants/summary.json");
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("removing the old {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// How many results are of `class`, of those with this outcome.
+fn of_class(summary: &RunSummary, class: Class) -> usize {
+    let of = summary.results.iter();
+    of.filter(|result| result.verdict == Some(class)).count()
 }
 
 pub fn publish(root: &Path, summary: &RunSummary, json_stdout: bool) -> Result<()> {
@@ -96,6 +113,27 @@ pub fn publish(root: &Path, summary: &RunSummary, json_stdout: bool) -> Result<(
             "  {} infrastructure failures",
             count(Outcome::InfrastructureFailure)
         );
+        for (class, told) in [
+            (Class::Crashed, "crashed"),
+            (Class::Incomplete, "cut off, or verified nothing"),
+            (
+                Class::UnknownDiagnostic,
+                "with an error this tool does not know",
+            ),
+            (Class::ToolFailure, "where the command failed"),
+        ] {
+            match of_class(summary, class) {
+                0 => {}
+                n => println!("    ({n} {told})"),
+            }
+        }
+        for clean in &summary.baselines {
+            let said = match clean.verified {
+                Some(verified) => format!("{verified} verified, 0 errors"),
+                None => "passed, and did not say what it verified".into(),
+            };
+            println!("  baseline of {}: {said}", clean.package);
+        }
         let killed = count(Outcome::KilledByProof)
             + count(Outcome::KilledByTest)
             + count(Outcome::KilledByPolicy)

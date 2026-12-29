@@ -19,6 +19,8 @@ mod parallel;
 mod plain;
 mod planted;
 mod process;
+mod reading;
+mod replay;
 mod report;
 mod runner;
 mod rust;
@@ -26,8 +28,10 @@ mod site;
 mod slots;
 mod suites;
 mod together;
+mod verdict;
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -59,6 +63,9 @@ enum Command {
     /// Check that the planted controls kept outside the source still compile under plain cargo, or are refused by the
     /// compiler where their entry says so. No Verus runs.
     Compile(CompileArgs),
+    /// Read the kept runs of an earlier campaign again by today's rule, running nothing: which verdicts change, and which runs do
+    /// not hold enough to say.
+    Replay(ReplayArgs),
     /// Edit code outside `verus!` in the files `[plain_code]` names, and report which edits no test notices.
     Plain(PlainArgs),
 }
@@ -257,9 +264,32 @@ struct RunArgs {
     /// dependencies stay built; every Verus baseline still verifies its own package. One campaign at a time per DIR.
     #[arg(long, value_name = "DIR")]
     worker_root: Option<PathBuf>,
+    /// Fail when the baseline of a package passes without Verus's count of what it verified, as an `echo` or a `--no-verify`
+    /// does: such a run does not say that the clean source verifies.
+    #[arg(long)]
+    require_verified_baselines: bool,
+    /// Give each class of failure an exit status of its own (README, "Exit status"). Without it every failed run exits with 1.
+    #[arg(long)]
+    class_exit_codes: bool,
 }
 
-fn main() -> Result<()> {
+#[derive(Debug, clap::Args)]
+struct ReplayArgs {
+    /// Workspace directory, Cargo.toml, or .verus-mutants.toml, on the commit that the runs were on.
+    #[arg(long, default_value = ".")]
+    manifest_path: PathBuf,
+    /// The directory of their logs, by file name; without it `logs` beside each summary.
+    #[arg(long, value_name = "DIR")]
+    logs: Option<PathBuf>,
+    /// Print every result as JSON.
+    #[arg(long)]
+    json: bool,
+    /// Kept `summary.json` files.
+    #[arg(required = true, value_name = "SUMMARY")]
+    summaries: Vec<PathBuf>,
+}
+
+fn main() -> ExitCode {
     // Cargo invokes subcommands as `cargo-verus-mutants verus-mutants ...`.
     let mut args: Vec<_> = std::env::args_os().collect();
     if args.get(1).is_some_and(|arg| arg == "verus-mutants") {
@@ -270,7 +300,17 @@ fn main() -> Result<()> {
     let matches = Cli::command()
         .long_version(long_version)
         .get_matches_from(args);
-    let cli = Cli::from_arg_matches(&matches)?;
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    let by_class = matches!(&cli.command, Some(Command::Run(args)) if args.class_exit_codes);
+    let Err(error) = run(cli) else {
+        return ExitCode::SUCCESS;
+    };
+    eprintln!("Error: {error:?}");
+    let failed = error.downcast_ref::<runner::Failed>();
+    ExitCode::from(failed.filter(|_| by_class).map_or(1, |failed| failed.code))
+}
+
+fn run(cli: Cli) -> Result<()> {
     match cli.command.unwrap_or_else(|| {
         Command::Run(Box::new(RunArgs {
             common: CommonArgs {
@@ -300,6 +340,8 @@ fn main() -> Result<()> {
             baseline_only: false,
             together: false,
             worker_root: None,
+            require_verified_baselines: false,
+            class_exit_codes: false,
         }))
     }) {
         Command::List(args) => {
@@ -349,6 +391,16 @@ fn main() -> Result<()> {
         Command::Kept(args) => {
             convert::kept(&args.manifest_path, &args.since, args.retired.as_deref())
         }
+        Command::Replay(args) => {
+            let loaded = config::load(&args.manifest_path)?;
+            replay::replay(
+                &loaded.root,
+                &args.summaries,
+                args.logs.as_deref(),
+                &loaded.config.verification.proof_messages,
+                args.json,
+            )
+        }
         Command::Compile(args) => {
             runner::compile(&args.manifest_path, &args.packages, &args.mutants)
         }
@@ -395,6 +447,7 @@ fn main() -> Result<()> {
             baseline_only: args.baseline_only,
             together: args.together,
             worker_root: args.worker_root.as_deref(),
+            verified_baselines: args.require_verified_baselines,
         }),
     }
 }

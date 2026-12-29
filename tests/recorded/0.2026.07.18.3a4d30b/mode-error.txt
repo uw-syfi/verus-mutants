@@ -1,0 +1,8 @@
+error: cannot call function `vstd::pervasive::arbitrary` with mode spec
+  --> src/cases.rs:17:17
+   |
+17 |     let g: u8 = vstd::pervasive::arbitrary(); needs_small(9);
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

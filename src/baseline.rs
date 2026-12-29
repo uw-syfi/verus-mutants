@@ -208,6 +208,7 @@ mod tests {
                 command: Vec::new(),
                 expected_pattern: None,
                 refused_by: None,
+                obligation: None,
                 invalid_pattern: None,
                 required_test_count: None,
                 site_module: None,
@@ -219,6 +220,8 @@ mod tests {
         MutantResult {
             mutant: mutant.clone(),
             outcome,
+            verdict: None,
+            evidence: None,
             command: Vec::new(),
             returncode: None,
             elapsed_seconds: 0.0,

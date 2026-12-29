@@ -1,0 +1,12 @@
+error: cannot show this invariant namespace is allowed to be opened
+  --> src/more.rs:30:24
+   |
+30 |     opens_invariants [ 3int ]
+   |                        ^^^^ function might open this invariant namespace
+...
+39 |     masked(Tracked(a));
+   |     ^^^^^^^^^^^^^^^^^^ might not be allowed at this call-site
+
+verification results:: 21 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

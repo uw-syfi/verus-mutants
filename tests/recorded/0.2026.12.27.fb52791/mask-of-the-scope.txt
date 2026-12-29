@@ -1,0 +1,18 @@
+error: cannot show invariant namespace is in the mask given by the scope
+  --> src/more.rs:32:27
+   |
+32 |     open_local_invariant!(a => u => { });
+   |                           ^ invariant opened here
+
+error: precondition not satisfied
+  --> src/more.rs:39:5
+   |
+29 |     requires a.namespace() == 4,
+   |              ------------------ failed precondition
+...
+39 |     masked(Tracked(a));
+   |     ^^^^^^^^^^^^^^^^^^
+
+verification results:: 20 verified, 2 errors
+error: could not compile `verdicts` (lib) due to 2 previous errors
+exit 101

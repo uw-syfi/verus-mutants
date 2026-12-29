@@ -1,6 +1,6 @@
 //! The one dispatch point for Verus-release-specific knowledge of the
 //! verifier's output. Everything else sees only the normalized answers below
-//! (`KillLocation`, diagnostic kind labels, booleans) and never names an
+//! (what a message says, counts) and never names an
 //! adapter.
 //!
 //! One adapter per output-format generation lives in a child module. Verus
@@ -17,7 +17,7 @@
 
 mod v2026;
 
-use crate::model::KillLocation;
+use crate::model::{Counts, Said};
 
 /// A Verus release this tool is tested against.
 pub struct Release {
@@ -32,61 +32,44 @@ pub const SUPPORTED: &[Release] = &[
     Release {
         version: "0.2026.08.30.b432e82",
     },
+    Release {
+        version: "0.2026.12.27.fb52791",
+    },
 ];
 
 /// `--version` text: the tool version and the supported Verus releases.
 pub fn long_version() -> String {
     let releases: Vec<&str> = SUPPORTED.iter().map(|release| release.version).collect();
     format!(
-        "{}\nsupported Verus releases: {}",
+        "{}\nsupported Verus releases: {}\nverdict rule: {}",
         env!("CARGO_PKG_VERSION"),
-        releases.join(", ")
+        releases.join(", "),
+        crate::model::VERDICT_RULE
     )
 }
 
-/// Kind label of the failed proof obligation in `output`, if Verus reported
-/// one for a program that type-checked.
-pub fn proof_failure(output: &str) -> Option<&'static str> {
-    v2026::proof_failure(output)
+/// What a diagnostic without an error code says, by its message.
+pub fn said(message: &str) -> Said {
+    v2026::said(message)
 }
 
-/// Whether one diagnostic header line (`error: ...`) reports a failed proof
-/// obligation rather than a compile error.
-pub fn is_proof_error(header: &str) -> bool {
-    v2026::is_proof_error(header)
+/// Whether Verus stops at a failed obligation of this kind, and prints no results.
+pub fn ends_the_run(kind: &str) -> bool {
+    v2026::ends_the_run(kind)
 }
 
-/// Whether one diagnostic header reports the solver's resource limit: no
-/// verdict on the function, neither proved nor refused.
-pub fn is_solver_limit(header: &str) -> bool {
-    v2026::is_solver_limit(header)
+/// Whether a message says that calls or a loop may not end.
+pub fn is_termination(message: &str) -> bool {
+    v2026::is_termination(message)
 }
 
-/// Whether one diagnostic header says that calls or a loop may not end.
-pub fn is_termination(header: &str) -> bool {
-    v2026::is_termination(header)
+/// What Verus counted in each crate that the run which printed `output` verified to its end. Verus prints it only for a
+/// program that type-checked.
+pub fn counts(output: &str) -> Vec<Counts> {
+    v2026::counts(output)
 }
 
-/// Whether `output` shows Verus verifying the program and failing an
-/// obligation: every error it reports is then a proof failure, listed
-/// diagnostic or not (`by(compute)`), or the solver's limit
-/// (`is_solver_limit`), never a compile error.
-pub fn verified_with_errors(output: &str) -> bool {
-    v2026::verified_with_errors(output)
-}
-
-/// Where the first failed proof obligation in `output` is.
-pub fn kill_location(output: &str) -> Option<KillLocation> {
-    v2026::kill_location(output)
-}
-
-/// Whether `output` shows Verus or rustc rejecting the program before
-/// verification (a malformed mutant).
-pub fn looks_invalid(output: &str) -> bool {
-    v2026::looks_invalid(output)
-}
-
-/// Whether `output` reports at least one verified function and no errors.
-pub fn has_positive_verification(output: &str) -> bool {
-    v2026::has_positive_verification(output)
+/// The line of `output` that says a program of the run died.
+pub fn broke_down(output: &str) -> Option<&str> {
+    v2026::broke_down(output)
 }

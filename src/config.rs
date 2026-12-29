@@ -8,7 +8,9 @@ use serde::Deserialize;
 
 use crate::cargo::WorkspacePackage;
 use crate::find;
-use crate::model::{Campaign, Edit, Mutant, OracleKind, OracleSpec, RefusedBy};
+use crate::model::{
+    Campaign, Edit, Mutant, Obligation, OracleKind, OracleSpec, RefusedBy, PROOF_KINDS,
+};
 use crate::modules;
 use crate::site::Site;
 
@@ -90,6 +92,12 @@ pub struct VerificationConfig {
     /// worker's dependencies cold and so can take much longer than one
     /// mutant. Defaults to `timeout_seconds`.
     pub baseline_timeout_seconds: Option<u64>,
+    /// Ask cargo for the compiler's JSON (`--message-format=json`) where a command is `cargo verus build`, `focus`, `verify` or
+    /// `check` itself. The log holds the text of it. Off: the text alone is read.
+    pub structured_output: bool,
+    /// The messages, each whole, that the project's own `#[verifier::custom_err("..")]` put in place of Verus's. An error with
+    /// one of them is a failed proof obligation of kind `custom`; with any other unknown message it is no refusal.
+    pub proof_messages: Vec<String>,
 }
 
 impl VerificationConfig {
@@ -119,6 +127,8 @@ impl Default for VerificationConfig {
             scoped_command: Vec::new(),
             timeout_seconds: 240,
             baseline_timeout_seconds: None,
+            structured_output: true,
+            proof_messages: Vec::new(),
         }
     }
 }
@@ -215,6 +225,9 @@ pub struct ManualOracleConfig {
     /// fail. A proof failure only elsewhere is `killed-elsewhere`, a failure.
     #[serde(default)]
     pub expect: Option<String>,
+    /// With `expect`: which obligation has to fail there.
+    #[serde(default)]
+    pub obligation: Option<Obligation>,
     #[serde(default)]
     pub package: Option<String>,
     #[serde(default)]
@@ -238,6 +251,7 @@ impl ManualOracleConfig {
             command: self.command.clone(),
             expected_pattern: self.expected_pattern.clone(),
             refused_by: None,
+            obligation: None,
             invalid_pattern: self.invalid_pattern.clone(),
             required_test_count: self.required_test_count,
             site_module: None,
@@ -353,6 +367,9 @@ pub struct ExpectFull {
     pub site: String,
     #[serde(default)]
     pub by: RefusedBy,
+    /// Which obligation has to fail at the site; none: any.
+    #[serde(default)]
+    pub obligation: Option<Obligation>,
     /// The edits that plant the control, when it is kept outside the source (`crate::edits`).
     #[serde(default, rename = "edit")]
     pub edits: Vec<Edit>,
@@ -374,12 +391,40 @@ impl ExpectEntry {
         }
     }
 
+    /// The obligation that has to fail at the site; `None`: any.
+    pub fn obligation(&self) -> Option<&Obligation> {
+        match self {
+            ExpectEntry::Site(_) => None,
+            ExpectEntry::Full(full) => full.obligation.as_ref(),
+        }
+    }
+
     /// The edits that plant the control; none: the source holds it behind the cfg.
     pub fn edits(&self) -> &[Edit] {
         match self {
             ExpectEntry::Site(_) => &[],
             ExpectEntry::Full(full) => &full.edits,
         }
+    }
+}
+
+/// Whether `obligation`, of a mutant that `by` has to refuse, can be asked for at all.
+pub fn check_obligation(obligation: &Obligation, by: RefusedBy) -> Result<(), String> {
+    match &obligation.kind {
+        Some(kind) if by == RefusedBy::Compiler => Err(format!(
+            "obligation.kind = \"{kind}\" is a proof's, and the compiler has to refuse it"
+        )),
+        Some(kind) if !PROOF_KINDS.contains(&kind.as_str()) => Err(format!(
+            "obligation.kind = \"{kind}\" is none of {}",
+            PROOF_KINDS.join(", ")
+        )),
+        None if obligation.says.is_empty() => {
+            Err("obligation names neither a kind nor a text".into())
+        }
+        _ if obligation.says.iter().any(|said| said.trim().is_empty()) => {
+            Err("obligation.says holds an empty text, which every error holds".into())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -718,6 +763,13 @@ impl ManualMutantConfig {
         )
         .map_err(|why| anyhow::anyhow!("manual mutant {} {why}", self.id))?;
         let (start, end) = spans[0];
+        let with = find::replacement(&self.original, &self.replacement);
+        let planted = find::apply(&source, &spans, with);
+        anyhow::ensure!(
+            !find::same_as_clean(&source, &planted).unwrap_or(false),
+            "manual mutant {}: it changes nothing",
+            self.id
+        );
         let package = match self.package {
             Some(package) => package,
             None => infer_package(&file, packages)?.name.clone(),
@@ -725,12 +777,22 @@ impl ManualMutantConfig {
         let oracle = self.oracle.unwrap_or(ManualOracleConfig {
             kind: OracleKind::Verus,
             expect: None,
+            obligation: None,
             package: None,
             command: Vec::new(),
             expected_pattern: None,
             invalid_pattern: None,
             required_test_count: None,
         });
+        if let Some(obligation) = &oracle.obligation {
+            anyhow::ensure!(
+                oracle.expect.is_some(),
+                "manual mutant {}: obligation needs expect, the function where it has to fail",
+                self.id
+            );
+            check_obligation(obligation, RefusedBy::Proof)
+                .map_err(|why| anyhow::anyhow!("manual mutant {}: {why}", self.id))?;
+        }
         let (expected_pattern, oracle_package, site_module) = match &oracle.expect {
             None => (oracle.expected_pattern, oracle.package, None),
             Some(expect) => {
@@ -787,6 +849,7 @@ impl ManualMutantConfig {
                 command: oracle.command,
                 expected_pattern,
                 refused_by: None,
+                obligation: oracle.obligation,
                 invalid_pattern: oracle.invalid_pattern,
                 required_test_count: oracle.required_test_count,
                 site_module,

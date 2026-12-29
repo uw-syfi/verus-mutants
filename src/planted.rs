@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use walkdir::WalkDir;
 
 use crate::cargo::{self, WorkspacePackage};
-use crate::config::PlantedFeaturesConfig;
+use crate::config::{check_obligation, PlantedFeaturesConfig};
 use crate::controls::{self, Found, Naming};
 use crate::edits;
 use crate::find;
@@ -265,6 +265,7 @@ fn control(
             // `path::function` (see `crate::site`).
             expected_pattern: entry.map(|e| e.site().to_owned()),
             refused_by: entry.map(|e| e.by()),
+            obligation: entry.and_then(|e| e.obligation().cloned()),
             invalid_pattern: None,
             required_test_count: None,
             site_module: None,
@@ -535,7 +536,11 @@ pub fn check_sites(
         let checked = known.unwrap_or_else(|| parsed.check(root));
         checked.map_err(|problem| format!(": {problem}"))
     });
-    for ((id, _), checked) in entries.into_iter().zip(checked) {
+    for ((id, entry), checked) in entries.into_iter().zip(checked) {
+        let obligation = entry.obligation().map(|o| check_obligation(o, entry.by()));
+        if let Some(Err(why)) = obligation {
+            problems.push(format!("expect entry {id}: {why}"));
+        }
         if let Err(problem) = checked {
             problems.push(format!("expect entry {id}{problem}"));
         }
