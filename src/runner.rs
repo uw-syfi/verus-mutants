@@ -165,6 +165,8 @@ pub fn compile(manifest: &Path, selected: &[String], ids: &[String]) -> Result<(
         "no controls kept outside the source: {wrong:?}"
     );
     controls.retain(|c| !c.edits.is_empty() && (ids.is_empty() || ids.contains(&c.id)));
+    // In the order in which the caller names them: what it cares for most is answered first.
+    controls.sort_by_key(|c| ids.iter().position(|id| *id == c.id));
     retain_packages(&mut controls, &loaded.root, selected)?;
     let target = cargo::target_directory(&loaded.root)?;
     let unverified = cargo::unverified(&loaded.root)?;

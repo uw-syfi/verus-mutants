@@ -13,6 +13,10 @@
 //! what two controls do to each other is never a finding, and one that compiles only beside another one passes here. A control that the
 //! compiler refuses is always planted alone. Each line says the seconds of its build, so a run that is stopped has said where its time
 //! went.
+//!
+//! The first build of a package waits for every crate below it. So with several packages all of them are built once as they are, together,
+//! before any fault is planted ([`oracle::warm`]). They are asked in the order in which their controls come, and `done` says of each that
+//! every one of its controls has its answer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -52,18 +56,21 @@ pub fn check(
     timeout_seconds: u64,
 ) -> Result<Report> {
     let mut groups: BTreeMap<(&str, Option<&str>), Vec<&Mutant>> = BTreeMap::new();
+    let mut order: Vec<&str> = Vec::new();
     for control in controls {
         let alone = by_compiler(control).then_some(control.id.as_str());
         // What holds the planted text is built: the control's own package, or the one it is planted in.
         let built = planted::planted_in(root, packages, control).unwrap_or(&control.package);
+        if !order.contains(&built) {
+            order.push(built);
+        }
         let group = groups.entry((built, alone));
         group.or_default().push(control);
     }
-    let built: BTreeSet<&str> = groups.keys().map(|(package, _)| *package).collect();
     let mut report = Report {
         controls: controls.len(),
         by_compiler: controls.iter().filter(|c| by_compiler(c)).count(),
-        packages: built.len(),
+        packages: order.len(),
         ..Report::default()
     };
     if controls.is_empty() {
@@ -72,6 +79,19 @@ pub fn check(
     // Two runs on one target directory would take each other's build for their own.
     let _turn = materialize::turn(target, "compile")?;
     let copy = materialize::Copy::of(root, target)?;
+    if order.len() > 1 {
+        let start = Instant::now();
+        oracle::warm(copy.path(), target, &order, timeout_seconds)?;
+        println!(
+            "first   {} packages together as they are ({:.1} s)",
+            order.len(),
+            start.elapsed().as_secs_f64()
+        );
+    }
+    let mut groups: Vec<((&str, Option<&str>), Vec<&Mutant>)> = groups.into_iter().collect();
+    groups.sort_by_key(|((package, _), _)| order.iter().position(|name| name == package));
+    let left = |package: &str| controls_of(&groups, package);
+    let mut waits: BTreeMap<&str, (usize, usize)> = order.iter().map(|p| (*p, left(p))).collect();
     for ((package, _), group) in groups {
         let builds = apart(root, group);
         let mut parts: Vec<Vec<&Mutant>> = builds.into_iter().rev().collect();
@@ -185,9 +205,20 @@ pub fn check(
                 }
             }
         }
+        let (more, controls) = waits.get_mut(package).expect("each package waits");
+        *more -= 1;
+        if *more == 0 {
+            println!("done    {package}: {controls} controls");
+        }
     }
     report.broken.sort();
     Ok(report)
+}
+
+/// How many groups `package` has, and how many controls.
+fn controls_of(groups: &[((&str, Option<&str>), Vec<&Mutant>)], package: &str) -> (usize, usize) {
+    let of = groups.iter().filter(|((name, _), _)| *name == package);
+    of.fold((0, 0), |(n, all), (_, group)| (n + 1, all + group.len()))
 }
 
 /// `group` in as few parts as this finds, no two edits of a part in one place. A control whose places are not found joins

@@ -370,6 +370,23 @@ pub fn compile(
     })
 }
 
+/// Builds the libraries of `packages` as they are, together, and so every crate below them once: what [`compile`] of each then finds.
+/// What fails here fails there too, and is said there.
+pub fn warm(
+    source: &std::path::Path,
+    target: &std::path::Path,
+    packages: &[&str],
+    timeout_seconds: u64,
+) -> Result<()> {
+    let mut command: Vec<String> = ["cargo", "check", "--lib", "--keep-going"]
+        .map(str::to_owned)
+        .into();
+    for package in packages {
+        command.extend(["-p".to_owned(), (*package).to_owned()]);
+    }
+    run_process(source, target, &command, timeout_seconds).map(|_| ())
+}
+
 /// Whether cargo says that it built `package` itself, and did not find it built.
 fn checked_here(output: &str, package: &str) -> bool {
     output.lines().any(|line| {
