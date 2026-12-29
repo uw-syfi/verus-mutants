@@ -149,7 +149,7 @@ fn the_clean_source_comes_first_and_its_counts_are_shown() {
         text(&good)
     );
     let said = summary(root);
-    assert_eq!(said["verdict_rule"], 2);
+    assert_eq!(said["verdict_rule"], 3);
     let clean = &said["baselines"][0];
     assert_eq!(
         (&clean["package"], &clean["verified"], &clean["errors"]),

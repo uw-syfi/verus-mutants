@@ -840,7 +840,7 @@ Each result has `evidence` where one error decided: its first line (`message`), 
 `from_ensures` (true when the error is at a postcondition). Both name the error at the site, not the first in the output. The kinds of a
 failed proof are `postcondition`, `precondition`, `assertion`, `invariant` (loop invariants and invariant blocks), `invariant-mask` (which
 invariants may be open at once), `atomic`, `bit-vector`, `compute` (`by (compute)`), `decreases`, `division`, `arithmetic`, `bounds`,
-`unwind`, `pin`, `type-invariant` and `custom` (a message of `proof_messages`); `evidence.kind` can also be `limit`, `compiler` or
+`unwind`, `type-invariant` and `custom` (a message of `proof_messages`); `evidence.kind` can also be `limit`, `compiler` or
 `unknown`. The terminal report counts the kills at an ensures clause and in a body.
 
 ### The clean source first

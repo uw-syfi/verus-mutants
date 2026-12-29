@@ -112,7 +112,7 @@ fn every_fault_has_its_class_by_json_and_by_text() {
                 word(fault, "name")
             );
         }
-        assert_eq!(said["verdict_rule"], 2);
+        assert_eq!(said["verdict_rule"], 3);
         let clean = &said["baselines"][0];
         assert_eq!(
             (

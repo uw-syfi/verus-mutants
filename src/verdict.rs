@@ -765,6 +765,18 @@ mod tests {
             let class = said(&m, Some(101), &whole(&[(error, line)])).class;
             assert_eq!(class, Class::RefusedElsewhere, "{error}");
         }
+        // The entry can name the error: its code, or its sentence where Verus's own checks have none.
+        m.oracle.obligation = Some(Obligation {
+            kind: None,
+            says: vec!["error[E0382]".into()],
+        });
+        assert_eq!(
+            said(&m, Some(101), &typed(2)).class,
+            Class::RefusedByCompiler
+        );
+        let another = typed(2).replace("E0382", "E0425");
+        assert_eq!(said(&m, Some(101), &another).class, Class::RefusedElsewhere);
+        m.oracle.obligation = None;
         let ice = "error: internal compiler error: no\n --> app/src/lib.rs:2:5\n";
         assert_eq!(said(&m, Some(101), ice).class, Class::Crashed);
     }

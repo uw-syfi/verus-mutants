@@ -185,7 +185,6 @@ pub const PROOF_KINDS: &[&str] = &[
     "arithmetic",
     "bounds",
     "unwind",
-    "pin",
     "type-invariant",
     // An obligation with a message of the project's own (`verification.proof_messages`).
     "custom",
@@ -193,8 +192,8 @@ pub const PROOF_KINDS: &[&str] = &[
 
 /// The rule by which a run's output is read. It grows whenever the same output can get another verdict, so whoever keeps
 /// verdicts has to keep this number with them and ask again when it is another one. 1: until 0.19.1, where any error that
-/// Verus counted was a refusal. A summary without the number is of rule 1.
-pub const VERDICT_RULE: u32 = 2;
+/// Verus counted was a refusal. A summary without the number is of rule 1. 2: 0.20.0, which did not know four of Verus's messages.
+pub const VERDICT_RULE: u32 = 3;
 
 /// What the message of one `error: ..` diagnostic says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

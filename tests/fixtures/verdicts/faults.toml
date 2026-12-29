@@ -314,3 +314,25 @@ with = 'decreases 10int,'
 site = "src/cases.rs::invariant"
 verdict = "refused-by-proof"
 kind = "decreases"
+
+[[fault]]
+name = "index-in-bounds"
+file = "src/more.rs"
+replace = 'requires i < 4,'
+with = 'requires i < 5,'
+site = "src/more.rs::indexed"
+verdict = "refused-by-proof"
+kind = "bounds"
+
+[[fault]]
+name = "closure-ensures"
+file = "src/more.rs"
+replace = '''
+ensures r == x,
+        { x }'''
+with = '''
+ensures r == x,
+        { 7 }'''
+site = "src/more.rs::closure_ensures"
+verdict = "refused-by-proof"
+kind = "postcondition"
