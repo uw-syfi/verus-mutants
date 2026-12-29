@@ -473,8 +473,10 @@ place:
 - a control in a package without `mutant = []`;
 - an `expect` entry whose control is not in that package's library and, with `require_sites`, a control without an entry.
 
-A control edits no file, so these run one at a time in place: in the project's own tree and Cargo's target directory
-(`CARGO_TARGET_DIR`, a Cargo config file, else `target/`), where an already-built workspace keeps every dependency warm.
+All planted controls run one at a time in one private copy of the project, `verus-mutants-sources/copy` in Cargo's target directory
+(`CARGO_TARGET_DIR`, a Cargo config file, else `target/`), and build into that target directory. The copy has the same path in every run and keeps every file's
+modification time: from Verus 0.2026.12.27 on, a crate that Verus builds is fresh only in the directory it was built in, so what one run built there the next one finds
+built, and the baseline builds the package's dependencies in its own time limit. The project's own tree is never written.
 `--jobs` applies to the source-editing campaigns. Each package is first built once with `baseline_command`: the switch
 on, no control. It must succeed.
 
@@ -530,8 +532,7 @@ refuse it). In the second case the planted text is in every build between the tw
 inside the private copy, which starts empty and goes with it.
 
 The control's commands are the same as those of a control behind the cfg, `--cfg` included (it then names the control in the command and
-turns nothing on), and run in a private copy of the project under the target directory. The copy keeps every file's modification time and
-builds into the project's own target directory, so Cargo finds the dependencies built. The project's own tree is never written.
+turns nothing on), and run in the same copy.
 
 `cargo verus-mutants convert-planted` moves controls there: `-p PACKAGE`, `--file PATH`, `--mutant ID`, or `--ids FILE` with one id a line;
 `--dry-run` only compares. It writes nothing unless, by Rust tokens, the source without the controls is the same as before with none of them
