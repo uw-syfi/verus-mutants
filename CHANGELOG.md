@@ -3,7 +3,7 @@
 ## 0.20.4
 
 - `compile` of several packages builds them once as they are, all together, before it plants anything: the crates below them are built side by side, not one package's after another's. The packages are asked in the
-  order in which `--mutant` names their controls, and `done PACKAGE: N controls` says that each control of it has its answer, so a caller whose clock ran out knows which have none.
+  order in which `--mutant` names their controls. `--answered FILE` gets the name of each control as soon as a build has judged it, so a caller whose clock ran out knows which have no answer.
 
 ## 0.20.3
 

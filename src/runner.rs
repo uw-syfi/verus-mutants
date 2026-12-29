@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -149,7 +150,13 @@ fn retain_packages(mutants: &mut Vec<Mutant>, root: &Path, selected: &[String]) 
 }
 
 /// `compile`: the controls kept outside the source, of `selected` packages (all when empty) and `ids` (all when empty).
-pub fn compile(manifest: &Path, selected: &[String], ids: &[String]) -> Result<()> {
+/// `answered`: the file that gets each one's id as soon as it is judged.
+pub fn compile(
+    manifest: &Path,
+    selected: &[String],
+    ids: &[String],
+    answered: Option<&Path>,
+) -> Result<()> {
     let started = Instant::now();
     let mut loaded = config::load(manifest)?;
     set_feature_prefix(&mut loaded, None, Selection::PlantedOnly)?;
@@ -172,6 +179,12 @@ pub fn compile(manifest: &Path, selected: &[String], ids: &[String]) -> Result<(
     let unverified = cargo::unverified(&loaded.root)?;
     let packages = cargo::workspace_packages(&loaded.root)?;
     let timeout = loaded.config.verification.timeout_seconds;
+    let mut said = match answered {
+        None => None,
+        Some(file) => {
+            Some(fs::File::create(file).with_context(|| format!("creating {}", file.display()))?)
+        }
+    };
     let report = compiled::check(
         &loaded.root,
         &target,
@@ -179,6 +192,12 @@ pub fn compile(manifest: &Path, selected: &[String], ids: &[String]) -> Result<(
         &controls,
         &unverified,
         timeout,
+        &mut |control| {
+            if let Some(file) = &mut said {
+                writeln!(file, "{}", control.id)?;
+            }
+            Ok(())
+        },
     )?;
     for (id, why) in &report.broken {
         println!("\n{id}: {why}");

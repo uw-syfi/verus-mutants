@@ -211,30 +211,31 @@ fn packages_are_built_together_first_and_asked_in_the_callers_order() {
         "controls.d/PF-other.mut-one.toml",
         &format!("[{table}]\nsite = \"other/src/lib.rs::one\"\n[[{table}.edit]]\nfile = \"other/src/lib.rs\"\nfn = \"one\"\nreplace = '1'\nwith = 'below::gone()'\n"),
     );
-    let args = [
+    let file = root.join("answered");
+    let mut args = vec!["--answered", file.to_str().unwrap()];
+    args.extend([
         "--mutant",
         "PF-other.mut-one",
         "--mutant",
         "PF-app.mut-last",
-    ];
+    ]);
     let (ok, text) = compile(root, &args);
     let at = |says: &str| text.find(says).unwrap_or_else(|| panic!("{says}: {text}"));
     assert!(!ok, "{text}");
     let order = [
         "first   2 packages together as they are (",
         "BROKEN  PF-other.mut-one",
-        "done    other: 1 controls",
         "ok      PF-app.mut-last",
-        "done    app: 1 controls",
     ];
     assert!(
         order.windows(2).all(|two| at(two[0]) < at(two[1])),
         "{text}"
     );
+    let named = fs::read_to_string(file).unwrap();
+    assert_eq!(named, "PF-other.mut-one\nPF-app.mut-last\n");
     // One package has nobody to wait beside.
     let (ok, text) = compile(root, &["--mutant", "PF-app.mut-last"]);
     assert!(ok && !text.contains("first "), "{text}");
-    assert!(text.contains("done    app: 1 controls"), "{text}");
 }
 
 #[test]
