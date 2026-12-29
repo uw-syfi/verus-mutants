@@ -328,6 +328,31 @@ fn a_refusal_by_the_compiler_counts_where_the_entry_says_it_only() {
 }
 
 #[test]
+fn a_name_that_is_not_there_is_no_refusal_by_the_compiler() {
+    let (_, site, _, function, replace, with) = STALE;
+    let gone = ("mut-gone", site, "compiler", function, replace, with);
+    let dir = project("", &[TYPED, gone]);
+    let (ok, text) = compile(dir.path(), &[]);
+    assert!(
+        !ok && text.contains("BROKEN  PF-app.mut-gone")
+            && text.contains("a name that is not there")
+            && text.contains("ok      PF-app.mut-typed"),
+        "{text}"
+    );
+    // An entry that says those words means them.
+    let file = dir.path().join("controls.d/PF-app.mut-gone.toml");
+    let entry = fs::read_to_string(&file).unwrap();
+    let entry = entry.replacen(
+        "by = \"compiler\"\n",
+        "by = \"compiler\"\nobligation = { says = [\"cannot find function `renamed_since`\"] }\n",
+        1,
+    );
+    fs::write(&file, entry).unwrap();
+    let (ok, text) = compile(dir.path(), &[]);
+    assert!(ok && text.contains("ok      PF-app.mut-gone"), "{text}");
+}
+
+#[test]
 fn a_control_that_compiles_is_refused_by_nobody_where_verus_checks_nothing() {
     let compiles = ("mut-mode", "last", "compiler", "last", "1", "2");
     let (ok, text) = compile(project("", &[compiles]).path(), &[]);

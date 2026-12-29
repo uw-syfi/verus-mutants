@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.7
+
+- `compile`: a control with `by = "compiler"` that is refused in its site for a name that is not there (E0425, E0433, E0599, E0609) is broken. Before, one whose name a refactor had taken away passed for rightly refused. An entry whose
+  intended refusal is such an error pins its words (`obligation.says`).
+
 ## 0.20.6
 
 - `compile --ghost`: a package that held planted text is built again, clean, for a package above it, in the same run and in the next. Before, the planted build was taken for a clean one, since the file that was put back
