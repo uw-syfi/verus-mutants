@@ -1107,9 +1107,10 @@ fn retain_in_scope(
     Ok(())
 }
 
-/// Runs planted controls one at a time in the project's Cargo target directory, so
-/// an already-built workspace stays warm: a control behind the cfg in the project's
-/// own tree, a control with edits in a private copy of it (`materialize::Copy`). Each package is first built with the
+/// Runs planted controls one at a time in a private copy of the project (`materialize::Copy`), which builds into the
+/// project's Cargo target directory and lies at the same path each time, so what an earlier run built there stays warm. No
+/// command runs in the project's own tree: one that did would name every package otherwise, and Cargo would build them all
+/// again for it and once more for the next in the copy. Each package is first built with the
 /// switch on and no control (`[planted_features] baseline_command`); a planted
 /// kill means nothing if that build fails too. Every command holds the
 /// package's mutant slot (`crate::slots`), so none can replay another's build.
@@ -1128,10 +1129,10 @@ fn execute_planted(
     let verification = &config.verification;
     let log_root = root.join("target/verus-mutants/logs");
     let mut clean = BTreeSet::new();
-    let mut copy = None;
+    let copy = materialize::Copy::of(root, &target)?;
     let mut apart = None;
     let mutants = if share && !fail_fast {
-        let shared = execute_together(root, &target, mutants, config, &mut clean, &mut copy)?;
+        let shared = execute_together(root, &target, mutants, config, &mut clean, &copy)?;
         results = shared.0;
         shared.1
     } else {
@@ -1144,7 +1145,7 @@ fn execute_planted(
     };
     for mutant in mutants {
         if clean.insert(mutant.package.clone()) {
-            planted_baseline(root, &target, &mutant, config, &log_root)?;
+            planted_baseline(copy.path(), &target, &mutant, config, &log_root)?;
         }
         eprintln!("planted {}: {}", mutant.package, mutant.control());
         let run = |source: &Path, target: &Path| {
@@ -1153,15 +1154,11 @@ fn execute_planted(
         };
         let owner = planted::planted_in(root, &packages, &mutant);
         let execution = if mutant.edits.is_empty() {
-            run(root, &target)?
+            run(copy.path(), &target)?
         } else {
             let planted = edits::plant(&mutant.edits, |file| planted::read(root, file))
                 .map_err(|why| anyhow::anyhow!("control {}: {why}", mutant.id))?;
             if owner == Some(mutant.package.as_str()) {
-                if copy.is_none() {
-                    copy = Some(materialize::Copy::of(root, &target)?);
-                }
-                let copy = copy.as_ref().expect("made above");
                 copy.with(&planted, |source| run(source, &target))?
             } else {
                 if apart.is_none() {
@@ -1267,7 +1264,7 @@ fn execute_together(
     mutants: Vec<Mutant>,
     config: &config::Config,
     clean: &mut BTreeSet<String>,
-    copy: &mut Option<materialize::Copy>,
+    copy: &materialize::Copy,
 ) -> Result<(Vec<MutantResult>, Vec<Mutant>)> {
     let log_root = root.join("target/verus-mutants/logs");
     let mut results = Vec::new();
@@ -1275,12 +1272,8 @@ fn execute_together(
     for (package, turns) in packages {
         for (turn, group) in turns.into_iter().enumerate() {
             if clean.insert(package.clone()) {
-                planted_baseline(root, target, &group[0].1, config, &log_root)?;
+                planted_baseline(copy.path(), target, &group[0].1, config, &log_root)?;
             }
-            if copy.is_none() {
-                *copy = Some(materialize::Copy::of(root, target)?);
-            }
-            let copy = copy.as_ref().expect("made above");
             let first = format!("run {}", turn + 1);
             let (mut group, mut name) = (group, first.clone());
             let mut asked = ask_together(root, target, config, copy, &name, &group)?;
@@ -1408,11 +1401,16 @@ fn planted_baselines(root: &Path, mutants: &[Mutant], config: &config::Config) -
     let target = cargo::target_directory(root)?;
     let log_root = root.join("target/verus-mutants/logs");
     fs::create_dir_all(&log_root)?;
+    if mutants.is_empty() {
+        return Ok(());
+    }
+    // In the copy, as the controls: what is built here is what they find.
+    let copy = materialize::Copy::of(root, &target)?;
     let mut done = BTreeSet::new();
     for mutant in mutants {
         if done.insert(&mutant.package) {
             let started = Instant::now();
-            planted_baseline(root, &target, mutant, config, &log_root)?;
+            planted_baseline(copy.path(), &target, mutant, config, &log_root)?;
             let seconds = started.elapsed().as_secs_f64();
             eprintln!(
                 "planted {}: baseline passed ({seconds:.2}s)",
@@ -1428,7 +1426,7 @@ fn planted_baselines(root: &Path, mutants: &[Mutant], config: &config::Config) -
 /// that is not `cargo` need not have built anything (it may say where the
 /// package was verified), so only its exit status is asked.
 fn planted_baseline(
-    root: &Path,
+    source: &Path,
     target: &Path,
     mutant: &Mutant,
     config: &config::Config,
@@ -1440,7 +1438,7 @@ fn planted_baseline(
     let slot = Slot::take(target, package)?;
     let log = log_root.join(format!("baseline-planted-{package}.log"));
     let output = oracle::baseline(
-        root,
+        source,
         target,
         &command,
         config.verification.baseline_timeout(),
