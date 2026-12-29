@@ -779,6 +779,24 @@ fn entry_text(
     if entry.by() == RefusedBy::Compiler {
         out.push_str("by = \"compiler\"\n");
     }
+    if let Some(obligation) = entry.obligation() {
+        let mut parts = Vec::new();
+        parts.extend(
+            obligation
+                .kind
+                .iter()
+                .map(|kind| format!("kind = {}", toml::Value::String(kind.clone()))),
+        );
+        if !obligation.says.is_empty() {
+            let says: Vec<_> = obligation
+                .says
+                .iter()
+                .map(|said| toml::Value::String(said.clone()).to_string())
+                .collect();
+            parts.push(format!("says = [{}]", says.join(", ")));
+        }
+        out.push_str(&format!("obligation = {{ {} }}\n", parts.join(", ")));
+    }
     for edit in edits {
         out.push_str(&format!(
             "[[{table}.edit]]\nfile = \"{}\"\n",
@@ -1019,6 +1037,9 @@ pub fn kept(manifest: &Path, since: &str, body: Option<&Path>) -> Result<()> {
                 new.by()
             ));
         }
+        if old.obligation() != new.obligation() {
+            differs.push("the obligation that has to fail there is not the one it had".to_owned());
+        }
         if old.edits() == new.edits() {
             // Nothing, or the source holds it at both.
         } else if followed_its_code(&root, old.edits(), new.edits()) {
@@ -1155,6 +1176,7 @@ impl Moves<'_> {
             });
         same_site
             && old.by() == new.by()
+            && old.obligation() == new.obligation()
             && old.edits().len() == new.edits().len()
             && old
                 .edits()

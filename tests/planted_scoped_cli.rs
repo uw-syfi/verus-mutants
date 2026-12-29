@@ -20,7 +20,7 @@ use std::process::Command;
 ///   scoped refusal alone decides a pass).
 const VERUS: &str = r#"m=$1 f=$2
 echo "$m $f" >> ran.log
-refuse() { echo "error: postcondition not satisfied"; echo "  --> $1:${2:-1}:1"; exit 1; }
+refuse() { echo "error: postcondition not satisfied"; echo "  --> $1:${2:-1}:1"; echo "verification results:: 2 verified, 1 errors"; exit 1; }
 clean() {
   d=$CARGO_TARGET_DIR/verus-partial/debug/.fingerprint/app-0123456789abcdef; mkdir -p $d
   echo '{"features":"[\"mutant\"]"}' > $d/lib-app.json

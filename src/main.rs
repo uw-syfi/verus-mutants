@@ -19,6 +19,7 @@ mod parallel;
 mod plain;
 mod planted;
 mod process;
+mod reading;
 mod report;
 mod runner;
 mod rust;
@@ -26,8 +27,10 @@ mod site;
 mod slots;
 mod suites;
 mod together;
+mod verdict;
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -257,9 +260,22 @@ struct RunArgs {
     /// dependencies stay built; every Verus baseline still verifies its own package. One campaign at a time per DIR.
     #[arg(long, value_name = "DIR")]
     worker_root: Option<PathBuf>,
+    /// Fail when the baseline of a package passes without Verus's count of what it verified, as an `echo` or a `--no-verify`
+    /// does: such a run does not say that the clean source verifies.
+    #[arg(long)]
+    require_verified_baselines: bool,
 }
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
+    let Err(error) = command() else {
+        return ExitCode::SUCCESS;
+    };
+    eprintln!("Error: {error:?}");
+    let failed = error.downcast_ref::<runner::Failed>();
+    ExitCode::from(failed.map_or(1, |failed| failed.code))
+}
+
+fn command() -> Result<()> {
     // Cargo invokes subcommands as `cargo-verus-mutants verus-mutants ...`.
     let mut args: Vec<_> = std::env::args_os().collect();
     if args.get(1).is_some_and(|arg| arg == "verus-mutants") {
@@ -300,6 +316,7 @@ fn main() -> Result<()> {
             baseline_only: false,
             together: false,
             worker_root: None,
+            require_verified_baselines: false,
         }))
     }) {
         Command::List(args) => {
@@ -395,6 +412,7 @@ fn main() -> Result<()> {
             baseline_only: args.baseline_only,
             together: args.together,
             worker_root: args.worker_root.as_deref(),
+            verified_baselines: args.require_verified_baselines,
         }),
     }
 }

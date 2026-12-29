@@ -41,7 +41,7 @@ fn project(controls: &[&str]) -> tempfile::TempDir {
     )
     .unwrap();
     let script = "case {control} in \
-         mut-proof) echo 'error: postcondition not satisfied'; echo ' --> app/src/lib.rs:1:1'; exit 1;; \
+         mut-proof) echo 'error: postcondition not satisfied'; echo ' --> app/src/lib.rs:1:1'; echo 'verification results:: 2 verified, 1 errors'; exit 1;; \
          mut-type) echo 'error[E0308]: mismatched types'; echo ' --> app/src/lib.rs:1:1'; exit 101;; \
          mut-vacuous) d=$CARGO_TARGET_DIR/debug/.fingerprint/app-0123456789abcdef; mkdir -p $d; \
            printf '%s' '{\\\"features\\\":\\\"[\\\\\\\"mutant\\\\\\\"]\\\"}' > $d/lib-app.json; \

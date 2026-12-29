@@ -121,6 +121,7 @@ mod tests {
                 command: Vec::new(),
                 expected_pattern: Some(format!("app/src/a.rs::{site}")),
                 refused_by: Some(RefusedBy::Proof),
+                obligation: None,
                 invalid_pattern: None,
                 required_test_count: None,
                 site_module: None,

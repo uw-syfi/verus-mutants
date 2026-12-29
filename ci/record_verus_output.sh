@@ -14,7 +14,7 @@ fresh() {
   cp -r "$here/tests/fixtures/verdicts" "$work/verdicts"
   cd "$work/verdicts" && sed -i "s|^vstd = .*|vstd = $VERUS_FIXTURE_VSTD|" Cargo.toml
 }
-clean() { sed -e "s|$work|/work|g" -e "s|${CARGO_HOME:-$HOME/.cargo}|/cargo|g" -e "s|$HOME|/home|g" | grep -v '"reason":"\(compiler-artifact\|build-script-executed\)"' | sed 's/\([0-9.]*\)s$/0s/'; }
+clean() { sed -e "s|$work|/work|g" -e "s|${CARGO_HOME:-$HOME/.cargo}|/cargo|g" -e "s|$HOME|/home|g" | grep -v '"reason":"\(compiler-artifact\|build-script-executed\)"' | sed 's/ in [0-9.]*s$/ in 0s/'; }
 run() {  # NAME ARG..: the plant stands in the tree
   local name=$1; shift
   cargo verus focus "$@" > "$work/said" 2>&1; local code=$?
@@ -59,7 +59,7 @@ pub proof fn limit(a: int, b: int, c: int, d: int)
     assert((a + b + c + d) * (a + b + c + d) * (a * b - c * d) * (a - b) == (a * a * b - a * c * d - a * b * b + b * c * d) * (a + b + c + d) * (d + c + b + a)) by (nonlinear_arith);'
 fault custom $C 'requires x < 10,' 'requires #[verifier::custom_err("the word of this project")] (x < 9),'
 fault type-error $C 'x / y' 'x / true'
-fault mode-error $C 'needs_small(9);' 'let g = double(3); needs_small(9);'
+fault mode-error $C 'needs_small(9);' 'let g = crate::double(3); needs_small(9);'
 fault verus-error $C '    decreases n,
 ' ''
 fault elsewhere src/other.rs '    x

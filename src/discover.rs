@@ -381,6 +381,7 @@ impl ExecVisitor<'_> {
                 command: Vec::new(),
                 expected_pattern: None,
                 refused_by: None,
+                obligation: None,
                 invalid_pattern: None,
                 required_test_count: None,
                 site_module: None,

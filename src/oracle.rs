@@ -8,18 +8,60 @@ use tempfile::TempDir;
 
 use crate::adapters;
 use crate::config::VerificationConfig;
-use crate::model::{Campaign, KillLocation, Mutant, OracleKind, Outcome, RefusedBy};
+use crate::model::{
+    Campaign, Class, CleanRun, Evidence, KillLocation, Mutant, OracleKind, Outcome,
+};
 use crate::modules;
+use crate::reading::{self, End, Reading};
+use crate::verdict::{self, expected_site, same_file, Finding};
+
+pub(crate) use crate::verdict::{first_error, together, Shared};
 
 #[derive(Clone)]
 pub struct Execution {
     pub outcome: Outcome,
+    /// What the run said of the mutant; `outcome` is its older word.
+    pub class: Class,
+    /// The error that the verdict rests on.
+    pub evidence: Option<Evidence>,
+    /// The run as it was read.
+    pub reading: Reading,
     pub command: Vec<String>,
     pub returncode: Option<i32>,
     pub elapsed_seconds: f64,
     pub output: String,
     pub diagnostic: Option<String>,
     pub kill: Option<KillLocation>,
+}
+
+impl Execution {
+    /// `raw`, the run of `command`, with the verdict `found` on it; `raw.output` is its text and `reading` what was read in it.
+    fn of(found: Finding, command: Vec<String>, raw: RawExecution, reading: Reading) -> Execution {
+        Execution {
+            kill: found.kill(),
+            outcome: found.outcome,
+            class: found.class,
+            evidence: found.evidence,
+            diagnostic: found.why,
+            reading,
+            command,
+            returncode: raw.returncode,
+            elapsed_seconds: raw.elapsed_seconds,
+            output: raw.output,
+        }
+    }
+
+    /// The run with another verdict, which rests on `why` and on no error.
+    pub fn judged_as(self, class: Class, why: String) -> Execution {
+        Execution {
+            outcome: class.outcome(),
+            class,
+            evidence: None,
+            kill: None,
+            diagnostic: Some(why),
+            ..self
+        }
+    }
 }
 
 /// Expands `{package}`, `{module}`, `{function}`, `{control}` and `{worker}`
@@ -69,57 +111,6 @@ pub fn expand_modules(template: &[String], mutant: &Mutant, modules: &[&str]) ->
     }
     command.extend(expand(&template[at + 1..], mutant, 0));
     command
-}
-
-/// What a Verus run said of several controls that were planted together, each to be refused by a proof at its own site.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Shared {
-    /// Every error lies at the site of exactly one of them: for each, whether it was refused. One whose site reached the solver's limit was not.
-    Exact(Vec<bool>),
-    /// An error too many, and each such in the file of one of them: these. The run counts for nobody.
-    TooMany(BTreeSet<usize>),
-    /// The run counts for nobody, and names nobody who could leave: Verus did not verify the program, or an error is elsewhere or about termination.
-    Nothing,
-}
-
-/// Reads [`Shared`] from the `output` of a run in `root` that failed. `sites`: of its controls, no two in one file.
-pub fn together(root: &std::path::Path, output: &str, sites: &[crate::site::Site]) -> Shared {
-    if !adapters::verified_with_errors(output) {
-        return Shared::Nothing;
-    }
-    let (mut refused, mut limited) = (vec![false; sites.len()], vec![false; sites.len()]);
-    let mut too_many = BTreeSet::new();
-    for (header, spans) in crate::site::errors(output) {
-        if header.starts_with("error: could not compile")
-            || header.starts_with("error: aborting due to")
-        {
-            continue;
-        }
-        // Functions that reach each other by calls are proved to end together: such an error can be a neighbour's doing.
-        if adapters::is_termination(&header) {
-            return Shared::Nothing;
-        }
-        let Some(at) = crate::site::blamed(root, &header, &spans, sites) else {
-            let Some(beside) = crate::site::beside(&header, &spans, sites) else {
-                return Shared::Nothing;
-            };
-            too_many.extend(beside);
-            continue;
-        };
-        if adapters::is_solver_limit(&header) {
-            limited[at] = true;
-        } else {
-            refused[at] = true;
-        }
-    }
-    if !too_many.is_empty() {
-        return Shared::TooMany(too_many);
-    }
-    let each = refused.iter().zip(limited);
-    Shared::Exact(
-        each.map(|(refused, limited)| *refused && !limited)
-            .collect(),
-    )
 }
 
 /// The Verus module path of a planted control's expected site, for
@@ -198,7 +189,8 @@ pub fn command_for(
     verification: &VerificationConfig,
     worker: usize,
 ) -> Result<Vec<String>> {
-    let scoped = manual_site(mutant).is_some()
+    let scoped = !mutant.is_planted()
+        && expected_site(mutant).is_some()
         && mutant.oracle.site_module.is_some()
         && !verification.scoped_command.is_empty();
     let template = if !mutant.oracle.command.is_empty() {
@@ -251,13 +243,7 @@ pub fn execute(
     worker: usize,
 ) -> Result<Execution> {
     let command = command_for(mutant, verification, worker)?;
-    execute_command(
-        source,
-        target,
-        mutant,
-        command,
-        verification.timeout_seconds,
-    )
+    execute_command(source, target, mutant, command, verification)
 }
 
 /// Runs `command` (already expanded) as `mutant`'s oracle and classifies it.
@@ -266,23 +252,69 @@ pub fn execute_command(
     target: &std::path::Path,
     mutant: &Mutant,
     command: Vec<String>,
-    timeout_seconds: u64,
+    verification: &VerificationConfig,
 ) -> Result<Execution> {
-    let raw = run_process(source, target, &command, timeout_seconds)?;
-    let (outcome, diagnostic) =
-        classify(source, mutant, raw.returncode, raw.timed_out, &raw.output);
-    let kill = (outcome == Outcome::KilledByProof)
-        .then(|| adapters::kill_location(&raw.output))
-        .flatten();
-    Ok(Execution {
-        outcome,
-        kill,
-        command,
-        returncode: raw.returncode,
-        elapsed_seconds: raw.elapsed_seconds,
-        output: raw.output,
-        diagnostic,
-    })
+    let kind = &mutant.oracle.kind;
+    let (raw, reading) = ask(
+        source,
+        target,
+        &command,
+        kind,
+        verification,
+        verification.timeout_seconds,
+    )?;
+    let found = verdict::classify(source, mutant, &reading, &raw.output);
+    let run = Execution::of(found, command, raw, reading);
+    if run.class == Class::Survived && verified_nothing(&run.command, &run.output) {
+        return Ok(run.judged_as(Class::Incomplete, REPLAYED.into()));
+    }
+    Ok(run)
+}
+
+/// Why an exit status of 0 says nothing.
+pub const REPLAYED: &str =
+    "cargo verus exited 0 without a `verification results::` line: it verified nothing";
+
+/// Runs one command of an oracle and reads what it said; its output is then a text. A Verus oracle that runs cargo itself is
+/// asked for the compiler's JSON, unless `structured_output` is off.
+fn ask(
+    source: &std::path::Path,
+    target: &std::path::Path,
+    command: &[String],
+    kind: &OracleKind,
+    verification: &VerificationConfig,
+    timeout_seconds: u64,
+) -> Result<(RawExecution, Reading)> {
+    let verus = *kind == OracleKind::Verus;
+    let raw = if verus && verification.structured_output {
+        run_process(source, target, &in_json(command), timeout_seconds)?
+    } else {
+        run_process(source, target, command, timeout_seconds)?
+    };
+    let own = &verification.proof_messages;
+    let (reading, output) = reading::read(raw.returncode, raw.timed_out, &raw.output, own);
+    Ok((RawExecution { output, ..raw }, reading))
+}
+
+/// `command` with `--message-format=json` where it is `cargo verus build`, `focus`, `verify` or `check` and names no format.
+/// Cargo's fingerprints do not depend on it.
+fn in_json(command: &[String]) -> Vec<String> {
+    let mut out = command.to_vec();
+    let verus = command.iter().skip(1).position(|part| part == "verus");
+    let Some(at) = verus.map(|at| at + 2).filter(|_| cargo_verus(command)) else {
+        return out;
+    };
+    let own = command.iter().take_while(|part| *part != "--");
+    let named = own
+        .into_iter()
+        .any(|part| part.starts_with("--message-format"));
+    let builds = command
+        .get(at)
+        .is_some_and(|sub| ["build", "focus", "verify", "check"].contains(&sub.as_str()));
+    if builds && !named {
+        out.insert(at + 1, "--message-format=json".into());
+    }
+    out
 }
 
 /// What plain cargo says of a package's library.
@@ -389,9 +421,17 @@ pub fn execute_redundancy(
     let mut elapsed = 0.0;
     let mut ran = Vec::new();
     let mut first_command = Vec::new();
+    let mut last = None;
     for package in packages {
         let command = redundancy_command_for(mutant, verification, worker, package);
-        let raw = run_process(source, target, &command, verification.timeout_seconds)?;
+        let (raw, reading) = ask(
+            source,
+            target,
+            &command,
+            &OracleKind::Verus,
+            verification,
+            verification.timeout_seconds,
+        )?;
         elapsed += raw.elapsed_seconds;
         output.push_str(&format!(
             "==== {} ====\n{}\n",
@@ -400,40 +440,28 @@ pub fn execute_redundancy(
         ));
         ran.push(package.clone());
         if first_command.is_empty() {
-            first_command = command;
+            first_command = command.clone();
         }
-        let (outcome, diagnostic) =
-            classify(source, mutant, raw.returncode, raw.timed_out, &raw.output);
-        if outcome != Outcome::Survived {
-            let kill = (outcome == Outcome::KilledByProof)
-                .then(|| adapters::kill_location(&raw.output))
-                .flatten();
-            return Ok((
-                Execution {
-                    outcome,
-                    kill,
-                    command: first_command,
-                    returncode: raw.returncode,
-                    elapsed_seconds: elapsed,
-                    output,
-                    diagnostic,
-                },
-                ran,
-            ));
-        }
-    }
-    Ok((
-        Execution {
-            outcome: Outcome::Redundant,
-            kill: None,
-            command: first_command,
-            returncode: Some(0),
+        let found = verdict::classify(source, mutant, &reading, &raw.output);
+        let survived = found.class == Class::Survived;
+        let run = Execution {
+            command: first_command.clone(),
             elapsed_seconds: elapsed,
-            output,
-            diagnostic: None,
-        },
-        ran,
-    ))
+            ..Execution::of(found, command, raw, reading)
+        };
+        if !survived {
+            return Ok((Execution { output, ..run }, ran));
+        }
+        last = Some(run);
+    }
+    let last = last.context("a redundancy mutant without a package to verify")?;
+    let redundant = Execution {
+        outcome: Outcome::Redundant,
+        class: Class::Redundant,
+        output,
+        ..last
+    };
+    Ok((redundant, ran))
 }
 
 /// The command template for a batch of vacuity probes.
@@ -517,15 +545,14 @@ pub fn one_module_a_run(verification: &VerificationConfig) -> bool {
             .any(|part| part.contains("{module}"))
 }
 
-/// A probe's run answered: it reported results, whatever they say of the probe.
+/// A probe's run answered: it came to its end and reported results, whatever they say of the probe.
 pub fn judged(execution: &Execution) -> bool {
-    reported(&execution.output)
+    let end = &execution.reading.end;
+    matches!(end, End::Passed | End::Judged) && !execution.reading.counts.is_empty()
 }
 
 fn reported(output: &str) -> bool {
-    output
-        .lines()
-        .any(|line| line.starts_with("verification results:: "))
+    !adapters::counts(output).is_empty()
 }
 
 /// Whether `command` runs Cargo itself, not a script or a message.
@@ -536,14 +563,16 @@ pub fn runs_cargo(command: &[String]) -> bool {
         .is_some_and(|name| name == "cargo")
 }
 
-/// Whether `command`, a planted control's or its baseline's, verified nothing although it exited 0: a `cargo verus`
+/// Whether `command` runs `cargo verus` itself.
+fn cargo_verus(command: &[String]) -> bool {
+    let subcommand = command.iter().skip(1).find(|part| !part.starts_with('+'));
+    runs_cargo(command) && subcommand.is_some_and(|name| name == "verus")
+}
+
+/// Whether `command`, a mutant's or a baseline's, verified nothing although it exited 0: a `cargo verus`
 /// run without `--no-verify` that printed no `verification results::` line. Cargo then replayed an earlier build.
 pub fn verified_nothing(command: &[String], output: &str) -> bool {
-    let subcommand = command.iter().skip(1).find(|part| !part.starts_with('+'));
-    runs_cargo(command)
-        && subcommand.is_some_and(|name| name == "verus")
-        && !command.iter().any(|part| part == "--no-verify")
-        && !reported(output)
+    cargo_verus(command) && !command.iter().any(|part| part == "--no-verify") && !reported(output)
 }
 
 /// Runs one batch of vacuity probes (`vacuous-requires`): every probe of one
@@ -574,7 +603,14 @@ pub fn execute_vacuity_batch(
     let template = scope_to_modules(template, &modules);
     let command = expand(&template, &scoped, worker);
     // The first run in a worker's target builds the dependencies, as a baseline does.
-    let raw = run_process(source, target, &command, verification.baseline_timeout())?;
+    let (raw, reading) = ask(
+        source,
+        target,
+        &command,
+        &OracleKind::Verus,
+        verification,
+        verification.baseline_timeout(),
+    )?;
     let share = raw.elapsed_seconds / probes.len() as f64;
     Ok(probes
         .iter()
@@ -582,17 +618,12 @@ pub fn execute_vacuity_batch(
             // The probe's assertion follows the replaced text (the opening brace or the last header).
             let at = line_of(texts, probe, probe.end);
             let lines = probe_lines(texts, probe);
-            let (outcome, diagnostic) =
-                classify_vacuity(probe, at, lines, raw.timed_out, &raw.output);
-            Execution {
-                outcome,
-                kill: None,
-                command: command.clone(),
-                returncode: raw.returncode,
+            let found = verdict::vacuity(probe, at, lines, &reading, &raw.output);
+            let raw = RawExecution {
                 elapsed_seconds: share,
-                output: raw.output.clone(),
-                diagnostic,
-            }
+                ..raw.clone()
+            };
+            Execution::of(found, command.clone(), raw, reading.clone())
         })
         .collect())
 }
@@ -670,32 +701,19 @@ pub fn in_build(texts: &Texts, probe: &Mutant, output: &str) -> Option<bool> {
     (reported(output) || no_such_module(output)).then_some(false)
 }
 
-/// Whether the compiler's `path` names `file`: one may start higher up than the other.
-fn same_file(file: &str, path: &str) -> bool {
-    let path = path.trim_start_matches("./");
-    file.ends_with(path) || path.ends_with(file)
-}
-
 /// The answer to a probe whose function is not in the build.
 pub fn not_in_build(probe: &Mutant, first: &Execution) -> Execution {
-    Execution {
-        outcome: Outcome::NotInBuild,
-        diagnostic: Some(format!(
-            "`{}` in {} is not in this build (a cfg leaves it out): a call of a function that does not exist, put into it, compiled",
-            probe.function.as_deref().unwrap_or("?"),
-            probe.file.display()
-        )),
-        ..first.clone()
-    }
+    let why = format!(
+        "`{}` in {} is not in this build (a cfg leaves it out): a call of a function that does not exist, put into it, compiled",
+        probe.function.as_deref().unwrap_or("?"),
+        probe.file.display()
+    );
+    first.clone().judged_as(Class::NotInBuild, why)
 }
 
 /// A probe left unknown by the solver's limit, not by the run's wall clock.
 pub fn ran_into_rlimit(execution: &Execution) -> bool {
-    execution.outcome == Outcome::Timeout
-        && execution
-            .diagnostic
-            .as_ref()
-            .is_some_and(|d| d.contains("rlimit"))
+    execution.class == Class::Inconclusive && judged(execution)
 }
 
 /// The answer to a probe that ran into the solver's limit (`first`) and was
@@ -703,7 +721,7 @@ pub fn ran_into_rlimit(execution: &Execution) -> bool {
 /// such, or `first` when it has none.
 pub fn asked_again(first: Execution, second: Execution, how: &str) -> Execution {
     let elapsed_seconds = first.elapsed_seconds + second.elapsed_seconds;
-    if !matches!(second.outcome, Outcome::KilledByProof | Outcome::Vacuous) {
+    if !matches!(second.class, Class::RefusedByProof | Class::Vacuous) {
         return Execution {
             elapsed_seconds,
             ..first
@@ -718,106 +736,12 @@ pub fn asked_again(first: Execution, second: Execution, how: &str) -> Execution 
     }
 }
 
-/// Verdict of one vacuity probe whose `assert(false);` sits at line `at` of
-/// the mutant's file, in a function spanning `lines` (first, last), from one
-/// run that may hold other probes. Errors are attributed by location: an error
-/// located in this function's lines is this probe's; one located elsewhere
-/// belongs to another function and never changes this verdict.
-/// - an `assertion failed` at line `at`: `KilledByProof` (the requires are
-///   satisfiable as far as the solver can tell);
-/// - an rlimit located in this function, or the whole run timing out:
-///   `Timeout` (unknown; never a pass, the limit not raised; after an rlimit
-///   the runner asks once more before the body's reveals);
-/// - any other error in this function: `KilledElsewhere` (the probe's own
-///   question is unanswered);
-/// - the run verified (Verus reported its results) and nothing located in this
-///   function: `Vacuous` (the requires prove false), a finding, once the
-///   runner has seen that the function is in the build ([`in_build`]);
-/// - Verus never reported results (a compile error, a missing tool):
-///   `InfrastructureFailure`.
-fn classify_vacuity(
-    mutant: &Mutant,
-    at: usize,
-    lines: (usize, usize),
-    timed_out: bool,
-    output: &str,
-) -> (Outcome, Option<String>) {
-    if timed_out {
-        return (Outcome::Timeout, Some("oracle timed out: unknown".into()));
-    }
-    let file = mutant.file.to_string_lossy();
-    let errors: Vec<_> = error_sites(output)
-        .into_iter()
-        .filter(|(_, path, line)| same_file(&file, path) && (lines.0..=lines.1).contains(line))
-        .collect();
-    if errors
-        .iter()
-        .any(|(header, _, line)| header.starts_with("assertion failed") && *line == at)
-    {
-        return (Outcome::KilledByProof, Some("assertion".into()));
-    }
-    if let Some((header, _, line)) = errors
-        .iter()
-        .find(|(header, _, _)| header.contains("rlimit"))
-    {
-        return (
-            Outcome::Timeout,
-            Some(format!("{header} at line {line}: unknown")),
-        );
-    }
-    if let Some((header, _, line)) = errors.first() {
-        return (
-            Outcome::KilledElsewhere,
-            Some(format!(
-                "expected the probe's assertion at {}:{at} to be refused; refused by `{header}` at line {line}",
-                mutant.file.display()
-            )),
-        );
-    }
-    if reported(output) {
-        return (
-            Outcome::Vacuous,
-            Some(format!(
-                "assert(false) at {}:{at} verified: the requires of `{}` prove false",
-                mutant.file.display(),
-                mutant.function.as_deref().unwrap_or("?")
-            )),
-        );
-    }
-    (Outcome::InfrastructureFailure, first_error(output))
-}
-
-/// `(header, file, line)` of every located `error: ...` in Verus output.
-fn error_sites(output: &str) -> Vec<(String, String, usize)> {
-    let mut sites = Vec::new();
-    let mut lines = output.lines().peekable();
-    while let Some(line) = lines.next() {
-        let Some(header) = line.strip_prefix("error: ") else {
-            continue;
-        };
-        let Some(arrow) = lines
-            .peek()
-            .and_then(|next| next.trim_start().strip_prefix("--> "))
-        else {
-            continue;
-        };
-        let mut parts = arrow.rsplitn(3, ':');
-        let (Some(_column), Some(at), Some(path)) = (parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        if let Ok(at) = at.trim().parse() {
-            sites.push((header.to_owned(), path.to_owned(), at));
-        }
-    }
-    sites
-}
-
 /// Runs a clean baseline and writes its whole output to `log`, whether it
 /// passes or not, so a failing baseline can be diagnosed from the file. A
 /// failure's error names the log and quotes the output from its first
 /// `error` line (compilers and Verus print notes after the errors, so the
-/// tail alone often shows none).
+/// tail alone often shows none). `package` is whose mutants it stands for.
+#[allow(clippy::too_many_arguments)]
 pub fn baseline(
     source: &std::path::Path,
     target: &std::path::Path,
@@ -826,7 +750,8 @@ pub fn baseline(
     kind: &OracleKind,
     required_test_count: Option<usize>,
     log: &std::path::Path,
-) -> Result<String> {
+    package: &str,
+) -> Result<(CleanRun, String)> {
     let raw = run_process(source, target, command, timeout_seconds)?;
     fs::write(log, &raw.output)
         .with_context(|| format!("writing baseline log {}", log.display()))?;
@@ -843,9 +768,19 @@ pub fn baseline(
         log.display(),
         error_excerpt(&raw.output, 4000)
     );
+    let counts = adapters::counts(&raw.output);
+    let (verified, errors) = counts.iter().fold((0, 0), |(verified, errors), counts| {
+        (verified + counts.verified, errors + counts.errors)
+    });
+    anyhow::ensure!(
+        errors == 0,
+        "baseline exited 0, but Verus counted {errors} errors in it: {}\nfull output: {}",
+        command.join(" "),
+        log.display()
+    );
     if kind == &OracleKind::Verus {
         anyhow::ensure!(
-            adapters::has_positive_verification(&raw.output),
+            verified > 0,
             "Verus baseline completed without a positive verification summary: {}\nfull output: {}",
             command.join(" "),
             log.display()
@@ -859,9 +794,24 @@ pub fn baseline(
             "test baseline passed {passed} tests, expected at least {required}"
         );
     }
-    Ok(raw.output)
+    let said = !counts.is_empty();
+    let clean = CleanRun {
+        package: package.to_owned(),
+        command: command.to_vec(),
+        verified: said.then_some(verified),
+        errors: said.then_some(errors),
+        log: log.to_path_buf(),
+    };
+    match (kind, clean.verified) {
+        (OracleKind::Verus, Some(verified)) => {
+            eprintln!("baseline of {package}: {verified} verified, 0 errors");
+        }
+        _ => {}
+    }
+    Ok((clean, raw.output))
 }
 
+#[derive(Clone)]
 pub(crate) struct RawExecution {
     pub(crate) returncode: Option<i32>,
     pub(crate) timed_out: bool,
@@ -925,266 +875,6 @@ pub(crate) fn run_process(
     })
 }
 
-fn classify(
-    root: &std::path::Path,
-    mutant: &Mutant,
-    returncode: Option<i32>,
-    timed_out: bool,
-    output: &str,
-) -> (Outcome, Option<String>) {
-    if timed_out {
-        return (Outcome::Timeout, Some("oracle timed out".into()));
-    }
-    if returncode == Some(0) {
-        return (Outcome::Survived, None);
-    }
-    if mutant.is_planted() {
-        let expected = mutant
-            .oracle
-            .expected_pattern
-            .as_deref()
-            .and_then(crate::site::Site::parse);
-        let by = mutant.oracle.refused_by.unwrap_or_default();
-        return classify_planted(root, output, expected.as_ref().map(|site| (site, by)));
-    }
-    if let Some(site) = manual_site(mutant) {
-        return classify_at_site(root, output, &site);
-    }
-    match mutant.oracle.kind {
-        OracleKind::Verus => {
-            // A verification command may compose Verus with executable
-            // positive witnesses. Their failure is a semantic kill, not an
-            // infrastructure error.
-            if output.contains("test result: FAILED") {
-                (Outcome::KilledByTest, first_error(output))
-            } else if only_solver_limits(output) {
-                (Outcome::Timeout, Some(NO_VERDICT.into()))
-            } else if let Some(kind) = adapters::proof_failure(output) {
-                (Outcome::KilledByProof, Some(kind.into()))
-            } else if adapters::looks_invalid(output) {
-                (Outcome::Invalid, first_error(output))
-            } else {
-                (Outcome::InfrastructureFailure, first_error(output))
-            }
-        }
-        OracleKind::Test => {
-            if output.contains("running 0 tests") {
-                (
-                    Outcome::Invalid,
-                    Some("test oracle selected zero tests".into()),
-                )
-            } else if output.contains("test result: FAILED") {
-                (Outcome::KilledByTest, first_error(output))
-            } else {
-                (Outcome::InfrastructureFailure, first_error(output))
-            }
-        }
-        OracleKind::Command => {
-            if mutant
-                .oracle
-                .invalid_pattern
-                .as_ref()
-                .is_some_and(|pattern| output.contains(pattern))
-            {
-                (Outcome::Invalid, mutant.oracle.invalid_pattern.clone())
-            } else if mutant
-                .oracle
-                .expected_pattern
-                .as_ref()
-                .is_some_and(|pattern| output.contains(pattern))
-            {
-                (
-                    Outcome::KilledByPolicy,
-                    mutant.oracle.expected_pattern.clone(),
-                )
-            } else {
-                (Outcome::InfrastructureFailure, first_error(output))
-            }
-        }
-    }
-}
-
-/// A planted control is killed only by a recognized rejection of the program:
-/// a failed Verus obligation, or a compiler error located in a Rust source
-/// file (rustc's type, borrow and ownership checks, and Verus's own mode and
-/// visibility checks, which run before verification). Anything else, such as
-/// a package without the `mutant` feature, a manifest error or a missing tool,
-/// is an infrastructure failure, never a kill. With an `expected` site, a kill counts only when
-/// it is by the expected check (verification, or the compiler for a control
-/// that forges a capability) and a rejecting error lies in that function;
-/// otherwise it is `KilledElsewhere`. A compile error is never evidence for a
-/// proof-refused control, even inside its function: a sabotage that no longer
-/// type-checks tests nothing. Nor is the solver's limit reached there: Verus
-/// gave up on the function, which it also does on a correct one, so that is
-/// `Timeout` (no verdict), a failure.
-fn classify_planted(
-    root: &std::path::Path,
-    output: &str,
-    expected: Option<(&crate::site::Site, RefusedBy)>,
-) -> (Outcome, Option<String>) {
-    let (killed, by) = if let Some(kind) = adapters::proof_failure(output) {
-        if expected.is_none() && only_solver_limits(output) {
-            return (Outcome::Timeout, Some(NO_VERDICT.into()));
-        }
-        (
-            (Outcome::KilledByProof, Some(kind.into())),
-            RefusedBy::Proof,
-        )
-    } else if let Some(line) = source_error(output) {
-        (
-            (Outcome::KilledByCompiler, Some(line.to_owned())),
-            RefusedBy::Compiler,
-        )
-    } else {
-        return (Outcome::InfrastructureFailure, first_error(output));
-    };
-    let Some((site, want)) = expected else {
-        return killed;
-    };
-    // Each error is weighed by its own kind: a proof failure elsewhere never
-    // vouches for a compile error at the site, nor the reverse.
-    let wants_proof = want == RefusedBy::Proof;
-    // A header is a compile error only when Verus did not verify the program:
-    // once it reports failed obligations, every error is a proof failure, even
-    // one its diagnostic list does not name (`by(compute)`), or the solver's
-    // limit, which refuses nothing.
-    let verified = adapters::verified_with_errors(output);
-    let is_proof = |header: &str| verified || adapters::is_proof_error(header);
-    let (hit, seen) = crate::site::refusal_matches(root, output, site, |header| {
-        is_proof(header) == wants_proof && !adapters::is_solver_limit(header)
-    });
-    let label = |b: RefusedBy| match b {
-        RefusedBy::Proof => "verification",
-        RefusedBy::Compiler => "the compiler",
-    };
-    if hit {
-        return match (want, by == want) {
-            (_, true) => killed,
-            (RefusedBy::Proof, false) => (
-                Outcome::KilledByProof,
-                Some("proof failure at the site".into()),
-            ),
-            (RefusedBy::Compiler, false) => (
-                Outcome::KilledByCompiler,
-                Some("compile error at the site".into()),
-            ),
-        };
-    }
-    if wants_proof {
-        if let Some(why) = solver_limit_at(root, output, site) {
-            return (Outcome::Timeout, Some(why));
-        }
-    }
-    let (other, _) =
-        crate::site::refusal_matches(root, output, site, |header| is_proof(header) != wants_proof);
-    let at = if seen.is_empty() {
-        "no located error".to_owned()
-    } else {
-        seen.join(", ")
-    };
-    let why = if other {
-        let got = if wants_proof {
-            RefusedBy::Compiler
-        } else {
-            RefusedBy::Proof
-        };
-        format!(
-            "expected a refusal by {} in {site}; refused by {} ({at})",
-            label(want),
-            label(got)
-        )
-    } else {
-        format!("expected a refusal in {site}; refused at {at}")
-    };
-    (Outcome::KilledElsewhere, Some(why))
-}
-
-/// The diagnostic of a run whose only errors are the solver's limit.
-const NO_VERDICT: &str =
-    "the solver's limit (rlimit) was reached and nothing was refused: no verdict";
-
-/// Why a run gives no verdict on `site`: Verus ran into the solver's limit in
-/// that function. `None` when it did not.
-fn solver_limit_at(
-    root: &std::path::Path,
-    output: &str,
-    site: &crate::site::Site,
-) -> Option<String> {
-    let (limit, _) = crate::site::refusal_matches(root, output, site, adapters::is_solver_limit);
-    limit.then(|| {
-        format!("the solver's limit (rlimit) was reached in {site}: no verdict, neither proved nor refused")
-    })
-}
-
-/// Whether every error of `output` is the solver's limit, and there is one: the
-/// run refused nothing. Read from the headers, since the limit may be printed
-/// without a location; cargo's and rustc's closing lines name no error.
-fn only_solver_limits(output: &str) -> bool {
-    let mut errors = output
-        .lines()
-        .map(str::trim_start)
-        .filter(|line| line.starts_with("error:") || line.starts_with("error["))
-        .filter(|line| {
-            !line.starts_with("error: could not compile")
-                && !line.starts_with("error: aborting due to")
-        })
-        .peekable();
-    errors.peek().is_some() && errors.all(adapters::is_solver_limit)
-}
-
-/// The site a manual Verus mutant must fail at (`expect`), if it has one.
-fn manual_site(mutant: &Mutant) -> Option<crate::site::Site> {
-    let manual_verus =
-        mutant.campaign == Campaign::Manual && mutant.oracle.kind == OracleKind::Verus;
-    manual_verus
-        .then_some(mutant.oracle.expected_pattern.as_deref())
-        .flatten()
-        .and_then(crate::site::Site::parse)
-}
-
-/// A manual Verus mutant with an expected site is killed only by a failed
-/// proof obligation located in that function. A proof failure only in other
-/// functions is `KilledElsewhere` (the check the mutant targets may be dead
-/// while another one happens to fail); the solver's limit reached there is
-/// `Timeout` (no verdict); a compile error is `Invalid` (the mutant tests
-/// nothing); a passing build is `Survived`.
-fn classify_at_site(
-    root: &std::path::Path,
-    output: &str,
-    site: &crate::site::Site,
-) -> (Outcome, Option<String>) {
-    let Some(kind) = adapters::proof_failure(output) else {
-        return if adapters::looks_invalid(output) || source_error(output).is_some() {
-            (Outcome::Invalid, first_error(output))
-        } else {
-            (Outcome::InfrastructureFailure, first_error(output))
-        };
-    };
-    // Once Verus reports failed obligations, every located error is a proof
-    // failure, listed diagnostic or not (`by(compute)`), or the solver's limit.
-    let verified = adapters::verified_with_errors(output);
-    let (hit, seen) = crate::site::refusal_matches(root, output, site, |header| {
-        (verified || adapters::is_proof_error(header)) && !adapters::is_solver_limit(header)
-    });
-    if hit {
-        return (Outcome::KilledByProof, Some(kind.into()));
-    }
-    if let Some(why) = solver_limit_at(root, output, site) {
-        return (Outcome::Timeout, Some(why));
-    }
-    let at = if seen.is_empty() {
-        "no located error".to_owned()
-    } else {
-        seen.join(", ")
-    };
-    (
-        Outcome::KilledElsewhere,
-        Some(format!(
-            "expected a proof failure in {site}; failed at {at}"
-        )),
-    )
-}
-
 /// The first `error` diagnostic whose primary span (the ` --> ` line after
 /// it) is in a `.rs` file: the compiler rejected the source. Cargo and tool
 /// errors (unknown features, manifests, missing commands) carry no source
@@ -1219,13 +909,6 @@ pub(crate) fn passed_test_count(output: &str) -> usize {
             rest.split_once(" passed")?.0.parse::<usize>().ok()
         })
         .sum()
-}
-
-pub(crate) fn first_error(output: &str) -> Option<String> {
-    output
-        .lines()
-        .find(|line| line.trim_start().starts_with("error"))
-        .map(str::to_owned)
 }
 
 /// At most `bytes` of `text` from its first line that starts with `error`,
@@ -1263,12 +946,35 @@ fn tail(text: &str, bytes: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{
-        baseline, bind_paths, classify, command_for, error_excerpt, expand, passed_test_count,
-        site_module,
+        baseline, bind_paths, command_for, error_excerpt, expand, passed_test_count, site_module,
     };
     use crate::config::{PlantedFeaturesConfig, VerificationConfig};
-    use crate::model::{Campaign, Mutant, OracleKind, OracleSpec, Outcome};
-    use std::path::PathBuf;
+    use crate::model::{Campaign, Class, Mutant, OracleKind, OracleSpec, Outcome};
+    use crate::reading::{End, Reading};
+    use crate::verdict::Finding;
+    use std::path::{Path, PathBuf};
+
+    /// The verdict on `m` of a run in `root` that ended with `code` and printed `output`.
+    fn found(root: &Path, m: &Mutant, code: Option<i32>, timed_out: bool, output: &str) -> Finding {
+        let (reading, output) = crate::reading::read(code, timed_out, output, &[]);
+        crate::verdict::classify(root, m, &reading, &output)
+    }
+
+    fn classify(
+        root: &Path,
+        m: &Mutant,
+        code: Option<i32>,
+        timed_out: bool,
+        output: &str,
+    ) -> (Outcome, Option<String>) {
+        let found = found(root, m, code, timed_out, output);
+        (found.outcome, found.why)
+    }
+
+    /// `output`, then Verus's line for a crate with one error.
+    fn counted(output: &str) -> String {
+        format!("{output}\nverification results:: 3 verified, 1 errors\n")
+    }
 
     fn mutant(kind: OracleKind) -> Mutant {
         Mutant {
@@ -1295,6 +1001,7 @@ mod tests {
                 command: Vec::new(),
                 expected_pattern: None,
                 refused_by: None,
+                obligation: None,
                 invalid_pattern: None,
                 required_test_count: None,
                 site_module: None,
@@ -1309,7 +1016,7 @@ mod tests {
             &mutant(OracleKind::Verus),
             Some(101),
             false,
-            "error: postcondition not satisfied",
+            &counted("error: postcondition not satisfied"),
         );
         assert_eq!(proof.0, Outcome::KilledByProof);
         let test = classify(
@@ -1381,12 +1088,8 @@ mod tests {
         assert_eq!(
             outcome(
                 Some(1),
-                "error: postcondition not satisfied\n --> app/src/lib.rs:3:5\n"
+                &counted("error: postcondition not satisfied\n --> app/src/lib.rs:3:5\n")
             ),
-            Outcome::KilledByProof
-        );
-        assert_eq!(
-            outcome(Some(1), "verification results:: 9 verified, 2 errors\n"),
             Outcome::KilledByProof
         );
         // The compiler rejects the source: a rustc type or ownership error,
@@ -1419,6 +1122,10 @@ mod tests {
             "error: unused manifest key\n --> app/Cargo.toml:7:1",
             "error: failed\n --> app/src/lib.rs",
             "",
+            // Verus counted errors and printed none.
+            "verification results:: 9 verified, 2 errors\n",
+            // Cut off before Verus counted.
+            "error: postcondition not satisfied\n --> app/src/lib.rs:3:5\n",
         ] {
             assert_eq!(
                 outcome(Some(101), infra),
@@ -1486,7 +1193,11 @@ mod tests {
         for said in limits {
             let limit = |line: usize| at(line).replace("assertion failed", said);
             assert_eq!(run(&limit(2)).0, Outcome::Timeout, "at the site: {said}");
-            assert_eq!(run(&limit(6)).0, Outcome::KilledElsewhere, "{said}");
+            assert_eq!(
+                run(&limit(6)).0,
+                Outcome::Timeout,
+                "nothing was refused: {said}"
+            );
             let beside = format!("{}{}", limit(6), at(2));
             assert_eq!(
                 run(&beside).0,
@@ -1646,8 +1357,8 @@ mod tests {
         );
         assert_eq!(
             run(&m, &rlimit.replace(":2:5", ":6:5")).0,
-            Outcome::KilledElsewhere,
-            "a limit in another function"
+            Outcome::Timeout,
+            "a limit in another function refuses nothing"
         );
         let zero = "verification results:: 0 verified, 0 errors\n";
         assert_eq!(run(&m, zero).0, Outcome::InfrastructureFailure);
@@ -1729,20 +1440,20 @@ mod tests {
                 &mutant(OracleKind::Verus),
                 Some(101),
                 false,
-                text,
+                &counted(text),
             );
             assert_eq!(result.0, Outcome::KilledByProof, "{text}");
         }
-        // An unrecognized diagnostic is still a kill once the verification
-        // summary reports errors, because type checking already succeeded.
-        let result = classify(
+        // An unknown diagnostic is no kill, though Verus counted it.
+        let result = found(
             std::path::Path::new("."),
             &mutant(OracleKind::Verus),
             Some(101),
             false,
             "error: some future diagnostic\nverification results:: 3 verified, 1 errors",
         );
-        assert_eq!(result.0, Outcome::KilledByProof);
+        assert_eq!(result.class, Class::UnknownDiagnostic);
+        assert_eq!(result.outcome, Outcome::InfrastructureFailure);
         let result = classify(
             std::path::Path::new("."),
             &mutant(OracleKind::Verus),
@@ -1759,7 +1470,7 @@ mod tests {
     #[test]
     fn a_later_failing_summary_line_is_a_proof_kill() {
         let output = "verification results:: 2045 verified, 0 errors\n\
-                      error: some future diagnostic\n\
+                      error: assertion failed\n\
                       verification results:: 3 verified, 1 errors\n\
                       error: could not compile `app` (lib) due to 1 previous error";
         let result = classify(
@@ -2013,7 +1724,13 @@ mod tests {
     }
 
     fn verdict(p: &(Mutant, usize, (usize, usize)), out: &str) -> Outcome {
-        super::classify_vacuity(&p.0, p.1, p.2, false, out).0
+        probed(p, false, out).outcome
+    }
+
+    fn probed(p: &(Mutant, usize, (usize, usize)), timed_out: bool, out: &str) -> Finding {
+        let code = i32::from(out.contains("error: "));
+        let (reading, out) = crate::reading::read(Some(code), timed_out, out, &[]);
+        crate::verdict::vacuity(&p.0, p.1, p.2, &reading, &out)
     }
 
     #[test]
@@ -2062,17 +1779,24 @@ mod tests {
         );
         assert_eq!(verdict(&c, &small), Outcome::Vacuous);
         // the whole run timing out leaves every probe unknown
-        assert_eq!(
-            super::classify_vacuity(&a.0, a.1, a.2, true, "").0,
-            Outcome::Timeout
-        );
+        assert_eq!(probed(&a, true, "").outcome, Outcome::Timeout);
     }
 
     /// The second answer counts only when it is a verdict.
     #[test]
     fn a_probe_asked_again_keeps_its_timeout_without_a_verdict() {
-        let run = |outcome, diagnostic: &str| super::Execution {
-            outcome,
+        let run = |class: Class, end: End, diagnostic: &str| super::Execution {
+            outcome: class.outcome(),
+            class,
+            evidence: None,
+            reading: Reading {
+                end,
+                errors: Vec::new(),
+                counts: vec![crate::model::Counts {
+                    verified: 1,
+                    errors: 1,
+                }],
+            },
             command: Vec::new(),
             returncode: Some(1),
             elapsed_seconds: 1.0,
@@ -2082,26 +1806,29 @@ mod tests {
         };
         let limit = || {
             run(
-                Outcome::Timeout,
+                Class::Inconclusive,
+                End::Judged,
                 "Resource limit (rlimit) exceeded at line 3",
             )
         };
         assert!(super::ran_into_rlimit(&limit()));
         assert!(!super::ran_into_rlimit(&run(
-            Outcome::Timeout,
+            Class::Inconclusive,
+            End::TimedOut,
             "oracle timed out"
         )));
-        for verdict in [Outcome::KilledByProof, Outcome::Vacuous] {
-            let got = super::asked_again(limit(), run(verdict.clone(), "said"), "retry");
-            assert_eq!(got.outcome, verdict);
+        for verdict in [Class::RefusedByProof, Class::Vacuous] {
+            let got = super::asked_again(limit(), run(verdict, End::Judged, "said"), "retry");
+            assert_eq!(got.class, verdict);
             assert!(got.diagnostic.unwrap().starts_with("said (retry"));
         }
         for none in [
-            Outcome::Timeout,
-            Outcome::KilledElsewhere,
-            Outcome::InfrastructureFailure,
+            Class::Inconclusive,
+            Class::RefusedElsewhere,
+            Class::Crashed,
+            Class::UnknownDiagnostic,
         ] {
-            let got = super::asked_again(limit(), run(none, "x"), "retry");
+            let got = super::asked_again(limit(), run(none, End::Judged, "x"), "retry");
             assert_eq!((got.outcome, got.elapsed_seconds), (Outcome::Timeout, 2.0));
         }
     }
@@ -2130,7 +1857,7 @@ mod tests {
             command: vec![
                 "sh".into(),
                 "-c".into(),
-                "if [ {package} = bad ]; then echo 'error: postcondition not satisfied'; exit 1; fi; \
+                "if [ {package} = bad ]; then echo 'error: postcondition not satisfied'; echo 'verification results:: 1 verified, 1 errors'; exit 1; fi; \
                  echo 'verification results:: 1 verified, 0 errors'"
                     .into(),
             ],
@@ -2175,6 +1902,7 @@ mod tests {
             &OracleKind::Verus,
             None,
             &log,
+            "p",
         )
         .unwrap_err()
         .to_string();
@@ -2208,6 +1936,7 @@ mod tests {
             &OracleKind::Verus,
             None,
             &log,
+            "p",
         )
         .unwrap();
         assert!(std::fs::read_to_string(&log)

@@ -105,53 +105,137 @@ impl std::fmt::Display for Site {
 /// Other notes and secondary spans are not locations of the error (a Verus
 /// note can point at a callee's ensures).
 pub fn error_spans(output: &str) -> Vec<(String, String, usize)> {
-    let each = errors(output).into_iter().flat_map(|(header, spans)| {
-        let named = move |(file, row)| (header.clone(), file, row);
-        spans.into_iter().map(named)
+    let each = errors(output).into_iter().flat_map(|report| {
+        let named = move |(file, row)| (report.header.clone(), file, row);
+        report.spans.into_iter().map(named)
     });
     each.collect()
 }
 
-/// Every `error` diagnostic of `output`, in its order: the header line, and its locations as [`error_spans`] has them (none, for one
-/// that names no `.rs` file).
-pub fn errors(output: &str) -> Vec<(String, Vec<(String, usize)>)> {
+/// One `error` diagnostic.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// Its first line, `error: ..` or `error[E..]: ..`.
+    pub header: String,
+    /// Its primary location: file, line and column; `None` without one in a `.rs` file.
+    pub at: Option<(String, usize, usize)>,
+    /// Its locations as [`error_spans`] has them, the primary one first.
+    pub spans: Vec<(String, usize)>,
+    /// All of it as the compiler prints it.
+    pub text: String,
+}
+
+/// Every `error` diagnostic of `output`, in its order.
+pub fn errors(output: &str) -> Vec<Report> {
     let lines: Vec<&str> = output.lines().map(str::trim_start).collect();
-    let location = |i: usize| -> Option<(String, usize)> {
+    let location = |i: usize| -> Option<(String, usize, usize)> {
         let span = lines.get(i)?.strip_prefix("--> ")?;
         let mut parts = span.trim_end().rsplitn(3, ':');
-        let (Some(_column), Some(row), Some(file)) = (parts.next(), parts.next(), parts.next())
+        let (Some(column), Some(row), Some(file)) = (parts.next(), parts.next(), parts.next())
         else {
             return None;
         };
-        match (file.ends_with(".rs"), row.parse::<usize>()) {
-            (true, Ok(row)) => Some((file.to_owned(), row)),
+        match (file.ends_with(".rs"), row.parse(), column.parse()) {
+            (true, Ok(row), Ok(column)) => Some((file.to_owned(), row, column)),
             _ => None,
         }
     };
+    let line = |(file, row, _): (String, usize, usize)| (file, row);
     let mut found = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        if !(line.starts_with("error:") || line.starts_with("error[")) {
+    for (i, header) in lines.iter().enumerate() {
+        if !(header.starts_with("error:") || header.starts_with("error[")) {
             continue;
         }
-        let mut spans: Vec<(String, usize)> = location(i + 1).into_iter().collect();
+        let at = location(i + 1);
+        let mut spans: Vec<(String, usize)> = at.clone().map(line).into_iter().collect();
         let after = lines.iter().skip(i + 1);
         let len =
             after.take_while(|next| !(next.starts_with("error") || next.starts_with("warning")));
         let report = &lines[i + 1..i + 1 + len.count()];
-        if line.contains("postcondition not satisfied") {
+        if header.contains("postcondition not satisfied") {
             spans.extend(ends(report));
         }
-        for (j, next) in lines.iter().enumerate().skip(i + 1) {
-            if next.starts_with("error") || next.starts_with("warning") {
-                break;
-            }
+        for (j, next) in report.iter().enumerate() {
             if next.starts_with("note: inside `") {
-                spans.extend(location(j + 1));
+                spans.extend(location(i + 1 + j + 1).map(line));
             }
         }
-        found.push((line.to_string(), spans));
+        // One diagnostic holds no empty line: what follows one is another note.
+        let own = report.iter().take_while(|line| !line.is_empty());
+        let text: Vec<&str> = std::iter::once(header).chain(own).copied().collect();
+        found.push(Report {
+            header: header.to_string(),
+            at,
+            spans,
+            text: text.join("\n"),
+        });
     }
     found
+}
+
+/// The diagnostic that the compiler wrote as the JSON object `message` (rustc's `--error-format=json`, which cargo passes on in
+/// a `compiler-message`); `None` for one that is no error.
+pub fn from_json(message: &serde_json::Value) -> Option<Report> {
+    let word = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+    let level = word(&message["level"]);
+    if !level.starts_with("error") {
+        return None;
+    }
+    let said = word(&message["message"]);
+    let first = said.lines().next().unwrap_or_default();
+    let header = match message["code"]["code"].as_str() {
+        Some(code) => format!("{level}[{code}]: {first}"),
+        None => format!("{level}: {first}"),
+    };
+    let spans = |message: &serde_json::Value| -> Vec<(bool, String, (String, usize, usize))> {
+        let number = |value: &serde_json::Value| usize::try_from(value.as_u64()?).ok();
+        let each = message["spans"].as_array().into_iter().flatten();
+        each.filter_map(|span| {
+            let file = word(&span["file_name"]);
+            let place = (number(&span["line_start"])?, number(&span["column_start"])?);
+            let end = number(&span["line_end"])?;
+            let label = word(&span["label"]);
+            // An exit is where the span ends, as the text has it: the label stands below its last line.
+            let row = if is_exit(&label) { end } else { place.0 };
+            let primary = span["is_primary"].as_bool()?;
+            file.ends_with(".rs")
+                .then_some((primary, label, (file, row, place.1)))
+        })
+        .collect()
+    };
+    let own = spans(message);
+    let at = own.iter().find(|(primary, ..)| *primary);
+    let at = at.map(|(_, _, place)| place.clone());
+    let line = |(file, row, _): &(String, usize, usize)| (file.clone(), *row);
+    let mut lines: Vec<(String, usize)> = at.iter().map(line).collect();
+    if header.contains("postcondition not satisfied") {
+        let exits = own.iter().filter(|(_, label, _)| is_exit(label));
+        lines.extend(exits.map(|(_, _, place)| line(place)));
+    }
+    for child in message["children"].as_array().into_iter().flatten() {
+        if word(&child["message"]).starts_with("inside `") {
+            lines.extend(spans(child).first().map(|(_, _, place)| line(place)));
+        }
+    }
+    Some(Report {
+        header,
+        at,
+        spans: lines,
+        text: word(&message["rendered"]).trim_end().to_owned(),
+    })
+}
+
+/// Whether a label says that a body ends here without its promise.
+fn is_exit(label: &str) -> bool {
+    label.ends_with("at the end of the function body") || label.ends_with("at this exit")
+}
+
+/// The function around `line` of `file`, read under `root`: `name` or `Type::method`.
+pub fn function_at(root: &Path, file: &str, line: usize) -> Option<String> {
+    let source = std::fs::read_to_string(root.join(file)).ok()?;
+    let fns = functions(&source)?;
+    let function = innermost(&fns, line)?;
+    Some(function.qualified.clone().unwrap_or(function.name.clone()))
 }
 
 /// The place in `sites` of the one site that an error with the locations `spans` ([`errors`]) lies at. Where a body broke its promise, the exits of that body
@@ -226,9 +310,7 @@ fn ends<'a>(report: &'a [&'a str]) -> impl Iterator<Item = (String, usize)> + 'a
             row = number.trim_end().parse::<usize>().ok().or(row);
         }
         // A label's row has no number: the same words behind one are the source's own.
-        let exit = line.starts_with('|')
-            && (line.ends_with("at the end of the function body")
-                || line.ends_with("at this exit"));
+        let exit = line.starts_with('|') && is_exit(line);
         match (exit, file, row) {
             (true, Some(file), Some(row)) => Some((file.to_owned(), row)),
             _ => None,
@@ -255,15 +337,32 @@ pub fn refusal_matches(
     expected: &Site,
     kind: impl Fn(&str) -> bool,
 ) -> (bool, Vec<String>) {
+    matches(root, &errors(output), expected, |report| {
+        kind(&report.header)
+    })
+}
+
+/// [`refusal_matches`] of the diagnostics `reports`, each accepted by itself.
+pub fn matches(
+    root: &Path,
+    reports: &[Report],
+    expected: &Site,
+    accepts: impl Fn(&Report) -> bool,
+) -> (bool, Vec<String>) {
     let mut seen = Vec::new();
     let mut hit = false;
-    for (header, file, line) in error_spans(output) {
-        let fns = std::fs::read_to_string(root.join(&file))
+    let spans = reports
+        .iter()
+        .flat_map(|report| report.spans.iter().map(move |span| (report, span)));
+    for (report, (file, line)) in spans {
+        let line = *line;
+        let fns = std::fs::read_to_string(root.join(file))
             .ok()
             .and_then(|source| functions(&source));
         let function = fns.as_deref().and_then(|fns| innermost(fns, line));
-        let at_file = file == expected.file || file.ends_with(&format!("/{}", expected.file));
-        hit |= at_file && kind(&header) && function.is_some_and(|f| expected.names(f));
+        hit |= is_file(file, expected)
+            && accepts(report)
+            && function.is_some_and(|f| expected.names(f));
         let shown = function.map(|f| f.qualified.clone().unwrap_or_else(|| f.name.clone()));
         seen.push(format!(
             "{file}:{line} in fn {}",
