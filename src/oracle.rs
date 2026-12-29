@@ -357,7 +357,7 @@ pub fn compile(
         Front::Plain => &["cargo", "rustc", "--profile", "check"],
         Front::Ghost => &["cargo", "verus", "focus"],
     };
-    let mut command: Vec<&str> = [begin, &["--lib", "-p", package, "--"]].concat();
+    let mut command: Vec<&str> = [begin, &["-p", package, "--lib", "--"]].concat();
     if front == Front::Ghost {
         command.push("--no-verify");
     }
@@ -400,10 +400,12 @@ pub fn warm(
         Front::Plain => &["cargo", "check"],
         Front::Ghost => &["cargo", "verus", "focus"],
     };
-    let mut command = [begin, &["--lib", "--keep-going"]].concat();
+    // `cargo verus` takes `-p` before the options that are cargo's alone.
+    let mut command = begin.to_vec();
     for package in packages {
         command.extend(["-p", *package]);
     }
+    command.extend(["--lib", "--keep-going"]);
     if front == Front::Ghost {
         command.extend(["--", "--no-verify"]);
     }
