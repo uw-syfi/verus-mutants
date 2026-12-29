@@ -23,7 +23,7 @@ use crate::model::{
     RunSummary, Verdict,
 };
 use crate::modules::Mounts;
-use crate::oracle;
+use crate::oracle::{self, Front};
 use crate::parallel;
 use crate::plain;
 use crate::planted;
@@ -150,11 +150,12 @@ fn retain_packages(mutants: &mut Vec<Mutant>, root: &Path, selected: &[String]) 
 }
 
 /// `compile`: the controls kept outside the source, of `selected` packages (all when empty) and `ids` (all when empty).
-/// `answered`: the file that gets each one's id as soon as it is judged.
+/// `answered`: the file that gets each one's id as soon as it is judged. `front`: who reads the planted code.
 pub fn compile(
     manifest: &Path,
     selected: &[String],
     ids: &[String],
+    front: Front,
     answered: Option<&Path>,
 ) -> Result<()> {
     let started = Instant::now();
@@ -191,6 +192,7 @@ pub fn compile(
         &packages,
         &controls,
         &unverified,
+        front,
         timeout,
         &mut |control| {
             if let Some(file) = &mut said {
@@ -202,8 +204,12 @@ pub fn compile(
     for (id, why) in &report.broken {
         println!("\n{id}: {why}");
     }
+    let by = match front {
+        Front::Plain => "plain cargo",
+        Front::Ghost => "Verus without its proofs",
+    };
     println!(
-        "\nplain cargo: {} of {} control(s) kept outside the source broken ({} refused by the compiler, {} package(s), \
+        "\n{by}: {} of {} control(s) kept outside the source broken ({} refused by the compiler, {} package(s), \
          {} build(s), {:.1} s)",
         report.broken.len(),
         report.controls,
@@ -214,7 +220,7 @@ pub fn compile(
     );
     anyhow::ensure!(
         report.broken.is_empty(),
-        "{} control(s) are broken under plain cargo",
+        "{} control(s) are broken under {by}",
         report.broken.len()
     );
     Ok(())

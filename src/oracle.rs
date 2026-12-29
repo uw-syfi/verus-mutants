@@ -325,30 +325,34 @@ pub enum Compiled {
 /// planted code never stands where a plain `cargo check` looks for its own result.
 const COMPILE_CFG: &str = "verus_mutants_compile";
 
-/// Checks the library of `package` under `source` with plain cargo. Lints are no refusals: code that only ghost code reads
+/// Who reads the planted code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Front {
+    /// Plain cargo: ghost code is erased.
+    Plain,
+    /// Verus without its proofs (`--no-verify`): names, types and modes of ghost code too. The crates below are built, not verified.
+    Ghost,
+}
+
+/// Checks the library of `package` under `source` with `front`. Lints are no refusals: code that only ghost code reads
 /// is unused once that is erased.
 pub fn compile(
     source: &std::path::Path,
     target: &std::path::Path,
     package: &str,
+    front: Front,
     timeout_seconds: u64,
 ) -> Result<Compiled> {
-    let command: Vec<String> = [
-        "cargo",
-        "rustc",
-        "--profile",
-        "check",
-        "--lib",
-        "-p",
-        package,
-        "--",
-        "--cap-lints",
-        "warn",
-        "--cfg",
-        COMPILE_CFG,
-    ]
-    .map(str::to_owned)
-    .into();
+    let begin: &[&str] = match front {
+        Front::Plain => &["cargo", "rustc", "--profile", "check"],
+        Front::Ghost => &["cargo", "verus", "focus"],
+    };
+    let mut command: Vec<&str> = [begin, &["--lib", "-p", package, "--"]].concat();
+    if front == Front::Ghost {
+        command.push("--no-verify");
+    }
+    command.extend(["--cap-lints", "warn", "--cfg", COMPILE_CFG]);
+    let command: Vec<String> = command.into_iter().map(str::to_owned).collect();
     let raw = run_process(source, target, &command, timeout_seconds)?;
     let end = || tail(&raw.output, 4000).to_owned();
     Ok(match raw.returncode {
@@ -376,14 +380,21 @@ pub fn warm(
     source: &std::path::Path,
     target: &std::path::Path,
     packages: &[&str],
+    front: Front,
     timeout_seconds: u64,
 ) -> Result<()> {
-    let mut command: Vec<String> = ["cargo", "check", "--lib", "--keep-going"]
-        .map(str::to_owned)
-        .into();
+    let begin: &[&str] = match front {
+        Front::Plain => &["cargo", "check"],
+        Front::Ghost => &["cargo", "verus", "focus"],
+    };
+    let mut command = [begin, &["--lib", "--keep-going"]].concat();
     for package in packages {
-        command.extend(["-p".to_owned(), (*package).to_owned()]);
+        command.extend(["-p", *package]);
     }
+    if front == Front::Ghost {
+        command.extend(["--", "--no-verify"]);
+    }
+    let command: Vec<String> = command.into_iter().map(str::to_owned).collect();
     run_process(source, target, &command, timeout_seconds).map(|_| ())
 }
 

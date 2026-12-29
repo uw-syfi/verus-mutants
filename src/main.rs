@@ -118,6 +118,10 @@ struct CompileArgs {
     /// Only this control. May be repeated. One that the source holds behind the cfg is an error.
     #[arg(long = "mutant", value_name = "ID")]
     mutants: Vec<String>,
+    /// Let Verus read the planted code, without its proofs (`cargo verus focus -- --no-verify`): a name that is gone from a proof block or a
+    /// spec function is seen too. Needs `cargo verus`.
+    #[arg(long)]
+    ghost: bool,
     /// Write the id of each control here as soon as a build has judged it, one a line: when a clock stops the run, the others have
     /// no answer.
     #[arg(long, value_name = "FILE")]
@@ -409,6 +413,11 @@ fn run(cli: Cli) -> Result<()> {
             &args.manifest_path,
             &args.packages,
             &args.mutants,
+            if args.ghost {
+                oracle::Front::Ghost
+            } else {
+                oracle::Front::Plain
+            },
             args.answered.as_deref(),
         ),
         Command::Plain(args) => runner::plain(runner::PlainOptions {

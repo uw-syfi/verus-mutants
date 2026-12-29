@@ -14,6 +14,9 @@
 //! compiler refuses is always planted alone. Each line says the seconds of its build, so a run that is stopped has said where its time
 //! went.
 //!
+//! With [`Front::Ghost`] Verus reads the planted code, and proves nothing: a name that is gone from a proof block or a spec function is
+//! seen too, and a control that the compiler has to refuse has to be refused here.
+//!
 //! The first build of a package waits for every crate below it. So with several packages all of them are built once as they are, together,
 //! before any fault is planted ([`oracle::warm`]). They are asked in the order in which their controls come.
 
@@ -28,7 +31,7 @@ use crate::cargo::WorkspacePackage;
 use crate::edits;
 use crate::materialize;
 use crate::model::{Edit, Mutant, RefusedBy};
-use crate::oracle::{self, Compiled};
+use crate::oracle::{self, Compiled, Front};
 use crate::planted;
 use crate::site::{self, Site};
 
@@ -56,6 +59,7 @@ pub fn check(
     packages: &[WorkspacePackage],
     controls: &[Mutant],
     unverified: &BTreeSet<String>,
+    front: Front,
     timeout_seconds: u64,
     answered: &mut dyn FnMut(&Mutant) -> Result<()>,
 ) -> Result<Report> {
@@ -85,7 +89,7 @@ pub fn check(
     let copy = materialize::Copy::of(root, target)?;
     if order.len() > 1 {
         let start = Instant::now();
-        oracle::warm(copy.path(), target, &order, timeout_seconds)?;
+        oracle::warm(copy.path(), target, &order, front, timeout_seconds)?;
         println!(
             "first   {} packages together as they are ({:.1} s)",
             order.len(),
@@ -99,7 +103,13 @@ pub fn check(
         let mut parts: Vec<Vec<&Mutant>> = builds.into_iter().rev().collect();
         while let Some(part) = parts.pop() {
             let together: Vec<Edit> = part.iter().flat_map(|c| c.edits.clone()).collect();
-            let unverified = unverified.contains(package);
+            // Nothing but this build refuses it then.
+            let last = match front {
+                Front::Ghost => Some("Verus takes it too"),
+                Front::Plain => unverified
+                    .contains(package)
+                    .then_some("Verus checks nothing there (`verify = false`)"),
+            };
             let start = Instant::now();
             // The controls that hold an error, and none of them is surely its maker, by their places in `part`.
             let mut doubted = BTreeSet::new();
@@ -107,10 +117,10 @@ pub fn check(
             let found = match edits::plant(&together, |file| planted::read(root, file)) {
                 Ok(planted) => copy.with(&planted, |source| {
                     report.runs += 1;
-                    let built = oracle::compile(source, target, package, timeout_seconds)?;
+                    let built = oracle::compile(source, target, package, front, timeout_seconds)?;
                     Ok(match (part.as_slice(), built) {
                         ([control], built) => Some(
-                            broken(source, control, unverified, built)
+                            broken(source, control, last, built)
                                 .map(|why| (0, why))
                                 .into_iter()
                                 .collect::<Vec<_>>(),
@@ -122,7 +132,7 @@ pub fn check(
                             doubted = held;
                             let named = own.into_iter().filter_map(|(at, text)| {
                                 let refused = Compiled::Refused(text);
-                                Some((at, broken(source, part[at], unverified, refused)?))
+                                Some((at, broken(source, part[at], last, refused)?))
                             });
                             Some(named.collect::<Vec<_>>()).filter(|named| !named.is_empty())
                         }
@@ -388,15 +398,18 @@ fn by_compiler(control: &Mutant) -> bool {
 }
 
 /// Why the build of `control` alone, planted under `source`, shows it broken.
-fn broken(source: &Path, control: &Mutant, unverified: bool, built: Compiled) -> Option<String> {
+/// `last`: why no later check refuses one that compiles.
+fn broken(source: &Path, control: &Mutant, last: Option<&str>, built: Compiled) -> Option<String> {
     let site = control.oracle.expected_pattern.as_deref();
     let shown = site.unwrap_or("(no site)");
     let output = match built {
-        Compiled::Clean if by_compiler(control) && unverified => {
-            return Some(format!(
-                "it compiles, and Verus checks nothing in {} (`verify = false`), so nothing refuses it in {shown}",
-                control.package
-            ))
+        Compiled::Clean if by_compiler(control) => {
+            return last.map(|last| {
+                format!(
+                    "it compiles in {}, and {last}, so nothing refuses it in {shown}",
+                    control.package
+                )
+            })
         }
         Compiled::Clean => return None,
         Compiled::Unknown(why) => return Some(why),
