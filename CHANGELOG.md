@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.5
+
+- `compile --ghost`: Verus reads the planted code, without its proofs. A name that a refactor took away inside a proof block, a contract or a spec function is found in one build a package; before, only `run` saw it,
+  when it asked that control.
+
 ## 0.20.4
 
 - `compile` of several packages builds them once as they are, all together, before it plants anything: the crates below them are built side by side, not one package's after another's. The packages are asked in the

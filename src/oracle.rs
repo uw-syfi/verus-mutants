@@ -325,30 +325,44 @@ pub enum Compiled {
 /// planted code never stands where a plain `cargo check` looks for its own result.
 const COMPILE_CFG: &str = "verus_mutants_compile";
 
-/// Checks the library of `package` under `source` with plain cargo. Lints are no refusals: code that only ghost code reads
+/// Who reads the planted code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Front {
+    /// Plain cargo: ghost code is erased.
+    Plain,
+    /// Verus without its proofs (`--no-verify`): names, types and modes of ghost code too. The crates below are built, not verified.
+    Ghost,
+}
+
+/// How planted code is built: who reads it, and how long one build may take.
+#[derive(Debug, Clone, Copy)]
+pub struct Build {
+    pub front: Front,
+    pub timeout_seconds: u64,
+}
+
+/// Checks the library of `package` under `source` as `build` says. Lints are no refusals: code that only ghost code reads
 /// is unused once that is erased.
 pub fn compile(
     source: &std::path::Path,
     target: &std::path::Path,
     package: &str,
-    timeout_seconds: u64,
+    build: Build,
 ) -> Result<Compiled> {
-    let command: Vec<String> = [
-        "cargo",
-        "rustc",
-        "--profile",
-        "check",
-        "--lib",
-        "-p",
-        package,
-        "--",
-        "--cap-lints",
-        "warn",
-        "--cfg",
-        COMPILE_CFG,
-    ]
-    .map(str::to_owned)
-    .into();
+    let Build {
+        front,
+        timeout_seconds,
+    } = build;
+    let begin: &[&str] = match front {
+        Front::Plain => &["cargo", "rustc", "--profile", "check"],
+        Front::Ghost => &["cargo", "verus", "focus"],
+    };
+    let mut command: Vec<&str> = [begin, &["-p", package, "--lib", "--"]].concat();
+    if front == Front::Ghost {
+        command.push("--no-verify");
+    }
+    command.extend(["--cap-lints", "warn", "--cfg", COMPILE_CFG]);
+    let command: Vec<String> = command.into_iter().map(str::to_owned).collect();
     let raw = run_process(source, target, &command, timeout_seconds)?;
     let end = || tail(&raw.output, 4000).to_owned();
     Ok(match raw.returncode {
@@ -376,14 +390,26 @@ pub fn warm(
     source: &std::path::Path,
     target: &std::path::Path,
     packages: &[&str],
-    timeout_seconds: u64,
+    build: Build,
 ) -> Result<()> {
-    let mut command: Vec<String> = ["cargo", "check", "--lib", "--keep-going"]
-        .map(str::to_owned)
-        .into();
+    let Build {
+        front,
+        timeout_seconds,
+    } = build;
+    let begin: &[&str] = match front {
+        Front::Plain => &["cargo", "check"],
+        Front::Ghost => &["cargo", "verus", "focus"],
+    };
+    // `cargo verus` takes `-p` before the options that are cargo's alone.
+    let mut command = begin.to_vec();
     for package in packages {
-        command.extend(["-p".to_owned(), (*package).to_owned()]);
+        command.extend(["-p", *package]);
     }
+    command.extend(["--lib", "--keep-going"]);
+    if front == Front::Ghost {
+        command.extend(["--", "--no-verify"]);
+    }
+    let command: Vec<String> = command.into_iter().map(str::to_owned).collect();
     run_process(source, target, &command, timeout_seconds).map(|_| ())
 }
 

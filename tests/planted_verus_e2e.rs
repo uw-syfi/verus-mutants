@@ -358,3 +358,88 @@ fn a_control_builds_one_crate() {
         assert!(built[0].contains("crate-b "), "{run}: {log}");
     }
 }
+
+/// What `compile` says of the controls `edits` of `crate-a`, each its name, how it is refused, its site, and what is replaced by what in `src/ghost.rs`.
+fn compiled(edits: &[(&str, &str, &str, &str, &str)], args: &[&str]) -> (bool, String) {
+    const GHOST: &str = "use vstd::prelude::*;\nverus! {\npub struct Way { pub steps: nat }\npub open spec fn long(w: Way) -> bool { w.steps > 3 }\n\
+                         pub proof fn all_long(w: Way) requires long(w), ensures w.steps > 2 { }\npub fn go(x: u8) -> (r: u8) ensures r == x {\n    proof { assert(1 + 1 == 2); }\n    x\n}\n}\n";
+    let dir = tempfile::tempdir().unwrap();
+    let (root, target) = (dir.path().join("w"), dir.path().join("target"));
+    workspace(&root, FOCUS);
+    fs::write(root.join("crate-a/src/lib.rs"), "pub mod ghost;\n").unwrap();
+    fs::remove_file(root.join("crate-a/src/site.rs")).unwrap();
+    fs::remove_file(root.join("crate-a/src/imp.rs")).unwrap();
+    fs::write(root.join("crate-a/src/ghost.rs"), GHOST).unwrap();
+    let config =
+        "include = [\"controls.d\"]\n[planted_features]\nprefix = \"mut-\"\nrequire_sites = true\n";
+    fs::write(root.join(".verus-mutants.toml"), config).unwrap();
+    fs::create_dir(root.join("controls.d")).unwrap();
+    for (name, by, site, replace, with) in edits {
+        let table = format!("planted_features.expect.\"PF-crate-a.{name}\"");
+        let entry = format!(
+            "[{table}]\nsite = \"crate-a/src/ghost.rs::{site}\"\nby = \"{by}\"\n[[{table}.edit]]\n\
+             file = \"crate-a/src/ghost.rs\"\nfn = \"{site}\"\nreplace = '{replace}'\nwith = '{with}'\n"
+        );
+        fs::write(
+            root.join(format!("controls.d/PF-crate-a.{name}.toml")),
+            entry,
+        )
+        .unwrap();
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_cargo-verus-mutants"))
+        .args(["verus-mutants", "compile"])
+        .args(args)
+        .current_dir(&root)
+        .env("CARGO_TARGET_DIR", &target)
+        .output()
+        .unwrap();
+    (output.status.success(), text(&output))
+}
+
+#[test]
+#[ignore = "needs cargo verus and VERUS_FIXTURE_VSTD"]
+fn an_old_name_in_ghost_code_is_seen_by_verus_and_not_by_plain_cargo() {
+    let field = ("mut-field", "proof", "long", "w.steps > 3", "w.calls > 3");
+    let old = "all_far(Way { steps: 4 });";
+    let lemma = ("mut-lemma", "proof", "go", "assert(1 + 1 == 2);", old);
+    let good = (
+        "mut-good",
+        "proof",
+        "all_long",
+        "requires long(w)",
+        "requires true",
+    );
+    let (ok, text) = compiled(&[field, lemma, good], &[]);
+    assert!(ok, "plain cargo sees no ghost code: {text}");
+    let (ok, text) = compiled(&[field, lemma, good], &["--ghost"]);
+    assert!(
+        !ok && text.contains("BROKEN  PF-crate-a.mut-field")
+            && text.contains("BROKEN  PF-crate-a.mut-lemma")
+            && text.contains("Verus without its proofs: 2 of 3 control(s)"),
+        "{text}"
+    );
+    // A control that a proof refuses compiles, for no proof is asked.
+    let (ok, text) = compiled(&[good], &["--ghost"]);
+    assert!(ok && text.contains("ok      PF-crate-a.mut-good"), "{text}");
+}
+
+#[test]
+#[ignore = "needs cargo verus and VERUS_FIXTURE_VSTD"]
+fn verus_has_to_refuse_what_the_compiler_must() {
+    let call = "all_long(Way { steps: 4 });";
+    let mode = (
+        "mut-mode",
+        "compiler",
+        "go",
+        "proof { assert(1 + 1 == 2); }",
+        call,
+    );
+    let takes = ("mut-takes", "compiler", "go", "1 + 1 == 2", "1 + 1 == 3");
+    let (ok, text) = compiled(&[mode, takes], &["--ghost"]);
+    assert!(
+        !ok && text.contains("ok      PF-crate-a.mut-mode")
+            && text.contains("BROKEN  PF-crate-a.mut-takes")
+            && text.contains("Verus takes it too"),
+        "{text}"
+    );
+}

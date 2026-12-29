@@ -567,8 +567,9 @@ do not count. The controls of a package are planted together, those whose edits 
 names it at once, unless another control can have made it, and the others are built again without it; where no error names one, they are halved. So each broken
 one is named by itself. One that compiles only beside another one passes here, and is caught by `run`.
 
-This check does not look at everything. Plain cargo erases ghost code, so what is planted inside a proof, a `proof` block or a contract is not
-compiled here: a lemma that was renamed there is seen by `run` alone.
+Plain cargo erases ghost code, so what is planted inside a proof, a `proof` block or a contract is not compiled by it. With `--ghost` Verus reads the
+planted code instead and proves nothing (`cargo verus focus --lib -- --no-verify`): a lemma or a field that was renamed there is seen too, by the same rules, and a control with
+`by = "compiler"` has to be refused, since nothing else comes after it. A crate whose dependencies such a build has built costs one build more.
 
 #### Which build a result belongs to
 
