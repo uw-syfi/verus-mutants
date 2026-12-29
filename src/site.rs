@@ -104,6 +104,7 @@ impl std::fmt::Display for Site {
 /// ([`ends`]): the promise can stand in a trait, and the body in an `impl`.
 /// Other notes and secondary spans are not locations of the error (a Verus
 /// note can point at a callee's ensures).
+#[cfg(test)]
 pub fn error_spans(output: &str) -> Vec<(String, String, usize)> {
     let each = errors(output).into_iter().flat_map(|report| {
         let named = move |(file, row)| (report.header.clone(), file, row);

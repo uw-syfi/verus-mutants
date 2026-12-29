@@ -2903,7 +2903,7 @@ mod tests {
         };
         let mut dependents = Dependents::new();
         dependents.insert("base".into(), vec!["app".into()]);
-        assert_eq!(run(&dependents).unwrap().len(), 2);
+        assert_eq!(run(&dependents).unwrap().0.len(), 2);
         // The same graph read backwards puts `app` first: `base` is then fresh and prints nothing.
         let mut reversed = Dependents::new();
         reversed.insert("app".into(), vec!["base".into()]);
@@ -2953,7 +2953,7 @@ mod tests {
                     .set_modified(old)
                     .unwrap();
             }
-            let results = super::execute_worker(
+            let (results, clean) = super::execute_worker(
                 0,
                 project.path(),
                 one_each(mutants.clone()),
@@ -2964,6 +2964,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(results.len(), 1);
+            assert!(clean.iter().all(|clean| clean.verified > Some(0)));
         }
         assert!(
             workers.path().join("worker-0/target/stamp").exists(),
@@ -3003,7 +3004,7 @@ mod tests {
             baseline_timeout_seconds: Some(60),
             ..config::VerificationConfig::default()
         };
-        let results = super::execute_worker(
+        let (results, _) = super::execute_worker(
             0,
             project.path(),
             one_each(mutants.clone()),

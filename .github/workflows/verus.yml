@@ -1,6 +1,6 @@
 name: Verus
 
-# The tool against published Verus releases, each with the Rust it is built for.
+# The tool against published Verus releases, each with the Rust it is built for. Each part builds `vstd` for itself, side by side.
 on:
   push:
   pull_request:
@@ -10,33 +10,36 @@ permissions:
 
 jobs:
   verus:
-    name: Verus ${{ matrix.release }}
+    name: ${{ matrix.verus.release }} ${{ matrix.part }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
+        part: [record, verdict_verus_e2e, planted_verus_e2e, manual_verus_e2e, vacuity_e2e, redundancy_e2e, atomic_e2e]
+        verus:
           - release: 0.2026.07.18.3a4d30b
             sha256: 7097a91ea4bf5896a418d90743626cbe5c085ce5ef8a64ed8d84c0aa5e49ac55
             rust: 1.96.0
-            vstd: '"=0.0.0-2026-07-12-0122"'
+            # The `vstd` on crates.io of that week does not fit this release.
+            vstd: '{ git = "https://github.com/verus-lang/verus.git", rev = "3a4d30bcdc4571e7927af97be9c4664973083eda" }'
           - release: 0.2026.12.27.fb52791
             sha256: 5ba9497f2f90cf652b3aced4b5cb259cac6345b69f47c4c704c6a8702e78ac75
             rust: 1.100.1
             vstd: '"=0.0.0-2026-12-27-0304"'
     env:
-      VERUS_FIXTURE_VSTD: ${{ matrix.vstd }}
+      VERUS_FIXTURE_VSTD: ${{ matrix.verus.vstd }}
+      CARGO_TERM_COLOR: never
       # Cargo 1.100 has another layout of its build directory, which `src/slots.rs` does not read.
       __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: 1
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ matrix.rust }}
+          toolchain: ${{ matrix.verus.rust }}
       - name: Install Verus
         run: |
-          ci/install_verus.sh ${{ matrix.release }} ${{ matrix.sha256 }} "$RUNNER_TEMP/verus"
+          ci/install_verus.sh ${{ matrix.verus.release }} ${{ matrix.verus.sha256 }} "$RUNNER_TEMP/verus"
           echo "$RUNNER_TEMP/verus/verus-x86-linux" >> "$GITHUB_PATH"
           echo "VERUS_Z3_PATH=$RUNNER_TEMP/verus/verus-x86-linux/z3" >> "$GITHUB_ENV"
           for sub in build focus; do
@@ -45,11 +48,16 @@ jobs:
           echo "VERUS_FIXTURE_VERIFY=$RUNNER_TEMP/build" >> "$GITHUB_ENV"
           echo "VERUS_FIXTURE_FOCUS=$RUNNER_TEMP/focus" >> "$GITHUB_ENV"
       - name: Record what this release prints
+        if: matrix.part == 'record'
         run: ci/record_verus_output.sh "$RUNNER_TEMP/recorded"
+      - name: The records in the repository are this release's
+        if: matrix.part == 'record'
+        run: diff -r "tests/recorded/${{ matrix.verus.release }}" "$RUNNER_TEMP/recorded"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && matrix.part == 'record'
         with:
-          name: recorded-${{ matrix.release }}
+          name: recorded-${{ matrix.verus.release }}
           path: ${{ runner.temp }}/recorded
       - name: End-to-end tests
-        run: cargo test --locked --no-fail-fast -- --ignored
+        if: matrix.part != 'record'
+        run: cargo test --locked --no-fail-fast --test ${{ matrix.part }} -- --ignored

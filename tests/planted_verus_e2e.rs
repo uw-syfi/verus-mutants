@@ -129,6 +129,7 @@ fn cargo(root: &Path, target: &Path, args: &[&str]) -> String {
         .current_dir(root)
         .env("CARGO_TARGET_DIR", target)
         .env("CARGO_TERM_COLOR", "never")
+        .env("CARGO_LOG", "cargo::core::compiler::fingerprint=info")
         .output()
         .unwrap();
     let text = text(&output);

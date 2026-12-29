@@ -1,0 +1,195 @@
+# The faults that are planted in this crate, one at a time, and what each has to be called. `ci/record_verus_output.sh` records what a
+# release prints for each, the unit tests read those records, and `tests/verdict_verus_e2e.rs` asks the Verus on PATH.
+# `replace` stands once in `file`; `kind` is that of the error the verdict rests on (none: any).
+
+[[fault]]
+name = "postcondition"
+file = "src/cases.rs"
+replace = 'else { 7 }'
+with = 'else { 10 }'
+site = "src/cases.rs::postcondition"
+verdict = "refused-by-proof"
+kind = "postcondition"
+
+[[fault]]
+name = "precondition"
+file = "src/cases.rs"
+replace = 'needs_small(9)'
+with = 'needs_small(10)'
+site = "src/cases.rs::precondition"
+verdict = "refused-by-proof"
+kind = "precondition"
+
+[[fault]]
+name = "assertion"
+file = "src/cases.rs"
+replace = 'assert(x > 2)'
+with = 'assert(x > 4)'
+site = "src/cases.rs::assertion"
+verdict = "refused-by-proof"
+kind = "assertion"
+
+[[fault]]
+name = "invariant"
+file = "src/cases.rs"
+replace = 'i = i + 1;'
+with = 'if i == 9 { i = 11; } else { i = i + 1; }'
+site = "src/cases.rs::invariant"
+verdict = "refused-by-proof"
+
+[[fault]]
+name = "loop-decreases"
+file = "src/cases.rs"
+replace = 'i = i + 1;'
+with = 'if i == 255 { i = i + 1; }'
+site = "src/cases.rs::invariant"
+verdict = "refused-by-proof"
+kind = "decreases"
+
+[[fault]]
+name = "overflow"
+file = "src/cases.rs"
+replace = 'requires x < 255,'
+with = 'requires x <= 255,'
+site = "src/cases.rs::overflow"
+verdict = "refused-by-proof"
+kind = "arithmetic"
+
+[[fault]]
+name = "division"
+file = "src/cases.rs"
+replace = 'requires y > 0,'
+with = 'requires y >= 0,'
+site = "src/cases.rs::division"
+verdict = "refused-by-proof"
+kind = "division"
+
+[[fault]]
+name = "termination"
+file = "src/cases.rs"
+replace = 'count((n - 1) as nat)'
+with = 'count(n)'
+site = "src/cases.rs::count"
+verdict = "refused-by-proof"
+kind = "decreases"
+
+[[fault]]
+name = "compute"
+file = "src/cases.rs"
+replace = 'assert(1 + 1 == 2)'
+with = 'assert(1 + 1 == 3)'
+site = "src/cases.rs::compute"
+verdict = "refused-by-proof"
+kind = "compute"
+
+[[fault]]
+name = "bits"
+file = "src/cases.rs"
+replace = 'assert(x & 0 == 0)'
+with = 'assert(x & 1 == 0)'
+site = "src/cases.rs::bits"
+verdict = "refused-by-proof"
+kind = "bit-vector"
+
+[[fault]]
+name = "limit"
+file = "src/cases.rs"
+replace = '''
+pub proof fn limit(a: int, b: int, c: int, d: int) {
+    assert(true);'''
+with = '''
+#[verifier::rlimit(1)]
+pub proof fn limit(a: int, b: int, c: int, d: int) {
+    assert((a + b + c + d) * (a + b + c + d) * (a * b - c * d) * (a - b) == (a * a * b - a * c * d - a * b * b + b * c * d) * (a + b + c + d) * (d + c + b + a)) by (nonlinear_arith);'''
+site = "src/cases.rs::limit"
+verdict = "inconclusive"
+kind = "limit"
+
+[[fault]]
+name = "limit-and-postcondition"
+file = "src/cases.rs"
+replace = '''
+pub proof fn limit(a: int, b: int, c: int, d: int) {
+    assert(true);'''
+with = '''
+#[verifier::rlimit(1)]
+pub proof fn limit(a: int, b: int, c: int, d: int)
+    ensures false,
+{
+    assert((a + b + c + d) * (a + b + c + d) * (a * b - c * d) * (a - b) == (a * a * b - a * c * d - a * b * b + b * c * d) * (a + b + c + d) * (d + c + b + a)) by (nonlinear_arith);'''
+site = "src/cases.rs::limit"
+verdict = "refused-by-proof"
+kind = "postcondition"
+
+[[fault]]
+name = "limit-elsewhere"
+file = "src/cases.rs"
+replace = '''
+pub proof fn limit(a: int, b: int, c: int, d: int) {
+    assert(true);'''
+with = '''
+#[verifier::rlimit(1)]
+pub proof fn limit(a: int, b: int, c: int, d: int) {
+    assert((a + b + c + d) * (a + b + c + d) * (a * b - c * d) * (a - b) == (a * a * b - a * c * d - a * b * b + b * c * d) * (a + b + c + d) * (d + c + b + a)) by (nonlinear_arith);'''
+site = "src/cases.rs::postcondition"
+verdict = "inconclusive"
+kind = "limit"
+
+[[fault]]
+name = "custom"
+file = "src/cases.rs"
+replace = 'requires x < 10,'
+with = 'requires #[verifier::custom_err("the word of this project")] (x < 9),'
+site = "src/cases.rs::precondition"
+verdict = "unknown-diagnostic"
+kind = "unknown"
+
+[[fault]]
+name = "type-error"
+file = "src/cases.rs"
+replace = 'x / y'
+with = 'x / true'
+site = "src/cases.rs::division"
+verdict = "invalid"
+kind = "compiler"
+
+[[fault]]
+name = "mode-error"
+file = "src/cases.rs"
+replace = 'needs_small(9);'
+with = 'let g = crate::double(3); needs_small(9);'
+site = "src/cases.rs::precondition"
+verdict = "invalid"
+kind = "compiler"
+
+[[fault]]
+name = "verus-error"
+file = "src/cases.rs"
+replace = '''
+    decreases n,
+'''
+with = ''
+site = "src/cases.rs::count"
+verdict = "invalid"
+kind = "compiler"
+
+[[fault]]
+name = "elsewhere"
+file = "src/other.rs"
+replace = '''
+    x
+'''
+with = '''
+    7
+'''
+site = "src/cases.rs::postcondition"
+verdict = "refused-elsewhere"
+kind = "postcondition"
+
+[[fault]]
+name = "harmless"
+file = "src/cases.rs"
+replace = 'else { 7 }'
+with = 'else { 8 }'
+site = "src/cases.rs::postcondition"
+verdict = "survived"
