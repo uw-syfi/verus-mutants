@@ -224,18 +224,29 @@ fn controls_run_and_clean_builds_stay() {
         "{said}"
     );
 
-    // The leftover of a killed run: a control's build that nobody forgot. By hand the next control replays it.
+    // The leftover of a killed run: a control's build that nobody forgot. By hand the next control replays it, until 0.2026.12.27,
+    // from which on cargo tracks what comes after `--` too. The tool has to be right in both.
     let by_hand = |control: &str| {
         let cfg = format!("verus_mutant=\"{control}\"");
-        let focus = ["verus", "focus", "-p", "crate-a", "--features", "mutant"];
-        cargo(
-            &root,
-            &target,
-            &[&focus[..], &["--", "--cfg", &cfg]].concat(),
-        )
+        let output = Command::new("cargo")
+            .args(["verus", "focus", "-p", "crate-a", "--features", "mutant"])
+            .args(["--", "--cfg", &cfg])
+            .current_dir(&root)
+            .env("CARGO_TARGET_DIR", &target)
+            .output()
+            .unwrap();
+        (output.status.success(), text(&output))
     };
-    assert!(by_hand("mut-k").contains("verification results:: "));
-    assert!(!by_hand("mut-inc").contains("verification results:: "));
+    let (passed, said) = by_hand("mut-k");
+    assert!(passed && said.contains("verification results:: "), "{said}");
+    let (replayed, said) = by_hand("mut-inc");
+    assert_eq!(replayed, !said.contains(" verified, 1 errors"), "{said}");
+    assert_eq!(
+        replayed,
+        !said.contains("verification results:: "),
+        "{said}"
+    );
+    assert!(by_hand("mut-k").0);
     let verified = ["--planted-profile", "verified"];
     let output = tool(&root, &target, &["mut-inc"], &verified)
         .output()
@@ -282,7 +293,8 @@ fn controls_run_and_clean_builds_stay() {
         "{logs}"
     );
     // Whatever ended last, nothing fresh is left: a refused build's record is none.
-    assert!(by_hand("mut-k").contains("verification results:: "));
+    let (passed, said) = by_hand("mut-k");
+    assert!(passed && said.contains("verification results:: "), "{said}");
 }
 
 /// The built-in commands, `cargo verus build`, whose slots are below `debug/`.
