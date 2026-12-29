@@ -129,7 +129,6 @@ fn cargo(root: &Path, target: &Path, args: &[&str]) -> String {
         .current_dir(root)
         .env("CARGO_TARGET_DIR", target)
         .env("CARGO_TERM_COLOR", "never")
-        .env("CARGO_LOG", "cargo::core::compiler::fingerprint=info")
         .output()
         .unwrap();
     let text = text(&output);
@@ -186,6 +185,11 @@ fn controls_run_and_clean_builds_stay() {
         cargo(&root, &target, &["verus", "focus", "-p", name]);
     }
     cargo(&root, &target, &["check", "-p", "crate-b"]);
+    let again = cargo(&root, &target, &["verus", "focus", "-v", "-p", "crate-a"]);
+    assert!(
+        again.contains("Fresh crate-a "),
+        "before any control: {again}"
+    );
 
     // A survivor and a clean scoped run, each with a command after it.
     let output = tool(&root, &target, &[], &[]).output().unwrap();
@@ -201,7 +205,7 @@ fn controls_run_and_clean_builds_stay() {
 
     // Every clean build is still a cache hit.
     for name in PACKAGES {
-        let said = cargo(&root, &target, &["verus", "focus", "-p", name]);
+        let said = cargo(&root, &target, &["verus", "focus", "-v", "-p", name]);
         let rebuilt = said.contains("Checking ") || said.contains("Compiling ");
         assert!(!rebuilt && !said.contains("verification results"), "{said}");
     }

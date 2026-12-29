@@ -214,16 +214,17 @@ replace = '''
     requires a.namespace() == 3,
     opens_invariants [ 3int ]
 {
-    open_local'''
+    open_local_invariant'''
 with = '''
     requires a.namespace() == 4,
     opens_invariants [ 3int ]
 {
-    open_local'''
+    open_local_invariant'''
 site = "src/more.rs::masked"
 verdict = "refused-by-proof"
 kind = "invariant-mask"
 
+# Verus points at the clause of the function that is called.
 [[fault]]
 name = "mask-of-the-caller"
 file = "src/more.rs"
@@ -235,7 +236,7 @@ with = '''
     opens_invariants none
 {
     masked'''
-site = "src/more.rs::calls_masked"
+site = "src/more.rs::masked"
 verdict = "refused-by-proof"
 kind = "invariant-mask"
 

@@ -9,35 +9,35 @@ internal error: Z3 reader thread failure: RecvError
 thread '<unnamed>' panicked at rust_verify/src/verifier.rs:425:17:
 dropped, expected call to `into_inner` instead
 stack backtrace:
-   0:     0x7fcc07c278db - <<std[52919eca6bce4da3]::sys::backtrace::BacktraceLock>::print::DisplayBacktrace as core[18c8dd30382e7099]::fmt::Display>::fmt
-   1:     0x7fcc0821e548 - core[18c8dd30382e7099]::fmt::write
-   2:     0x7fcc095e5d76 - <std[52919eca6bce4da3]::sys::stdio::unix::Stderr as std[52919eca6bce4da3]::io::Write>::write_fmt
-   3:     0x7fcc07bfdbe8 - std[52919eca6bce4da3]::panicking::default_hook::{closure#0}
-   4:     0x7fcc07c1af43 - std[52919eca6bce4da3]::panicking::default_hook
-   5:     0x7fcc07c1b1eb - std[52919eca6bce4da3]::panicking::panic_with_hook
-   6:     0x7fcc07bfdcda - std[52919eca6bce4da3]::panicking::panic_handler::{closure#0}
-   7:     0x7fcc07bf2209 - std[52919eca6bce4da3]::sys::backtrace::__rust_end_short_backtrace::<std[52919eca6bce4da3]::panicking::panic_handler::{closure#0}, !>
-   8:     0x7fcc07bff70d - __rustc[8068f81614cfe5c]::rust_begin_unwind
-   9:     0x7fcc0477083c - core[18c8dd30382e7099]::panicking::panic_fmt
-  10:     0x56391bd5d493 - core[18c8dd30382e7099]::ptr::drop_in_place::<core[18c8dd30382e7099]::option::Option<rust_verify[f7ebf6e3b6b968e]::verifier::util::PanicOnDropVec<(alloc[c54872da263eaafc]::sync::Arc<vir[2b5b263aee5b3840]::messages::MessageX>, air[db7b297e25218048]::messages::MessageLevel)>>>
-  11:     0x56391bd47a2a - <rust_verify[f7ebf6e3b6b968e]::verifier::Verifier>::verify_bucket::<rust_verify[f7ebf6e3b6b968e]::verifier::QueuedReporter>
-  12:     0x56391bd5793a - <rust_verify[f7ebf6e3b6b968e]::verifier::Verifier>::verify_bucket_outer::<rust_verify[f7ebf6e3b6b968e]::verifier::QueuedReporter>
-  13:     0x56391bcebfc6 - std[52919eca6bce4da3]::sys::backtrace::__rust_begin_short_backtrace::<<rust_verify[f7ebf6e3b6b968e]::verifier::Verifier>::verify_crate_inner::{closure#1}, (rust_verify[f7ebf6e3b6b968e]::verifier::Verifier, alloc[c54872da263eaafc]::vec::Vec<core[18c8dd30382e7099]::result::Result<vir[2b5b263aee5b3840]::context::GlobalCtx, ()>>)>
-  14:     0x56391bcf2217 - <std[52919eca6bce4da3]::thread::lifecycle::spawn_unchecked<<rust_verify[f7ebf6e3b6b968e]::verifier::Verifier>::verify_crate_inner::{closure#1}, (rust_verify[f7ebf6e3b6b968e]::verifier::Verifier, alloc[c54872da263eaafc]::vec::Vec<core[18c8dd30382e7099]::result::Result<vir[2b5b263aee5b3840]::context::GlobalCtx, ()>>)>::{closure#1} as core[18c8dd30382e7099]::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
-  15:     0x7fcc0936edac - <std[52919eca6bce4da3]::sys::thread::unix::Thread>::new::thread_start
-  16:     0x7fcc02cabf2b - <unknown>
-  17:     0x7fcc02d3f65c - <unknown>
+   0:     0x7f8a104278db - <<std[52919eca6bce4da3]::sys::backtrace::BacktraceLock>::print::DisplayBacktrace as core[18c8dd30382e7099]::fmt::Display>::fmt
+   1:     0x7f8a10a1e548 - core[18c8dd30382e7099]::fmt::write
+   2:     0x7f8a11de5d76 - <std[52919eca6bce4da3]::sys::stdio::unix::Stderr as std[52919eca6bce4da3]::io::Write>::write_fmt
+   3:     0x7f8a103fdbe8 - std[52919eca6bce4da3]::panicking::default_hook::{closure#0}
+   4:     0x7f8a1041af43 - std[52919eca6bce4da3]::panicking::default_hook
+   5:     0x7f8a1041b1eb - std[52919eca6bce4da3]::panicking::panic_with_hook
+   6:     0x7f8a103fdcda - std[52919eca6bce4da3]::panicking::panic_handler::{closure#0}
+   7:     0x7f8a103f2209 - std[52919eca6bce4da3]::sys::backtrace::__rust_end_short_backtrace::<std[52919eca6bce4da3]::panicking::panic_handler::{closure#0}, !>
+   8:     0x7f8a103ff70d - __rustc[8068f81614cfe5c]::rust_begin_unwind
+   9:     0x7f8a0cf7083c - core[18c8dd30382e7099]::panicking::panic_fmt
+  10:     0x56268e5e9493 - core[18c8dd30382e7099]::ptr::drop_in_place::<core[18c8dd30382e7099]::option::Option<rust_verify[f7ebf6e3b6b968e]::verifier::util::PanicOnDropVec<(alloc[c54872da263eaafc]::sync::Arc<vir[2b5b263aee5b3840]::messages::MessageX>, air[db7b297e25218048]::messages::MessageLevel)>>>
+  11:     0x56268e5d3a2a - <rust_verify[f7ebf6e3b6b968e]::verifier::Verifier>::verify_bucket::<rust_verify[f7ebf6e3b6b968e]::verifier::QueuedReporter>
+  12:     0x56268e5e393a - <rust_verify[f7ebf6e3b6b968e]::verifier::Verifier>::verify_bucket_outer::<rust_verify[f7ebf6e3b6b968e]::verifier::QueuedReporter>
+  13:     0x56268e577fc6 - std[52919eca6bce4da3]::sys::backtrace::__rust_begin_short_backtrace::<<rust_verify[f7ebf6e3b6b968e]::verifier::Verifier>::verify_crate_inner::{closure#1}, (rust_verify[f7ebf6e3b6b968e]::verifier::Verifier, alloc[c54872da263eaafc]::vec::Vec<core[18c8dd30382e7099]::result::Result<vir[2b5b263aee5b3840]::context::GlobalCtx, ()>>)>
+  14:     0x56268e57e217 - <std[52919eca6bce4da3]::thread::lifecycle::spawn_unchecked<<rust_verify[f7ebf6e3b6b968e]::verifier::Verifier>::verify_crate_inner::{closure#1}, (rust_verify[f7ebf6e3b6b968e]::verifier::Verifier, alloc[c54872da263eaafc]::vec::Vec<core[18c8dd30382e7099]::result::Result<vir[2b5b263aee5b3840]::context::GlobalCtx, ()>>)>::{closure#1} as core[18c8dd30382e7099]::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+  15:     0x7f8a11b6edac - <std[52919eca6bce4da3]::sys::thread::unix::Thread>::new::thread_start
+  16:     0x7f8a0b4abf2b - <unknown>
+  17:     0x7f8a0b53f65c - <unknown>
   18:                0x0 - <unknown>
 
-thread '<unnamed>' panicked at air/src/smt_process.rs:55:14:
-IO error: failure when sending data to Z3 process across pipe: Os { code: 32, kind: BrokenPipe, message: "Broken pipe" }
+thread '<unnamed>' panicked at air/src/smt_process.rs:93:17:
+Got too many empty lines!
+
+thread '<unnamed>' panicked at air/src/smt_process.rs:93:17:
+Got too many empty lines!
 
 thread '<unnamed>' panicked at /rustc/ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96/library/core/src/panicking.rs:233:5:
 panic in a destructor during cleanup
 thread caused non-unwinding panic. aborting.
-
-thread '<unnamed>' panicked at air/src/smt_process.rs:93:17:
-Got too many empty lines!
 error: could not compile `verdicts` (lib)
 
 Caused by:

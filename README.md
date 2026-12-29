@@ -614,7 +614,8 @@ rejecting error's primary span is read under the workspace root (paths as the
 tool prints them: workspace-relative or absolute; a crate-relative path never
 matches) and the innermost `fn` around it, inside `verus!` too, is compared
 with the entry. For a failed precondition the primary span is the call, so
-name the caller. For a failed postcondition the primary span is the `ensures`
+name the caller. For an invariant namespace that a caller may not open it is
+the clause of the called function. For a failed postcondition the primary span is the `ensures`
 clause; the function whose body Verus says ends without it counts too, so a
 fault in an `impl` of a trait may name the `impl`'s function or the trait's. The
 `impl`'s says more, since several can share one promise. A control refused only elsewhere is `killed-elsewhere`, a
