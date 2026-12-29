@@ -443,3 +443,47 @@ fn verus_has_to_refuse_what_the_compiler_must() {
         "{text}"
     );
 }
+
+/// `crate-b` holds only while `crate-a`'s `K` is 1, and a control of `crate-a` that compiles makes it 2: a planted build that is taken for a clean one
+/// makes the good control of `crate-b` broken.
+#[test]
+#[ignore = "needs cargo verus and VERUS_FIXTURE_VSTD"]
+fn a_planted_crate_is_clean_again_for_the_crate_above_it() {
+    let below = ("crate-a", "K", "pub const K: u8 = 1;", "pub const K: u8 = 2;");
+    let above = ("crate-b", "one", "1 + 1 == 2", "1 + 1 == 3");
+    for args in [&["--ghost"][..], &[]] {
+        for runs in [&[&["crate-a", "crate-b"][..]][..], &[&["crate-a"], &["crate-b"]]] {
+            let dir = tempfile::tempdir().unwrap();
+            let (root, target) = (dir.path().join("w"), dir.path().join("target"));
+            workspace(&root, FOCUS);
+            let lib = "use vstd::prelude::*;\nverus! {\npub const K: u8 = 1;\n}\n";
+            fs::write(root.join("crate-a/src/lib.rs"), lib).unwrap();
+            fs::remove_file(root.join("crate-a/src/site.rs")).unwrap();
+            fs::remove_file(root.join("crate-a/src/imp.rs")).unwrap();
+            let config = "include = [\"controls.d\"]\n[planted_features]\nprefix = \"mut-\"\nrequire_sites = true\n";
+            fs::write(root.join(".verus-mutants.toml"), config).unwrap();
+            fs::create_dir(root.join("controls.d")).unwrap();
+            for (package, site, replace, with) in [below, above] {
+                let table = format!("planted_features.expect.\"PF-{package}.mut-it\"");
+                let entry = format!(
+                    "[{table}]\nsite = \"{package}/src/lib.rs::{site}\"\n[[{table}.edit]]\nfile = \"{package}/src/lib.rs\"\n\
+                     replace = '{replace}'\nwith = '{with}'\n"
+                );
+                fs::write(root.join(format!("controls.d/PF-{package}.mut-it.toml")), entry).unwrap();
+            }
+            for run in runs {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-verus-mutants"));
+                command.args(["verus-mutants", "compile"]).args(args);
+                for package in *run {
+                    command.args(["--mutant", &format!("PF-{package}.mut-it")]);
+                }
+                let output = command
+                    .current_dir(&root)
+                    .env("CARGO_TARGET_DIR", &target)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{args:?} {runs:?} {run:?}: {}", text(&output));
+            }
+        }
+    }
+}
