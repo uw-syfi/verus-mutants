@@ -13,6 +13,11 @@ use crate::model::{Campaign, Mutant};
 /// workspace, so it finds each package that no control changes as built before, and nothing is written into the project's
 /// own tree. The copy lies in the target directory and goes when it is dropped; what a killed run left there goes with the
 /// next one.
+///
+/// Its path is the same in every run ([`free_place`]). From Verus 0.2026.12.27 on, with the cargo of its Rust, a crate that
+/// Verus builds is fresh only in the directory it was built in: `cargo verus` has cargo track a variable whose name holds a
+/// hash of the path of the crate's manifest. So what one copy built is built for the next one too, and the clean run of a
+/// package's controls has to be in the copy: it builds what lies below the package, in its own time and not in a control's.
 pub struct Copy {
     source: PathBuf,
     /// Whether a file that is put back gets a new time, so that the next build of the copy builds its package again.
@@ -25,6 +30,7 @@ impl Copy {
     pub fn of(root: &Path, target: &Path) -> Result<Copy> {
         let base = target.join("verus-mutants-sources");
         fs::create_dir_all(&base).with_context(|| format!("creating {}", base.display()))?;
+        // Copies of before 0.20.1 had names of their own, each with its lock beside it.
         for entry in fs::read_dir(&base)? {
             let path = entry?.path();
             let left = path.extension().is_some_and(|e| e == "lock")
@@ -34,14 +40,10 @@ impl Copy {
                 remove_any(&path)?;
             }
         }
-        let own = tempfile::Builder::new()
-            .prefix("run-")
-            .tempdir_in(&base)?
-            .keep();
-        let lock = own.with_extension("lock");
-        let lock =
-            fs::File::create(&lock).with_context(|| format!("creating {}", lock.display()))?;
-        lock.lock()?;
+        let (own, lock) = free_place(target, &base)?;
+        // What a killed run left there.
+        remove_any(&own)?;
+        fs::create_dir(&own).with_context(|| format!("creating {}", own.display()))?;
         let copy = Copy {
             source: own,
             renewed: false,
@@ -106,6 +108,11 @@ impl Copy {
         Ok((copy, own))
     }
 
+    /// Where the copy is, clean as long as no control runs in it.
+    pub fn source(&self) -> &Path {
+        &self.source
+    }
+
     /// Runs `work` in the copy with each file of `planted` holding its planted text, then puts the copy back as it was.
     pub fn with<T>(
         &self,
@@ -147,8 +154,28 @@ pub fn turn(target: &Path, name: &str) -> Result<fs::File> {
 impl Drop for Copy {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.source);
-        let _ = fs::remove_file(self.source.with_extension("lock"));
     }
+}
+
+/// The first place for a copy below `base` that no other run on `target` holds: `run-0`, or `run-1` beside a run that has the
+/// first, and so on. It is held until the file is dropped. The files stay: two runs must never lock two files of one name.
+fn free_place(target: &Path, base: &Path) -> Result<(PathBuf, fs::File)> {
+    for n in 0.. {
+        let path = target.join(format!(".verus-mutants-copy-{n}.lock"));
+        let file = fs::File::options()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .with_context(|| format!("locking {}", path.display()))?;
+        match file.try_lock() {
+            Ok(()) => return Ok((base.join(format!("run-{n}")), file)),
+            Err(fs::TryLockError::WouldBlock) => {}
+            Err(fs::TryLockError::Error(error)) => {
+                return Err(error).with_context(|| format!("locking {}", path.display()));
+            }
+        }
+    }
+    unreachable!("there is always another number")
 }
 
 fn set_time(path: &Path, time: std::time::SystemTime) -> Result<()> {
@@ -317,6 +344,33 @@ pub fn apply(root: &Path, mutant: &Mutant) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_copy_has_the_place_of_the_last_one_unless_that_is_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, target) = (dir.path().join("w"), dir.path().join("target"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(root.join("a.rs"), "").unwrap();
+        let place = |copy: &super::Copy| copy.source.file_name().unwrap().to_owned();
+        let first = super::Copy::of(&root, &target).unwrap();
+        let second = super::Copy::of(&root, &target).unwrap();
+        assert_eq!(
+            (place(&first), place(&second)),
+            ("run-0".into(), "run-1".into())
+        );
+        drop(first);
+        // What a killed run left there is no part of the next copy.
+        let left = target.join("verus-mutants-sources/run-0");
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join("old.rs"), "").unwrap();
+        let third = super::Copy::of(&root, &target).unwrap();
+        assert_eq!(place(&third), "run-0");
+        assert!(!left.join("old.rs").exists() && left.join("a.rs").exists());
+        drop((second, third));
+        let kept = std::fs::read_dir(target.join("verus-mutants-sources")).unwrap();
+        assert_eq!(kept.count(), 0);
+    }
+
     use std::fs;
     use std::time::{Duration, SystemTime};
 

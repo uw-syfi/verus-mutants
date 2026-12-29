@@ -1283,25 +1283,38 @@ fn execute_planted(
     } else {
         Vec::new()
     };
+    // Those in the copy first, then those in the project's tree: where a build is fresh in one place only, going from one to
+    // the other builds everything again.
+    let (mut mutants, in_tree): (Vec<_>, Vec<_>) =
+        mutants.into_iter().partition(|m| !m.edits.is_empty());
+    mutants.extend(in_tree);
     for mutant in mutants {
-        if clean.insert(mutant.package.clone()) {
-            planted_baseline(root, &target, &mutant, config, &log_root, &mut runs)?;
+        let owner = planted::planted_in(root, &packages, &mutant);
+        let in_copy = !mutant.edits.is_empty() && owner == Some(mutant.package.as_str());
+        if in_copy && copy.is_none() {
+            copy = Some(materialize::Copy::of(root, &target)?);
+        }
+        // Each package is verified clean where its controls run, so that what lies below it is built there too. A control
+        // that has a target directory of its own finds no build in either place.
+        let apart_now = !mutant.edits.is_empty() && !in_copy;
+        let seen = |place: bool| clean.contains(&(mutant.package.clone(), place));
+        if !(seen(in_copy) || apart_now && seen(true)) {
+            clean.insert((mutant.package.clone(), in_copy));
+            let source = copy.as_ref().filter(|_| in_copy);
+            let source = source.map_or(root, materialize::Copy::source);
+            planted_baseline(source, &target, &mutant, config, &log_root, &mut runs)?;
         }
         eprintln!("planted {}: {}", mutant.package, mutant.control());
         let run = |source: &Path, target: &Path| {
             let scoped = &config.planted_features.scoped_command;
             execute_planted_one(source, target, &mutant, scoped, verification)
         };
-        let owner = planted::planted_in(root, &packages, &mutant);
         let execution = if mutant.edits.is_empty() {
             run(root, &target)?
         } else {
             let planted = edits::plant(&mutant.edits, |file| planted::read(root, file))
                 .map_err(|why| anyhow::anyhow!("control {}: {why}", mutant.id))?;
-            if owner == Some(mutant.package.as_str()) {
-                if copy.is_none() {
-                    copy = Some(materialize::Copy::of(root, &target)?);
-                }
+            if in_copy {
                 let copy = copy.as_ref().expect("made above");
                 copy.with(&planted, |source| run(source, &target))?
             } else {
@@ -1396,7 +1409,7 @@ fn execute_together(
     target: &Path,
     mutants: Vec<Mutant>,
     config: &config::Config,
-    clean: &mut BTreeSet<String>,
+    clean: &mut BTreeSet<(String, bool)>,
     copy: &mut Option<materialize::Copy>,
     runs: &mut Clean<'_>,
 ) -> Result<(Vec<MutantResult>, Vec<Mutant>)> {
@@ -1405,13 +1418,14 @@ fn execute_together(
     let (packages, mut alone) = sharing(root, mutants, config);
     for (package, turns) in packages {
         for (turn, group) in turns.into_iter().enumerate() {
-            if clean.insert(package.clone()) {
-                planted_baseline(root, target, &group[0].1, config, &log_root, runs)?;
-            }
             if copy.is_none() {
                 *copy = Some(materialize::Copy::of(root, target)?);
             }
             let copy = copy.as_ref().expect("made above");
+            if clean.insert((package.clone(), true)) {
+                let source = copy.source();
+                planted_baseline(source, target, &group[0].1, config, &log_root, runs)?;
+            }
             let first = format!("run {}", turn + 1);
             let (mut group, mut name) = (group, first.clone());
             let mut asked = ask_together(root, target, config, copy, &name, &group)?;
@@ -1552,15 +1566,22 @@ fn planted_baselines(
     let log_root = root.join("target/verus-mutants/logs");
     fs::create_dir_all(&log_root)?;
     let mut done = BTreeSet::new();
+    let edited = mutants.iter().any(|mutant| !mutant.edits.is_empty());
+    let copy = edited
+        .then(|| materialize::Copy::of(root, &target))
+        .transpose()?;
     for mutant in mutants {
-        if done.insert(&mutant.package) {
+        if done.insert((&mutant.package, mutant.edits.is_empty())) {
+            // Where the controls of a run would be: see `execute_planted`.
+            let copy = copy.as_ref().filter(|_| !mutant.edits.is_empty());
+            let source = copy.map_or(root, materialize::Copy::source);
             let started = Instant::now();
             let mut runs = Vec::new();
             let clean = &mut Clean {
                 runs: &mut runs,
                 must_verify,
             };
-            planted_baseline(root, &target, mutant, config, &log_root, clean)?;
+            planted_baseline(source, &target, mutant, config, &log_root, clean)?;
             let seconds = started.elapsed().as_secs_f64();
             eprintln!(
                 "planted {}: baseline passed ({seconds:.2}s)",
@@ -1571,7 +1592,7 @@ fn planted_baselines(
     Ok(())
 }
 
-/// The baseline of `mutant`'s package. Every baseline starts from an empty
+/// The baseline of `mutant`'s package, on the clean source in `root`: the project's tree or a copy of it. Every baseline starts from an empty
 /// slot, so one that wraps cargo cannot replay an old build either. A command
 /// that is not `cargo` need not have built anything (it may say where the
 /// package was verified), so only its exit status is asked.

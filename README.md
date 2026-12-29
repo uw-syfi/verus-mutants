@@ -531,7 +531,10 @@ inside the private copy, which starts empty and goes with it.
 
 The control's commands are the same as those of a control behind the cfg, `--cfg` included (it then names the control in the command and
 turns nothing on), and run in a private copy of the project under the target directory. The copy keeps every file's modification time and
-builds into the project's own target directory, so Cargo finds the dependencies built. The project's own tree is never written.
+builds into the project's own target directory. The project's own tree is never written. The copy has the same path in every run, and the package's
+baseline runs in it: from Verus 0.2026.12.27 on, a crate that Verus builds is fresh only in the directory it was built in, so the first run there builds the package's
+dependencies, and it has the baseline's time limit (`baseline_timeout_seconds`), not a control's. A `baseline_command` that builds nothing, such as an `echo`, leaves that to the
+first control, unless an earlier run on the same target directory did it. A control with a target directory of its own (above) builds everything itself.
 
 `cargo verus-mutants convert-planted` moves controls there: `-p PACKAGE`, `--file PATH`, `--mutant ID`, or `--ids FILE` with one id a line;
 `--dry-run` only compares. It writes nothing unless, by Rust tokens, the source without the controls is the same as before with none of them

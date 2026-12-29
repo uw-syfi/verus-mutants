@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.1
+
+- The private copy that controls with edits run in has the same path in every run, and the baseline of their package runs in it. With Verus 0.2026.12.27 and Rust 1.100 a crate that
+  Verus builds is fresh only in the directory it was built in, so the first control of each run built every crate below its package again, inside its own time limit. A package with
+  controls of both forms has a baseline in both places.
+
 ## 0.20.0
 
 - A refusal by the proof is a finding now: a failed obligation of a known kind, in a run that came to its end, at the expected site. Before, any error that Verus counted was one, so a

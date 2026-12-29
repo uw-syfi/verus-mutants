@@ -293,3 +293,52 @@ fn the_built_in_commands_find_their_slot() {
     assert_eq!(pairs(&outcomes(&root, &output)), [INC, K, TRAIT], "{log}");
     assert!(log.contains("planted baseline: cargo verus build -p crate-a --features mutant\n"));
 }
+
+/// A control with edits builds its own crate and nothing below it: not in the first run, whose baseline built the rest in the
+/// same place, and not in a second one, which makes its private copy anew.
+#[test]
+#[ignore = "needs cargo verus and VERUS_FIXTURE_VSTD"]
+fn a_control_in_the_private_copy_builds_one_crate() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, target) = (dir.path().join("w"), dir.path().join("target"));
+    workspace(&root, FOCUS);
+    let add = |file: &str, before: &str, text: &str| {
+        let old = fs::read_to_string(root.join(file)).unwrap();
+        let at = old.find(before).filter(|_| !before.is_empty());
+        let (head, tail) = old.split_at(at.unwrap_or(old.len()));
+        fs::write(root.join(file), format!("{head}{text}{tail}")).unwrap();
+    };
+    add(
+        "crate-b/Cargo.toml",
+        "[package.metadata",
+        "[features]\nmutant = []\n",
+    );
+    add(
+        ".verus-mutants.toml",
+        "",
+        "[planted_features.expect.\"PF-crate-b.mut-edit\"]\nsite = \"crate-b/src/lib.rs::one\"\n\
+         [[planted_features.expect.\"PF-crate-b.mut-edit\".edit]]\nfile = \"crate-b/src/lib.rs\"\n\
+         replace = \"1 + 1 == 2\"\nwith = \"1 + 1 == 3\"\n",
+    );
+    // The project's own build is there already, as on a machine that has verified it.
+    cargo(&root, &target, &["verus", "focus", "-p", "crate-b"]);
+    for run in ["first", "second"] {
+        let output = tool(&root, &target, &[], &["--mutant", "PF-crate-b.mut-edit"])
+            .output()
+            .unwrap();
+        let said = text(&output);
+        assert!(output.status.success(), "{run}: {said}");
+        let log = root.join("target/verus-mutants/logs/PF-crate-b.mut-edit.log");
+        let log = fs::read_to_string(log).unwrap();
+        let built: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("Checking ") || line.contains("Compiling "))
+            .collect();
+        assert_eq!(
+            built.len(),
+            1,
+            "{run} run, inside the control's time: {log}"
+        );
+        assert!(built[0].contains("crate-b "), "{run}: {log}");
+    }
+}
