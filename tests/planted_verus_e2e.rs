@@ -193,6 +193,8 @@ fn controls_run_and_clean_builds_stay() {
         assert_eq!(rebuilt, said.contains("verification results"), "{said}");
         !rebuilt
     };
+    cached("crate-a");
+    // In the order in which they are asked after the controls.
     let others = ["crate-b", "crate-a-more"].map(|name| (name, cached(name)));
     cached("crate-a");
     assert!(cached("crate-a"), "before any control");
