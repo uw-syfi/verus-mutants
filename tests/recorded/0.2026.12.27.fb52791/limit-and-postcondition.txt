@@ -12,6 +12,6 @@ error: postcondition not satisfied
 69 |     ensures false,
    |             ^^^^^ failed this postcondition
 
-verification results:: 21 verified, 2 errors
+verification results:: 23 verified, 2 errors
 error: could not compile `verdicts` (lib) due to 2 previous errors
 exit 101

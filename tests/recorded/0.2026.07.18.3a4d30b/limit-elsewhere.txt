@@ -4,6 +4,6 @@ error: assert_nonlinear_by: Resource limit (rlimit) exceeded; consider rerunning
 69 |     assert((a + b + c + d) * (a + b + c + d) * (a * b - c * d) * (a - b) == (a * a * b - a * c * d - a * b * b + b * c * d) * (a + b...
    |     ^^^^^^
 
-verification results:: 22 verified, 1 errors
+verification results:: 24 verified, 1 errors
 error: could not compile `verdicts` (lib) due to 1 previous error
 exit 101
