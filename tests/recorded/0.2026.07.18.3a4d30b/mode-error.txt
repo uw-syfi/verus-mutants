@@ -1,0 +1,17 @@
+error[E0308]: mismatched types
+  --> src/cases.rs:17:27
+   |
+17 |     let g = crate::double(3); needs_small(9);
+   |             ------------- ^ expected `int`, found integer
+   |             |
+   |             arguments to this function are incorrect
+   |
+note: function defined here
+  --> src/lib.rs:10:18
+   |
+10 | pub open spec fn double(x: int) -> int {
+   |                  ^^^^^^ ------
+
+For more information about this error, try `rustc --explain E0308`.
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

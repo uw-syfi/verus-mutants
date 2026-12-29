@@ -1,0 +1,97 @@
+error: postcondition not satisfied
+ --> src/cases.rs:6:13
+  |
+6 |     ensures r <= 9,
+  |             ^^^^^^ failed this postcondition
+7 | {
+8 |     if x < 8 { x } else { 10 }
+  |     -------------------------- at the end of the function body
+
+{
+  "func-details": {
+    "verdicts::double": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::needs_small": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::limit": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::division": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::overflow": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::postcondition": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::invariant": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "vstd::function::axiom_fn_mut_call_requires": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::bits": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::mixed": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::count": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::other::unrelated": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "vstd::function::axiom_fn_mut_call_ensures": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::compute": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::assertion": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::precondition": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    }
+  },
+  "verification-results": {
+    "encountered-error": true,
+    "encountered-vir-error": false,
+    "success": false,
+    "verified": 13,
+    "errors": 1,
+    "is-verifying-entire-crate": true
+  },
+  "verus": {
+    "profile": "release",
+    "version": "0.2026.07.18.3a4d30b",
+    "platform": {
+      "os": "linux",
+      "arch": "x86_64"
+    },
+    "toolchain": "1.96.0-x86_64-unknown-linux-gnu",
+    "commit": "3a4d30bcdc4571e7927af97be9c4664973083eda"
+  }
+}
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

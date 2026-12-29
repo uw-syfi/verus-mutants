@@ -1,0 +1,43 @@
+
+thread '<unnamed>' (4990) panicked at air/src/smt_process.rs:93:17:
+Got too many empty lines!
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread '<unnamed>' (4982) panicked at air/src/smt_process.rs:213:34:
+internal error: Z3 reader thread failure: RecvError
+
+thread '<unnamed>' (4982) panicked at rust_verify/src/verifier.rs:425:17:
+dropped, expected call to `into_inner` instead
+stack backtrace:
+   0:     0x7f9a104278db - <<std[52919eca6bce4da3]::sys::backtrace::BacktraceLock>::print::DisplayBacktrace as core[18c8dd30382e7099]::fmt::Display>::fmt
+   1:     0x7f9a10a1e548 - core[18c8dd30382e7099]::fmt::write
+   2:     0x7f9a11de5d76 - <std[52919eca6bce4da3]::sys::stdio::unix::Stderr as std[52919eca6bce4da3]::io::Write>::write_fmt
+   3:     0x7f9a103fdbe8 - std[52919eca6bce4da3]::panicking::default_hook::{closure#0}
+   4:     0x7f9a1041af43 - std[52919eca6bce4da3]::panicking::default_hook
+   5:     0x7f9a1041b1eb - std[52919eca6bce4da3]::panicking::panic_with_hook
+   6:     0x7f9a103fdcda - std[52919eca6bce4da3]::panicking::panic_handler::{closure#0}
+   7:     0x7f9a103f2209 - std[52919eca6bce4da3]::sys::backtrace::__rust_end_short_backtrace::<std[52919eca6bce4da3]::panicking::panic_handler::{closure#0}, !>
+   8:     0x7f9a103ff70d - __rustc[8068f81614cfe5c]::rust_begin_unwind
+   9:     0x7f9a0cf7083c - core[18c8dd30382e7099]::panicking::panic_fmt
+  10:     0x55f8dccf2493 - core[18c8dd30382e7099]::ptr::drop_in_place::<core[18c8dd30382e7099]::option::Option<rust_verify[f7ebf6e3b6b968e]::verifier::util::PanicOnDropVec<(alloc[c54872da263eaafc]::sync::Arc<vir[2b5b263aee5b3840]::messages::MessageX>, air[db7b297e25218048]::messages::MessageLevel)>>>
+  11:     0x55f8dccdca2a - <rust_verify[f7ebf6e3b6b968e]::verifier::Verifier>::verify_bucket::<rust_verify[f7ebf6e3b6b968e]::verifier::QueuedReporter>
+  12:     0x55f8dccec93a - <rust_verify[f7ebf6e3b6b968e]::verifier::Verifier>::verify_bucket_outer::<rust_verify[f7ebf6e3b6b968e]::verifier::QueuedReporter>
+  13:     0x55f8dcc80fc6 - std[52919eca6bce4da3]::sys::backtrace::__rust_begin_short_backtrace::<<rust_verify[f7ebf6e3b6b968e]::verifier::Verifier>::verify_crate_inner::{closure#1}, (rust_verify[f7ebf6e3b6b968e]::verifier::Verifier, alloc[c54872da263eaafc]::vec::Vec<core[18c8dd30382e7099]::result::Result<vir[2b5b263aee5b3840]::context::GlobalCtx, ()>>)>
+  14:     0x55f8dcc87217 - <std[52919eca6bce4da3]::thread::lifecycle::spawn_unchecked<<rust_verify[f7ebf6e3b6b968e]::verifier::Verifier>::verify_crate_inner::{closure#1}, (rust_verify[f7ebf6e3b6b968e]::verifier::Verifier, alloc[c54872da263eaafc]::vec::Vec<core[18c8dd30382e7099]::result::Result<vir[2b5b263aee5b3840]::context::GlobalCtx, ()>>)>::{closure#1} as core[18c8dd30382e7099]::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+  15:     0x7f9a11b6edac - <std[52919eca6bce4da3]::sys::thread::unix::Thread>::new::thread_start
+  16:     0x7f9a0b4abf2b - <unknown>
+  17:     0x7f9a0b53f65c - <unknown>
+  18:                0x0 - <unknown>
+
+thread '<unnamed>' (4993) panicked at air/src/smt_process.rs:93:17:
+Got too many empty lines!
+
+thread '<unnamed>' (4982) panicked at /rustc/ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96/library/core/src/panicking.rs:233:5:
+panic in a destructor during cleanup
+thread caused non-unwinding panic. aborting.
+error: could not compile `verdicts` (lib)
+
+Caused by:
+  process didn't exit successfully: `/home/work/_temp/verus/verus-x86-linux/verus /home/.rustup/toolchains/1.96.0-x86_64-unknown-linux-gnu/bin/rustc --crate-name verdicts --edition=2021 src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata -C embed-bitcode=no -C debuginfo=2 --allow=unexpected_cfgs --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=d1747f44a9961d8a -C extra-filename=-77561d7a4400e7ab --out-dir /work/target/verus-partial/debug/deps -L dependency=/work/target/verus-partial/debug/deps --extern vstd=/work/target/verus-partial/debug/deps/libvstd-089ac3908ec49f13.rmeta` (signal: 6, SIGABRT: process abort signal)
+{"reason":"build-finished","success":false}
+exit 101

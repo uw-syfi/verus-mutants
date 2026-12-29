@@ -1,0 +1,12 @@
+error: postcondition not satisfied
+ --> src/other.rs:7:13
+  |
+7 |     ensures r == x,
+  |             ^^^^^^ failed this postcondition
+8 | {
+9 |     7
+  |     - at the end of the function body
+
+verification results:: 13 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

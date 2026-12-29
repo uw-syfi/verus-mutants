@@ -177,9 +177,13 @@ kind = "compiler"
 name = "elsewhere"
 file = "src/other.rs"
 replace = '''
+    ensures r == x,
+{
     x
 '''
 with = '''
+    ensures r == x,
+{
     7
 '''
 site = "src/cases.rs::postcondition"

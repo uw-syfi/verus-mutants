@@ -296,22 +296,18 @@ fn ask(
 }
 
 /// `command` with `--message-format=json` where it is `cargo verus build`, `focus`, `verify` or `check` and names no format.
-/// Cargo's fingerprints do not depend on it.
+/// It goes behind cargo's other options: `cargo verus` reads none of its own after one that it only passes on. Cargo's
+/// fingerprints do not depend on it.
 fn in_json(command: &[String]) -> Vec<String> {
     let mut out = command.to_vec();
-    let verus = command.iter().skip(1).position(|part| part == "verus");
-    let Some(at) = verus.map(|at| at + 2).filter(|_| cargo_verus(command)) else {
-        return out;
-    };
-    let own = command.iter().take_while(|part| *part != "--");
-    let named = own
-        .into_iter()
-        .any(|part| part.starts_with("--message-format"));
-    let builds = command
-        .get(at)
-        .is_some_and(|sub| ["build", "focus", "verify", "check"].contains(&sub.as_str()));
-    if builds && !named {
-        out.insert(at + 1, "--message-format=json".into());
+    let end = command.iter().position(|part| part == "--");
+    let own = &command[..end.unwrap_or(command.len())];
+    let verus = own.iter().position(|part| part == "verus");
+    let sub = verus.and_then(|at| own.get(at + 1)).map(String::as_str);
+    let builds = matches!(sub, Some("build" | "focus" | "verify" | "check"));
+    let named = own.iter().any(|part| part.starts_with("--message-format"));
+    if cargo_verus(command) && builds && !named {
+        out.insert(own.len(), "--message-format=json".into());
     }
     out
 }
@@ -801,11 +797,8 @@ pub fn baseline(
         errors: said.then_some(errors),
         log: log.to_path_buf(),
     };
-    match (kind, clean.verified) {
-        (OracleKind::Verus, Some(verified)) => {
-            eprintln!("baseline of {package}: {verified} verified, 0 errors");
-        }
-        _ => {}
+    if let Some(verified) = clean.verified {
+        eprintln!("baseline of {package}: {verified} verified, 0 errors");
     }
     Ok((clean, raw.output))
 }
@@ -1401,6 +1394,35 @@ mod tests {
         assert!(!run("cargo verus focus -p app -- --no-verify", ""));
         assert!(!run("cargo check -p verus", ""));
         assert!(!run("echo verus", ""));
+    }
+
+    #[test]
+    fn cargo_verus_is_asked_for_json_behind_its_own_options() {
+        let json = |command: &str| {
+            let command: Vec<String> = command.split(' ').map(str::to_owned).collect();
+            super::in_json(&command).join(" ")
+        };
+        for (command, asked) in [
+            (
+                "cargo verus focus -p a",
+                "cargo verus focus -p a --message-format=json",
+            ),
+            (
+                "cargo +1.96.0 verus build -p a --features mutant -- --cfg x",
+                "cargo +1.96.0 verus build -p a --features mutant --message-format=json -- --cfg x",
+            ),
+        ] {
+            assert_eq!(json(command), asked);
+        }
+        for other in [
+            "cargo verus focus -p a --message-format=short",
+            "cargo verus fmt",
+            "cargo check -p verus",
+            "sh -c cargo verus focus",
+            "./verify cargo verus build",
+        ] {
+            assert_eq!(json(other), other);
+        }
     }
 
     #[test]

@@ -82,6 +82,11 @@ fn every_fault_has_its_class_by_json_and_by_text() {
             format!("{SETTINGS}command = {FOCUS}\nstructured_output = {structured}\n{mutants}");
         let output = run(project.path(), &config, &[]);
         let log = text(&output);
+        assert_eq!(
+            output.status.code(),
+            Some(10),
+            "an unknown error comes first: {log}"
+        );
         let said = summary(project.path());
         let got = verdicts(&said);
         assert_eq!(got.len(), faults.len(), "{log}");
@@ -100,11 +105,6 @@ fn every_fault_has_its_class_by_json_and_by_text() {
                 word(fault, "name")
             );
         }
-        assert_eq!(
-            output.status.code(),
-            Some(10),
-            "an unknown error comes first: {log}"
-        );
         assert_eq!(said["verdict_rule"], 2);
         let clean = &said["baselines"][0];
         assert_eq!(
@@ -141,8 +141,9 @@ fn a_named_obligation_and_a_projects_own_message() {
             mutant(find(fault), more)
         );
         let output = run(project.path(), &config, &["--mutant", fault]);
-        let verdict = verdicts(&summary(project.path()))[fault].0.clone();
-        (verdict, output.status.code().unwrap())
+        let code = output.status.code().unwrap();
+        assert!(![1, 2, 11, 12].contains(&code), "{}", text(&output));
+        (verdicts(&summary(project.path()))[fault].0.clone(), code)
     };
     let right = "obligation = { kind = \"postcondition\", says = [\"r <= 9\"] }\n";
     assert_eq!(

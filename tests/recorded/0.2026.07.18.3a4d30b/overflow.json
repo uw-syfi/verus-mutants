@@ -1,0 +1,5 @@
+{"reason":"compiler-message","package_id":"path+file:///work/verdicts#0.0.0","manifest_path":"/work/verdicts/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"verdicts","src_path":"/work/verdicts/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"message":{"rendered":"error: possible arithmetic underflow/overflow\n  --> src/cases.rs:39:5\n   |\n39 |     x + 1\n   |     ^^^^^\n\n","$message_type":"diagnostic","children":[],"level":"error","message":"possible arithmetic underflow/overflow","spans":[{"byte_end":517,"byte_start":512,"column_end":10,"column_start":5,"expansion":null,"file_name":"src/cases.rs","is_primary":true,"label":null,"line_end":39,"line_start":39,"suggested_replacement":null,"suggestion_applicability":null,"text":[{"highlight_end":10,"highlight_start":5,"text":"    x + 1"}]}],"code":null}}
+verification results:: 13 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 1 previous error
+{"reason":"build-finished","success":false}
+exit 101

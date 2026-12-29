@@ -1,0 +1,9 @@
+error: the word of this project
+  --> src/cases.rs:17:5
+   |
+17 |     needs_small(9);
+   |     ^^^^^^^^^^^^^^
+
+verification results:: 13 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

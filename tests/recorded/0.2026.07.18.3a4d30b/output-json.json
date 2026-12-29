@@ -1,0 +1,90 @@
+{"reason":"compiler-message","package_id":"path+file:///work/verdicts#0.0.0","manifest_path":"/work/verdicts/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"verdicts","src_path":"/work/verdicts/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"message":{"rendered":"error: postcondition not satisfied\n --> src/cases.rs:6:13\n  |\n6 |     ensures r <= 9,\n  |             ^^^^^^ failed this postcondition\n7 | {\n8 |     if x < 8 { x } else { 10 }\n  |     -------------------------- at the end of the function body\n\n","$message_type":"diagnostic","children":[],"level":"error","message":"postcondition not satisfied","spans":[{"byte_end":124,"byte_start":98,"column_end":31,"column_start":5,"expansion":null,"file_name":"src/cases.rs","is_primary":false,"label":"at the end of the function body","line_end":8,"line_start":8,"suggested_replacement":null,"suggestion_applicability":null,"text":[{"highlight_end":31,"highlight_start":5,"text":"    if x < 8 { x } else { 10 }"}]},{"byte_end":90,"byte_start":84,"column_end":19,"column_start":13,"expansion":null,"file_name":"src/cases.rs","is_primary":true,"label":"failed this postcondition","line_end":6,"line_start":6,"suggested_replacement":null,"suggestion_applicability":null,"text":[{"highlight_end":19,"highlight_start":13,"text":"    ensures r <= 9,"}]}],"code":null}}
+{
+  "func-details": {
+    "verdicts::cases::division": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::compute": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::limit": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "vstd::function::axiom_fn_mut_call_ensures": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::bits": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::mixed": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::precondition": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::double": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::assertion": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::count": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::needs_small": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::invariant": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::overflow": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::cases::postcondition": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "vstd::function::axiom_fn_mut_call_requires": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "verdicts::other::unrelated": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    }
+  },
+  "verification-results": {
+    "encountered-error": true,
+    "encountered-vir-error": false,
+    "success": false,
+    "verified": 13,
+    "errors": 1,
+    "is-verifying-entire-crate": true
+  },
+  "verus": {
+    "profile": "release",
+    "version": "0.2026.07.18.3a4d30b",
+    "platform": {
+      "os": "linux",
+      "arch": "x86_64"
+    },
+    "toolchain": "1.96.0-x86_64-unknown-linux-gnu",
+    "commit": "3a4d30bcdc4571e7927af97be9c4664973083eda"
+  }
+}
+error: could not compile `verdicts` (lib) due to 1 previous error
+{"reason":"build-finished","success":false}
+exit 101

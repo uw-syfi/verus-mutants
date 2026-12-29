@@ -42,7 +42,7 @@ deny = ["adapters::*"]
 # Runs the commands of the oracles.
 [[crate.module]]
 path = "oracle"
-depends_on = ["adapters", "config", "model", "modules", "process", "reading", "verdict"]
+depends_on = ["adapters", "config", "model", "modules", "process", "reading", "site", "verdict"]
 deny = ["adapters::*"]
 
 # Where a crate mounts a source file. It reads `mod` declarations only, several crates side by side.

@@ -1,0 +1,9 @@
+error: decreases not satisfied at end of loop
+  --> src/cases.rs:28:5
+   |
+28 |     while i < 10
+   |     ^^^^^^^^^^^^
+
+verification results:: 13 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

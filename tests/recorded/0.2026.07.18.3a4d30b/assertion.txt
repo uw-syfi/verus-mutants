@@ -1,0 +1,9 @@
+error: assertion failed
+  --> src/cases.rs:23:12
+   |
+23 |     assert(x > 4);
+   |            ^^^^^ assertion failed
+
+verification results:: 13 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 1 previous error
+exit 101

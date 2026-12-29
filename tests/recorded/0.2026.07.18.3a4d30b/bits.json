@@ -1,0 +1,5 @@
+{"reason":"compiler-message","package_id":"path+file:///work/verdicts#0.0.0","manifest_path":"/work/verdicts/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"verdicts","src_path":"/work/verdicts/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"message":{"rendered":"error: bitvector assertion not satisfied\n  --> src/cases.rs:59:5\n   |\n59 |     assert(x & 1 == 0) by (bit_vector);\n   |     ^^^^^^\n\n","$message_type":"diagnostic","children":[],"level":"error","message":"bitvector assertion not satisfied","spans":[{"byte_end":814,"byte_start":808,"column_end":11,"column_start":5,"expansion":null,"file_name":"src/cases.rs","is_primary":true,"label":null,"line_end":59,"line_start":59,"suggested_replacement":null,"suggestion_applicability":null,"text":[{"highlight_end":11,"highlight_start":5,"text":"    assert(x & 1 == 0) by (bit_vector);"}]}],"code":null}}
+verification results:: 13 verified, 1 errors
+error: could not compile `verdicts` (lib) due to 1 previous error
+{"reason":"build-finished","success":false}
+exit 101

@@ -1,0 +1,4 @@
+verification results:: 14 verified, 0 errors
+{"reason":"build-finished","success":true}
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0s
+exit 0
