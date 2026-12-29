@@ -86,7 +86,9 @@ pub fn check(
     // Two runs on one target directory would take each other's build for their own.
     let _turn = materialize::turn(target, "compile")?;
     let mut copy = materialize::Copy::of(root, target)?;
-    copy.renew();
+    if build.front == Front::Ghost {
+        copy.renew()?;
+    }
     if order.len() > 1 {
         let start = Instant::now();
         oracle::warm(copy.path(), target, &order, build)?;
