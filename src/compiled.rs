@@ -399,6 +399,13 @@ fn by_compiler(control: &Mutant) -> bool {
     control.oracle.refused_by == Some(RefusedBy::Compiler)
 }
 
+/// Whether an error is about a name that does not exist: a function, a path, a method or a field. A rename makes one of any planted text.
+fn names_nothing(header: &str) -> bool {
+    ["[E0425]", "[E0433]", "[E0599]", "[E0609]"]
+        .iter()
+        .any(|code| header.contains(code))
+}
+
 /// Why the build of `control` alone, planted under `source`, shows it broken.
 /// `last`: why no later check refuses one that compiles.
 fn broken(source: &Path, control: &Mutant, last: Option<&str>, built: Compiled) -> Option<String> {
@@ -417,12 +424,22 @@ fn broken(source: &Path, control: &Mutant, last: Option<&str>, built: Compiled) 
         Compiled::Unknown(why) => return Some(why),
         Compiled::Refused(output) => output,
     };
-    let (inside, seen) = site
-        .and_then(Site::parse)
-        .map_or((false, Vec::new()), |site| {
-            crate::site::refusal_matches(source, &output, &site, |_| true)
-        });
+    let place = site.and_then(Site::parse);
+    let refused = |kind: &dyn Fn(&str) -> bool| {
+        place.as_ref().map_or((false, Vec::new()), |site| {
+            crate::site::refusal_matches(source, &output, site, kind)
+        })
+    };
+    let (inside, seen) = refused(&|_| true);
+    let pinned = |control: &Mutant| {
+        let obligation = control.oracle.obligation.as_ref();
+        obligation.is_some_and(|o| !o.says.is_empty())
+    };
     let mut why = match (by_compiler(control), inside) {
+        (true, true) if !pinned(control) && refused(&names_nothing).0 => format!(
+            "the compiler refuses it in {shown} for a name that is not there, which says nothing of the property; if that is the intended refusal, its \
+             entry says the words of the error (`obligation.says`)"
+        ),
         (true, true) => return None,
         (true, false) => format!("the compiler must refuse it in {shown}, but no error lies there"),
         (false, true) => format!(

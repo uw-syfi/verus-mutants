@@ -561,8 +561,8 @@ that is counted already.
 
 `cargo verus-mutants compile [-p PACKAGE] [--mutant ID]` builds the planted code of these controls with plain cargo, without Verus (a
 package's library, `--profile check`). An edit can find its place and still plant code that names a function the project has renamed; `run`
-says so too, but later. A control that a proof must refuse has to compile. One with `by = "compiler"` has to fail inside its expected site,
-or compile, since Verus's own mode and visibility checks refuse more than rustc does; in a package with `verify = false` it has to fail. Lints
+says so too, but later. A control that a proof must refuse has to compile. One with `by = "compiler"` has to fail inside its expected site
+(for another reason than a name that is not there, unless its `obligation.says` pins the words), or compile, since Verus's own mode and visibility checks refuse more than rustc does; in a package with `verify = false` it has to fail. Lints
 do not count. The controls of a package are planted together, those whose edits overlap in different builds. When a build fails, each error in the text of one control
 names it at once, unless another control can have made it, and the others are built again without it; where no error names one, they are halved. So each broken
 one is named by itself. One that compiles only beside another one passes here, and is caught by `run`.
