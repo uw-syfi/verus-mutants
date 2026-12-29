@@ -9,17 +9,14 @@ internal error: solver reader thread failure: RecvError
 thread '<unnamed>' panicked at rust_verify/src/verifier.rs:2265:29:
 worker thread panicked
 
-thread '<unnamed>' panicked at rust_verify/src/verifier.rs:224:64:
-could not send!: SendError { .. }
+thread '<unnamed>' panicked at rust_verify/src/verifier.rs:246:14:
+could not send the message!: SendError { .. }
 
 thread '<unnamed>' panicked at rust_verify/src/verifier.rs:2264:34:
 mpsc open: SendError { .. }
 
 thread '<unnamed>' panicked at rust_verify/src/verifier.rs:246:14:
 could not send the message!: SendError { .. }
-
-thread '<unnamed>' panicked at rust_verify/src/verifier.rs:2264:34:
-mpsc open: SendError { .. }
 error: could not compile `verdicts` (lib)
 
 Caused by:

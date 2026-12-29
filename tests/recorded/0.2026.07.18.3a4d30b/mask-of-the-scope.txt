@@ -13,6 +13,6 @@ error: precondition not satisfied
 39 |     masked(Tracked(a));
    |     ^^^^^^^^^^^^^^^^^^
 
-verification results:: 20 verified, 2 errors
+verification results:: 22 verified, 2 errors
 error: could not compile `verdicts` (lib) due to 2 previous errors
 exit 101

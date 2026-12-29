@@ -4,6 +4,6 @@ error: the word of this project
 17 |     needs_small(9);
    |     ^^^^^^^^^^^^^^
 
-verification results:: 21 verified, 1 errors
+verification results:: 23 verified, 1 errors
 error: could not compile `verdicts` (lib) due to 1 previous error
 exit 101

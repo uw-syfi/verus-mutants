@@ -71,6 +71,19 @@ pub fn applies<F: Fn(u8) -> u8>(f: F)
     f(3);
 }
 
+pub fn indexed(a: [u8; 4], i: usize) -> (r: u8)
+    requires i < 4,
+{
+    a[i]
+}
+
+pub fn closure_ensures() {
+    let f = |x: u8| -> (r: u8)
+        requires x < 10,
+        ensures r == x,
+        { x };
+}
+
 pub proof fn transition(x: int)
     requires x > 3,
 {

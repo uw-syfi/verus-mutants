@@ -6,6 +6,6 @@ error: possible invariant collision
 24 |         open_local_invariant!(b => v => { });
    |                               ^ might be the same as this invariant
 
-verification results:: 21 verified, 1 errors
+verification results:: 23 verified, 1 errors
 error: could not compile `verdicts` (lib) due to 1 previous error
 exit 101

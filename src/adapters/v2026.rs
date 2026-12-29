@@ -5,16 +5,20 @@
 
 use crate::model::{Counts, Said};
 
-/// The sentences of a failed proof obligation, with the kind of each. An error is one when its message, normalized
-/// ([`normal`]), starts with the sentence. They are from Verus's `vir` crate (`def.rs`, `ast_to_sst.rs`, `sst_to_air.rs`,
-/// `inv_masks.rs`, `recursion.rs`, `bitvector_to_air.rs`, `interpreter.rs`) and from the `custom_err`s of `vstd`, which
+/// The sentences of a failed proof obligation, with the kind of each. They are found where Verus builds an obligation, not by their
+/// words: every `StmX::Assert` and `StmtX::Assert` of `vir`, and each `msg` of an `AssertAssume`. An error is one when its message, normalized
+/// ([`normal`]), starts with the sentence. They are from Verus's `vir` crate (`def.rs`, `ast_simplify.rs`, `ast_to_sst.rs`, `sst_to_air.rs`,
+/// `inv_masks.rs`, `place_preconditions.rs`, `recursion.rs`, `bitvector_to_air.rs`, `interpreter.rs`) and from the `custom_err`s of `vstd`, which
 /// Verus prints in place of its own sentence.
 const PROOF: &[(&str, &str)] = &[
     ("postcondition not satisfied", "postcondition"),
     ("split postcondition failure", "postcondition"),
+    ("unable to prove post-condition of closure", "postcondition"),
     ("precondition not satisfied", "precondition"),
     ("split precondition failure", "precondition"),
     ("requires not satisfied", "precondition"),
+    // A field of a union that may hold another variant.
+    ("requirement not met: to access this field", "precondition"),
     (
         "call to non-static function fails to satisfy callee.requires(args)",
         "precondition",
@@ -51,6 +55,10 @@ const PROOF: &[(&str, &str)] = &[
     ("cannot show atomic", "atomic"),
     ("assertion failed", "assertion"),
     ("assertion failure", "assertion"),
+    (
+        "unable to prove this pattern will successfully match",
+        "assertion",
+    ),
     ("split assertion failure", "assertion"),
     ("bitvector assertion not satisfied", "bit-vector"),
     ("bit_vector assertion not satisfied", "bit-vector"),
@@ -67,11 +75,8 @@ const PROOF: &[(&str, &str)] = &[
     ("possible bit shift underflow/overflow", "arithmetic"),
     ("possible overflow case for signed", "arithmetic"),
     ("possible array index out of bounds", "bounds"),
+    ("precondition not met: index in bounds", "bounds"),
     ("cannot show this call will not unwind", "unwind"),
-    (
-        "possible safety violation: unable to check that the argument to pin::new_unchecked",
-        "pin",
-    ),
     (
         "value may fail to meet its declared type invariant",
         "type-invariant",
@@ -261,6 +266,8 @@ mod tests {
     fn anything_else_is_unknown() {
         for message in [
             "some future diagnostic",
+            // A check of the source before any proof.
+            "possible safety violation: unable to check that the argument to `Pin::new_unchecked` obeys pinning restrictions",
             "the word of this project",
             "evaluation panicked: assertion failed: N == 10",
             "`x` is not `postcondition not satisfied`",

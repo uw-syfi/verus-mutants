@@ -9,6 +9,6 @@ error: precondition not satisfied
 68 |                         self.$req(rhs),
    |                         -------------- failed precondition
 
-verification results:: 21 verified, 1 errors
+verification results:: 23 verified, 1 errors
 error: could not compile `verdicts` (lib) due to 1 previous error
 exit 101

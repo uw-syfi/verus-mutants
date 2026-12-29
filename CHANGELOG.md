@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.1
+
+- Four messages of failed proofs that 0.20.0 took for unknown: an index out of bounds (`precondition not met: index in bounds for this access`), a field of a union in another variant, the
+  postcondition of a closure, and a pattern that may not match. They are now found where Verus builds an obligation and not by their words. The pinning check is made before any proof,
+  so it is a compile error and no kind of proof. `verdict_rule` is 3.
+
 ## 0.20.0
 
 - A refusal by the proof is a finding now: a failed obligation of a known kind, in a run that came to its end, at the expected site. Before, any error that Verus counted was one, so a

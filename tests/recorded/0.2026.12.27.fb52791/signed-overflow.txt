@@ -4,6 +4,6 @@ error: possible overflow case for signed division: cannot prove that (lhs, rhs) 
 45 |     x / y
    |     ^^^^^
 
-verification results:: 21 verified, 1 errors
+verification results:: 23 verified, 1 errors
 error: could not compile `verdicts` (lib) due to 1 previous error
 exit 101

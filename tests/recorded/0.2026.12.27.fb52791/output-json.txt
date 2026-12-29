@@ -12,7 +12,7 @@ error: postcondition not satisfied
     "encountered-error": true,
     "encountered-vir-error": false,
     "success": false,
-    "verified": 21,
+    "verified": 23,
     "errors": 1,
     "is-verifying-entire-crate": true
   },
