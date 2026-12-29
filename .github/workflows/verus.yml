@@ -42,6 +42,7 @@ jobs:
         run: |
           ci/install_verus.sh ${{ matrix.verus.release }} ${{ matrix.verus.sha256 }} "$RUNNER_TEMP/verus"
           echo "$RUNNER_TEMP/verus/verus-x86-linux" >> "$GITHUB_PATH"
+          # Verus sets this for itself and has cargo track it, so without it every build is built again, `vstd` too.
           echo "VERUS_Z3_PATH=$RUNNER_TEMP/verus/verus-x86-linux/z3" >> "$GITHUB_ENV"
           for sub in build focus; do
             printf '#!/bin/sh\nexec cargo verus %s "$@"\n' $sub > "$RUNNER_TEMP/$sub" && chmod +x "$RUNNER_TEMP/$sub"

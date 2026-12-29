@@ -185,17 +185,17 @@ fn controls_run_and_clean_builds_stay() {
         cargo(&root, &target, &["verus", "focus", "-p", name]);
     }
     cargo(&root, &target, &["check", "-p", "crate-b"]);
-    // Which clean builds Verus itself builds again when it is asked once more: from 0.2026.12.27 on, a crate that was also built
-    // as another's dependency. Before that none.
-    let rebuilt = || -> Vec<&str> {
-        let again = |name: &&str| {
-            let said = cargo(&root, &target, &["verus", "focus", "-p", name]);
-            said.contains("Checking ") || said.contains("Compiling ")
-        };
-        PACKAGES.into_iter().filter(again).collect()
+    // From 0.2026.12.27 on, a crate's build for itself and its build as another's dependency take each other's place: Verus tells
+    // cargo to track whether it is verified. So only the crate that was asked last is sure to be a cache hit in every release.
+    let cached = |name: &str| {
+        let said = cargo(&root, &target, &["verus", "focus", "-p", name]);
+        let rebuilt = said.contains("Checking ") || said.contains("Compiling ");
+        assert_eq!(rebuilt, said.contains("verification results"), "{said}");
+        !rebuilt
     };
-    let before = rebuilt();
-    assert!(before.len() < PACKAGES.len(), "nothing is ever a cache hit");
+    let others = ["crate-b", "crate-a-more"].map(|name| (name, cached(name)));
+    cached("crate-a");
+    assert!(cached("crate-a"), "before any control");
 
     // A survivor and a clean scoped run, each with a command after it.
     let output = tool(&root, &target, &[], &[]).output().unwrap();
@@ -210,7 +210,10 @@ fn controls_run_and_clean_builds_stay() {
     assert_eq!(pairs(&outcomes(&root, &output)), [INC, TRAIT]);
 
     // Every clean build that was a cache hit is still one.
-    assert_eq!(rebuilt(), before);
+    assert!(cached("crate-a"));
+    for (name, before) in others {
+        assert!(cached(name) || !before, "{name}");
+    }
     let said = cargo(&root, &target, &["check", "-v", "-p", "crate-b"]);
     assert!(
         said.contains("Fresh crate-a ") && said.contains("Fresh crate-b "),
