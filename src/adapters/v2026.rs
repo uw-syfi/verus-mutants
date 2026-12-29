@@ -1,5 +1,6 @@
-//! Verus output of the 2026 releases (0.2026.07.18.3a4d30b and
-//! 0.2026.08.30.b432e82 print the same diagnostics and summary lines): which
+//! Verus output of the 2026 releases (0.2026.07.18.3a4d30b,
+//! 0.2026.08.30.b432e82 and 0.2026.12.27.fb52791 print the same diagnostics
+//! and summary lines, but for the first letter of some): which
 //! output is a failed proof obligation, a program Verus rejected before
 //! verifying, or a clean run, and where a proof failed.
 
@@ -7,7 +8,8 @@ use crate::model::KillLocation;
 
 /// Verus diagnostics that report a failed proof obligation in a well-typed
 /// program, with the kind label each reports. A diagnostic matches when its
-/// message contains the pattern; the first match gives the label. The texts
+/// message contains the pattern, whatever its capitals (releases differ in
+/// them); the patterns are in small letters. The first match gives the label. The texts
 /// are from Verus's `vir` crate (`def.rs`, `ast_to_sst.rs`, `sst_to_air.rs`).
 const PROOF_DIAGNOSTICS: &[(&str, &str)] = &[
     ("postcondition not satisfied", "postcondition"),
@@ -18,7 +20,7 @@ const PROOF_DIAGNOSTICS: &[(&str, &str)] = &[
     ("invariant not satisfied", "invariant"),
     // The invariant of an `open_atomic_invariant!` or
     // `open_local_invariant!` block.
-    ("Cannot show invariant holds at end of block", "invariant"),
+    ("cannot show invariant holds at end of block", "invariant"),
     // Logically atomic functions: "cannot show the atomic update was
     // committed", "cannot show atomic postcondition hold at end of block".
     ("cannot show the atomic update", "atomic"),
@@ -38,6 +40,7 @@ const PROOF_DIAGNOSTICS: &[(&str, &str)] = &[
 ];
 
 fn diagnostic(message: &str) -> Option<(&'static str, &'static str)> {
+    let message = message.to_ascii_lowercase();
     PROOF_DIAGNOSTICS
         .iter()
         .find(|(pattern, _)| message.contains(pattern))
@@ -45,10 +48,13 @@ fn diagnostic(message: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// Whether one diagnostic header (`error: ...`) says the solver ran into its
-/// resource limit (`<what>: Resource limit (rlimit) exceeded`): it proved
-/// nothing and refused nothing.
+/// resource limit (`<what>: Resource limit (rlimit) exceeded`, with a small
+/// `r` since 0.2026.12.27): it proved nothing and refused nothing.
 pub fn is_solver_limit(header: &str) -> bool {
-    header.starts_with("error: ") && header.contains("Resource limit (rlimit) exceeded")
+    header.starts_with("error: ")
+        && header
+            .to_ascii_lowercase()
+            .contains("resource limit (rlimit) exceeded")
 }
 
 /// Verus's words for it: `decreases not satisfied at ..`, `recursive function must have a decreases clause`, `.. termination ..`.
@@ -183,6 +189,8 @@ mod tests {
         );
         assert_eq!(kill.file, "app/src/lib.rs");
         for (message, kind) in [
+            // As 0.2026.12.27 writes it.
+            ("cannot show invariant holds at end of block", "invariant"),
             ("loop invariant not satisfied", "invariant"),
             ("invariant not satisfied before loop", "invariant"),
             ("cannot show the atomic update was committed", "atomic"),
@@ -207,6 +215,32 @@ mod tests {
 
         // A compile error is not a located kill.
         assert!(kill_location("error[E0308]: mismatched types\n --> src/a.rs:1:1").is_none());
+    }
+
+    /// Every pattern is in small letters, for messages are compared so.
+    #[test]
+    fn the_patterns_are_in_small_letters() {
+        for (pattern, _) in super::PROOF_DIAGNOSTICS {
+            assert_eq!(*pattern, pattern.to_ascii_lowercase());
+        }
+    }
+
+    /// The solver's limit as each release writes it is no refusal, and only it is the limit.
+    #[test]
+    fn the_solver_limit_is_known_in_both_spellings() {
+        for header in [
+            "error: function body check: Resource limit (rlimit) exceeded",
+            "error: function body check: resource limit (rlimit) exceeded; consider rerunning with `--profile` for more details",
+        ] {
+            assert!(super::is_solver_limit(header), "{header}");
+            assert!(!super::is_proof_error(header), "{header}");
+        }
+        assert!(!super::is_solver_limit(
+            "error: postcondition not satisfied"
+        ));
+        assert!(!super::is_solver_limit(
+            "note: resource limit (rlimit) exceeded"
+        ));
     }
 
     #[test]

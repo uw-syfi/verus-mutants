@@ -574,7 +574,7 @@ and fails the run. Any other failure, such as a manifest error or a missing
 tool, is an
 `infrastructure-failure` and also fails the run: it is never counted as a kill.
 
-The solver's limit (`Resource limit (rlimit) exceeded`) at the expected site is
+The solver's limit (`Resource limit (rlimit) exceeded`, whatever its capitals) at the expected site is
 no refusal either: Verus gave up on the function, as it also does on a correct
 one. That control is a `timeout` (no verdict), which fails the run; a limit in
 another function never decides it.

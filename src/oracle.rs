@@ -2033,6 +2033,19 @@ mod tests {
         assert_eq!(verdict(&a, out), Outcome::KilledByProof);
         assert_eq!(verdict(&b, out), Outcome::Timeout, "unknown, never a pass");
         assert_eq!(verdict(&c, out), Outcome::Vacuous, "c's verdict is its own");
+        // 0.2026.12.27 writes the limit with a small letter
+        let small = out.replace(
+            "error: Resource limit (rlimit) exceeded",
+            "error: function body check: resource limit (rlimit) exceeded; consider rerunning with `--profile` for more details",
+        );
+        assert_ne!(small, out);
+        assert_eq!(verdict(&a, &small), Outcome::KilledByProof);
+        assert_eq!(
+            verdict(&b, &small),
+            Outcome::Timeout,
+            "unknown, never a pass"
+        );
+        assert_eq!(verdict(&c, &small), Outcome::Vacuous);
         // the whole run timing out leaves every probe unknown
         assert_eq!(
             super::classify_vacuity(&a.0, a.1, a.2, true, "").0,

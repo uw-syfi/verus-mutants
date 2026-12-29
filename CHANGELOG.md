@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.19.1
+
+- Verus's sentences are read whatever their capitals. Verus 0.2026.12.27 writes `resource limit (rlimit) exceeded` with a small letter, and a control or a probe that only
+  ran the solver into its limit was counted as refused by the proof. It is a timeout again: no verdict.
+
 ## 0.19.0
 
 - `run --together`: where a shared run has an error too many in the module of one of its controls, that control is asked alone and the others are asked together once
