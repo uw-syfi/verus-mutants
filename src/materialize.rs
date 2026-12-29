@@ -121,6 +121,20 @@ impl Copy {
         Ok((copy, own))
     }
 
+    /// Gives every file of the copy a new time, now and each time that one is put back. So nothing that an earlier build left counts as built, by this run or by one before it that
+    /// was perhaps killed: with a compiler that cargo is told of by variables alone (`cargo verus`), it knows a build of planted text from one of the clean text by times and by nothing else.
+    pub fn renew(&mut self) -> Result<()> {
+        self.renewed = true;
+        let now = std::time::SystemTime::now();
+        for entry in WalkDir::new(&self.source) {
+            let entry = entry?;
+            if entry.file_type().is_file() {
+                set_time(entry.path(), now)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Where the copy lies.
     pub fn path(&self) -> &Path {
         &self.source

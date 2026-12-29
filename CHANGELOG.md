@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.6
+
+- `compile --ghost`: a package that held planted text is built again, clean, for a package above it, in the same run and in the next. Before, the planted build was taken for a clean one, since the file that was put back
+  had its old time. Each such run builds anew; plain `compile` keeps what it has built, for there cargo sees the difference.
+
 ## 0.20.5
 
 - `compile --ghost`: Verus reads the planted code, without its proofs. A name that a refactor took away inside a proof block, a contract or a spec function is found in one build a package; before, only `run` saw it,
