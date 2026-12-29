@@ -145,46 +145,39 @@ fn every_control_with_an_error_in_its_own_text_is_named_from_one_build() {
     ] {
         assert!(text.contains(says), "{says}: {text}");
     }
-    // One build for a name that is not found, one for the type behind it, and one for the rest.
+    // One build says both, and one is for the rest.
     assert!(
-        !text.contains("split") && text.contains("3 build(s)"),
+        !text.contains("split") && text.contains("2 build(s)"),
         "{text}"
     );
 }
 
 #[test]
 fn what_one_control_does_to_another_is_no_finding() {
-    // Another one of the same body takes a name away that this one says.
-    let without = (
-        "mut-without",
+    // Another one of the same body gives a name that this one says another type.
+    let shadows = (
+        "mut-shadows",
         "guard",
         "proof",
         "guard",
-        "let r = low(n);",
-        "let s = low(n); let r = s;",
+        "let r",
+        "let n = 1u8; let r",
     );
     let says = (
         "mut-says",
         "guard",
         "proof",
         "guard",
-        "    r\n}",
-        "    !r\n}",
+        "low(n)",
+        "low(n + 1)",
     );
-    let renames = (
-        "mut-renames",
-        "guard",
-        "proof",
-        "guard",
-        "let r = low(n);",
-        "let q = low(n); return q;",
-    );
-    let dir = project("", &[without, says]);
+    let dir = project("", &[says, shadows]);
     let (ok, text) = compile(dir.path(), &[]);
-    assert!(ok, "control: {text}");
-    let dir = project("", &[renames, says]);
-    let (_, text) = compile(dir.path(), &[]);
-    assert!(!text.contains("BROKEN  PF-app.mut-says"), "{text}");
+    assert!(
+        !ok && text.contains("ok      PF-app.mut-says")
+            && text.contains("BROKEN  PF-app.mut-shadows"),
+        "{text}"
+    );
     // Another one changes the head of a function that this one calls.
     let head = (
         "mut-head",

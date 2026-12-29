@@ -80,7 +80,9 @@ pub fn landed<'e>(
     controls: &[&'e [Edit]],
     mut read: impl FnMut(&Path) -> Result<String, String>,
 ) -> Result<Vec<Vec<Landed<'e>>>, String> {
-    let mut by_file: BTreeMap<&Path, (String, Vec<(usize, Placed<'_>)>)> = BTreeMap::new();
+    // Each file's clean text, and the edits of it, each with the place of its control.
+    type Edited<'t> = (String, Vec<(usize, Placed<'t>)>);
+    let mut by_file: BTreeMap<&Path, Edited<'_>> = BTreeMap::new();
     for (at, control) in controls.iter().enumerate() {
         for edit in *control {
             if !by_file.contains_key(edit.file.as_path()) {
