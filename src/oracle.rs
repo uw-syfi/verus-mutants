@@ -334,15 +334,25 @@ pub enum Front {
     Ghost,
 }
 
-/// Checks the library of `package` under `source` with `front`. Lints are no refusals: code that only ghost code reads
+/// How planted code is built: who reads it, and how long one build may take.
+#[derive(Debug, Clone, Copy)]
+pub struct Build {
+    pub front: Front,
+    pub timeout_seconds: u64,
+}
+
+/// Checks the library of `package` under `source` as `build` says. Lints are no refusals: code that only ghost code reads
 /// is unused once that is erased.
 pub fn compile(
     source: &std::path::Path,
     target: &std::path::Path,
     package: &str,
-    front: Front,
-    timeout_seconds: u64,
+    build: Build,
 ) -> Result<Compiled> {
+    let Build {
+        front,
+        timeout_seconds,
+    } = build;
     let begin: &[&str] = match front {
         Front::Plain => &["cargo", "rustc", "--profile", "check"],
         Front::Ghost => &["cargo", "verus", "focus"],
@@ -380,9 +390,12 @@ pub fn warm(
     source: &std::path::Path,
     target: &std::path::Path,
     packages: &[&str],
-    front: Front,
-    timeout_seconds: u64,
+    build: Build,
 ) -> Result<()> {
+    let Build {
+        front,
+        timeout_seconds,
+    } = build;
     let begin: &[&str] = match front {
         Front::Plain => &["cargo", "check"],
         Front::Ghost => &["cargo", "verus", "focus"],

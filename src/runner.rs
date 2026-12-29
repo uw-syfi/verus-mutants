@@ -23,7 +23,7 @@ use crate::model::{
     RunSummary, Verdict,
 };
 use crate::modules::Mounts;
-use crate::oracle::{self, Front};
+use crate::oracle::{self, Build, Front};
 use crate::parallel;
 use crate::plain;
 use crate::planted;
@@ -192,8 +192,10 @@ pub fn compile(
         &packages,
         &controls,
         &unverified,
-        front,
-        timeout,
+        Build {
+            front,
+            timeout_seconds: timeout,
+        },
         &mut |control| {
             if let Some(file) = &mut said {
                 writeln!(file, "{}", control.id)?;

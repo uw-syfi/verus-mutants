@@ -31,7 +31,7 @@ use crate::cargo::WorkspacePackage;
 use crate::edits;
 use crate::materialize;
 use crate::model::{Edit, Mutant, RefusedBy};
-use crate::oracle::{self, Compiled, Front};
+use crate::oracle::{self, Build, Compiled, Front};
 use crate::planted;
 use crate::site::{self, Site};
 
@@ -59,8 +59,7 @@ pub fn check(
     packages: &[WorkspacePackage],
     controls: &[Mutant],
     unverified: &BTreeSet<String>,
-    front: Front,
-    timeout_seconds: u64,
+    build: Build,
     answered: &mut dyn FnMut(&Mutant) -> Result<()>,
 ) -> Result<Report> {
     let mut groups: BTreeMap<(&str, Option<&str>), Vec<&Mutant>> = BTreeMap::new();
@@ -89,7 +88,7 @@ pub fn check(
     let copy = materialize::Copy::of(root, target)?;
     if order.len() > 1 {
         let start = Instant::now();
-        oracle::warm(copy.path(), target, &order, front, timeout_seconds)?;
+        oracle::warm(copy.path(), target, &order, build)?;
         println!(
             "first   {} packages together as they are ({:.1} s)",
             order.len(),
@@ -104,7 +103,7 @@ pub fn check(
         while let Some(part) = parts.pop() {
             let together: Vec<Edit> = part.iter().flat_map(|c| c.edits.clone()).collect();
             // Nothing but this build refuses it then.
-            let last = match front {
+            let last = match build.front {
                 Front::Ghost => Some("Verus takes it too"),
                 Front::Plain => unverified
                     .contains(package)
@@ -117,7 +116,7 @@ pub fn check(
             let found = match edits::plant(&together, |file| planted::read(root, file)) {
                 Ok(planted) => copy.with(&planted, |source| {
                     report.runs += 1;
-                    let built = oracle::compile(source, target, package, front, timeout_seconds)?;
+                    let built = oracle::compile(source, target, package, build)?;
                     Ok(match (part.as_slice(), built) {
                         ([control], built) => Some(
                             broken(source, control, last, built)
