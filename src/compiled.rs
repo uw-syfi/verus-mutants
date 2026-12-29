@@ -7,14 +7,17 @@
 //!
 //! The controls of a package that a proof refuses are planted together, those whose edits overlap in different builds.
 //! When the build of a group fails, each error that lies in the text of one control, and that no other one can have made, names that
-//! control ([`own_errors`]), and the others are built once more without it. Where no error names one, those that change a body alone are
-//! parted from the others, and then each half is planted alone, down to one control; so what two controls do to each other is never a
-//! finding, and one that compiles only beside another one passes here. A control that the compiler refuses is always
-//! planted alone.
+//! control ([`own_errors`]), and the others are built once more without it. A control that holds an error which another one can have made
+//! is built again apart from every such other one ([`clear`]), so at most as often as controls stand in one body. Where no error lies in
+//! a control, those that change a body alone are parted from the others, and then each half is planted alone, down to one control. So
+//! what two controls do to each other is never a finding, and one that compiles only beside another one passes here. A control that the
+//! compiler refuses is always planted alone. Each line says the seconds of its build, so a run that is stopped has said where its time
+//! went.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::Result;
 
@@ -75,6 +78,9 @@ pub fn check(
         while let Some(part) = parts.pop() {
             let together: Vec<Edit> = part.iter().flat_map(|c| c.edits.clone()).collect();
             let unverified = unverified.contains(package);
+            let start = Instant::now();
+            // The controls that hold an error, and none of them is surely its maker, by their places in `part`.
+            let mut doubted = BTreeSet::new();
             // What is broken, by its place in `part`; `None`: they fail, and no error names one.
             let found = match edits::plant(&together, |file| planted::read(root, file)) {
                 Ok(planted) => copy.with(&planted, |source| {
@@ -90,7 +96,8 @@ pub fn check(
                         (_, Compiled::Clean) => Some(Vec::new()),
                         (_, Compiled::Unknown(_)) => None,
                         (_, Compiled::Refused(output)) => {
-                            let own = own_errors(root, &part, &output);
+                            let (own, held) = own_errors(root, &part, &output);
+                            doubted = held;
                             let named = own.into_iter().filter_map(|(at, text)| {
                                 let refused = Compiled::Refused(text);
                                 Some((at, broken(source, part[at], unverified, refused)?))
@@ -102,11 +109,12 @@ pub fn check(
                 Err(why) if part.len() == 1 => Some(vec![(0, why)]),
                 Err(_) => None,
             };
+            let took = format!("({:.1} s)", start.elapsed().as_secs_f64());
             match found {
                 Some(found) if found.is_empty() => match part.as_slice() {
-                    [control] => println!("ok      {}", control.id),
+                    [control] => println!("ok      {} {took}", control.id),
                     _ => println!(
-                        "ok      {package}: {} controls compile together",
+                        "ok      {package}: {} controls compile together {took}",
                         part.len()
                     ),
                 },
@@ -125,11 +133,34 @@ pub fn check(
                         report.broken.push((control.id.clone(), why));
                     }
                     if !rest.is_empty() {
-                        println!("again   {package}: {} controls without them", rest.len());
+                        println!(
+                            "again   {package}: {} controls without them {took}",
+                            rest.len()
+                        );
                         parts.push(rest);
                     }
                 }
                 None => {
+                    let held = doubted.iter().map(|at| part[*at]).collect();
+                    let alone = clear(root, held);
+                    // One build of all of them would be this one again.
+                    if alone.first().is_some_and(|first| first.len() < part.len()) {
+                        println!(
+                            "apart   {package}: {} of {} controls hold an error that another one can have made: {} build(s) for them {took}",
+                            doubted.len(),
+                            part.len(),
+                            alone.len()
+                        );
+                        let all = part.into_iter().enumerate();
+                        let rest: Vec<&Mutant> = all
+                            .filter_map(|(at, control)| (!doubted.contains(&at)).then_some(control))
+                            .collect();
+                        if !rest.is_empty() {
+                            parts.push(rest);
+                        }
+                        parts.extend(alone);
+                        continue;
+                    }
                     let (within, about): (Vec<&Mutant>, Vec<&Mutant>) = part
                         .iter()
                         .partition(|control| reach(root, control) == Reach::Body);
@@ -150,7 +181,7 @@ pub fn check(
                         parts.extend([about, within]);
                         how
                     };
-                    println!("split   {package}: {how} alone");
+                    println!("split   {package}: {how} alone {took}");
                 }
             }
         }
@@ -218,10 +249,56 @@ fn reach(root: &Path, control: &Mutant) -> Reach {
     }
 }
 
-/// The controls of `part`, by their place in it, that the errors of its build name, each with the text of its first one. An error names a
+/// `held` in parts in which an error in the text of one control is its own: a control that changes what others see stands alone, and no two
+/// of a part stand in one body.
+fn clear<'m>(root: &Path, held: Vec<&'m Mutant>) -> Vec<Vec<&'m Mutant>> {
+    let mut parts: Vec<Vec<&Mutant>> = Vec::new();
+    let mut taken: Vec<Vec<(PathBuf, usize)>> = Vec::new();
+    let mut alone = Vec::new();
+    for control in held {
+        if reach(root, control) == Reach::Others {
+            alone.push(vec![control]);
+            continue;
+        }
+        let bodies = bodies_of(root, control);
+        let free = taken
+            .iter()
+            .position(|taken| bodies.iter().all(|body| !taken.contains(body)));
+        let at = free.unwrap_or(parts.len());
+        if at == parts.len() {
+            parts.push(Vec::new());
+            taken.push(Vec::new());
+        }
+        parts[at].push(control);
+        taken[at].extend(bodies);
+    }
+    parts.extend(alone);
+    parts
+}
+
+/// The bodies that `control` changes, each by its file and where it starts.
+fn bodies_of(root: &Path, control: &Mutant) -> Vec<(PathBuf, usize)> {
+    let read = |file: &Path| planted::read(root, file);
+    let places = edits::places(&control.edits, read).unwrap_or_default();
+    let mut bodies = Vec::new();
+    for (file, start, end) in places {
+        let own = read(file).ok().and_then(|source| site::own_bodies(&source));
+        let own = own.unwrap_or_default();
+        let around = own.iter().find(|(from, to)| *from < start && end < *to);
+        bodies.extend(around.map(|(from, _)| (file.to_path_buf(), *from)));
+    }
+    bodies
+}
+
+/// The controls of `part`, by their place in it, that the errors of its build name, each with the text of its first one; and those that
+/// hold an error in their lines and are not named. An error names a
 /// control when it lies in the lines that the control planted, no other control planted in the same body, no other one changes what the rest
 /// of the crate sees, and it is not about two things of one name, which the other one may have brought.
-fn own_errors(root: &Path, part: &[&Mutant], output: &str) -> BTreeMap<usize, String> {
+fn own_errors(
+    root: &Path,
+    part: &[&Mutant],
+    output: &str,
+) -> (BTreeMap<usize, String>, BTreeSet<usize>) {
     const TWICE: [&str; 6] = ["E0428", "E0592", "E0119", "E0201", "E0034", "E0252"];
     let read = |file: &Path| planted::read(root, file);
     let edits: Vec<&[Edit]> = part
@@ -229,32 +306,34 @@ fn own_errors(root: &Path, part: &[&Mutant], output: &str) -> BTreeMap<usize, St
         .map(|control| control.edits.as_slice())
         .collect();
     let Ok(landed) = edits::landed(&edits, read) else {
-        return BTreeMap::new();
+        return Default::default();
     };
     let wide: Vec<usize> = (0..part.len())
         .filter(|at| reach(root, part[*at]) == Reach::Others)
         .collect();
     let mut bodies: BTreeMap<&Path, Vec<(usize, usize)>> = BTreeMap::new();
-    let mut named = BTreeMap::new();
+    let (mut named, mut held) = (BTreeMap::new(), BTreeSet::new());
     for error in site::errors(output) {
         let Some((file, line, _)) = &error.at else {
             continue;
         };
-        if TWICE.iter().any(|code| error.header.contains(code)) {
-            continue;
-        }
         let holds = |landed: &edits::Landed<'_>| {
             Path::new(file).ends_with(landed.file)
                 && landed.lines.0 <= *line
                 && *line <= landed.lines.1
         };
-        let mut held = landed.iter().enumerate().filter_map(|(at, all)| {
-            let one = all.iter().find(|landed| holds(landed))?;
-            Some((at, one))
-        });
-        let (Some((at, here)), None) = (held.next(), held.next()) else {
+        let holders: Vec<(usize, &edits::Landed<'_>)> = landed
+            .iter()
+            .enumerate()
+            .filter_map(|(at, all)| Some((at, all.iter().find(|landed| holds(landed))?)))
+            .collect();
+        held.extend(holders.iter().map(|(at, _)| *at));
+        let [(at, here)] = holders[..] else {
             continue;
         };
+        if TWICE.iter().any(|code| error.header.contains(code)) {
+            continue;
+        }
         if wide.iter().any(|other| *other != at) {
             continue;
         }
@@ -274,7 +353,8 @@ fn own_errors(root: &Path, part: &[&Mutant], output: &str) -> BTreeMap<usize, St
             named.entry(at).or_insert(error.text);
         }
     }
-    named
+    held.retain(|at| !named.contains_key(at));
+    (named, held)
 }
 
 fn by_compiler(control: &Mutant) -> bool {
