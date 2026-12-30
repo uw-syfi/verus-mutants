@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.10
+
+- A vacuity run of several files says the verdicts of each file whose probes are all refused by a proof as soon as the run has ended, before it asks the others once more (a probe over the solver's limit, or one that verified).
+  Before, it said nothing until the last question was answered, so a clock that ended the run there lost every file of it. Each probe has one line, as before.
+
 ## 0.20.9
 
 - `run`: a control whose edit stands in a package below its own starts from the clean builds of `cargo verus focus`. Before, its target directory started empty, so every such control built each dependency again, `vstd` too, inside
