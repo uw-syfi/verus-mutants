@@ -70,55 +70,12 @@ impl Copy {
             !excluded(root, entry.path()) && !out
         };
         let started = std::time::Instant::now();
-        let mut files = Vec::new();
-        for entry in WalkDir::new(root).into_iter().filter_entry(kept) {
-            let entry = entry?;
-            let own = copy.source.join(entry.path().strip_prefix(root)?);
-            if entry.file_type().is_file() {
-                files.push((entry, own));
-            } else {
-                copy_entry(&entry, &own)?;
-            }
-        }
-        // Many small files: most of the time is waiting, so several are copied at once.
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-        let share = files.len().div_ceil(threads).max(1);
-        std::thread::scope(|scope| {
-            let parts: Vec<_> = files
-                .chunks(share)
-                .map(|part| {
-                    scope.spawn(move || -> Result<()> {
-                        for (entry, own) in part {
-                            copy_entry(entry, own)?;
-                            set_time(own, entry.metadata()?.modified()?)?;
-                        }
-                        Ok(())
-                    })
-                })
-                .collect();
-            for part in parts {
-                part.join().expect("a copying thread panicked")?;
-            }
-            anyhow::Ok(())
-        })?;
+        let files = copy_with_times(root, &copy.source, kept)?;
         eprintln!(
-            "private copy: {} files in {:.1} s",
-            files.len(),
+            "private copy: {files} files in {:.1} s",
             started.elapsed().as_secs_f64()
         );
         Ok(copy)
-    }
-
-    /// **A copy with a target directory of its own, inside it.** For controls that change a package their own package
-    /// depends on: the build of that package holds the planted text, and so does each one between the two. In the project's
-    /// target directory Cargo would later take them for clean builds, since the file it compares is as old as before. Here
-    /// they go with the copy, and between two controls each file that was changed is newer than any build of it.
-    pub fn apart(root: &Path, target: &Path) -> Result<(Copy, PathBuf)> {
-        let mut copy = Copy::of(root, target)?;
-        copy.renewed = true;
-        let own = copy.source.join("target");
-        fs::create_dir_all(&own).with_context(|| format!("creating {}", own.display()))?;
-        Ok((copy, own))
     }
 
     /// Gives every file of the copy a new time, now and each time that one is put back. So nothing that an earlier build left counts as built, by this run or by one before it that
@@ -162,6 +119,100 @@ impl Copy {
         }
         result
     }
+}
+
+/// **A target directory of its own for one control that changes a package its own package depends on**, inside the copy. The
+/// build of that package holds the planted text, and so does each one between the two: in the project's target directory
+/// Cargo would later take them for clean builds, since a file that is put back is as old as before. This one goes with the
+/// control. It starts with the clean builds of `cargo verus focus`, which were made of this copy at this path, so Cargo
+/// builds what holds the planted text and nothing else.
+pub struct Apart(PathBuf);
+
+/// The folder of a target directory that `cargo verus focus` builds in.
+const FOCUS: &str = "verus-partial";
+
+impl Apart {
+    pub fn of(copy: &Path, target: &Path) -> Result<Apart> {
+        let apart = Apart(copy.join("target"));
+        remove_any(&apart.0)?;
+        fs::create_dir_all(&apart.0).with_context(|| format!("creating {}", apart.0.display()))?;
+        let clean = target.join(FOCUS);
+        if !clean.is_dir() {
+            return Ok(apart);
+        }
+        let started = std::time::Instant::now();
+        // Cargo holds these while it builds: no build is copied half.
+        let mut held = Vec::new();
+        for entry in WalkDir::new(&clean).max_depth(2) {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy();
+            if entry.file_type().is_file() && name.starts_with(".cargo-") && name.ends_with("lock")
+            {
+                let lock = fs::File::open(entry.path())?;
+                lock.lock_shared()?;
+                held.push(lock);
+            }
+        }
+        let own = apart.0.join(FOCUS);
+        let files = copy_with_times(&clean, &own, |entry| {
+            entry.file_name() != "incremental" || !entry.file_type().is_dir()
+        })?;
+        eprintln!(
+            "planted   clean builds copied: {files} files in {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
+        Ok(apart)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Apart {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Copies what `kept` lets through of the tree at `from` to `to`, each file with its modification time. How many files.
+fn copy_with_times(
+    from: &Path,
+    to: &Path,
+    kept: impl Fn(&walkdir::DirEntry) -> bool,
+) -> Result<usize> {
+    let mut files = Vec::new();
+    for entry in WalkDir::new(from).into_iter().filter_entry(kept) {
+        let entry = entry?;
+        let own = to.join(entry.path().strip_prefix(from)?);
+        if entry.file_type().is_file() {
+            files.push((entry, own));
+        } else {
+            copy_entry(&entry, &own)?;
+        }
+    }
+    // Many small files: most of the time is waiting, so several are copied at once.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let share = files.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = files
+            .chunks(share)
+            .map(|part| {
+                scope.spawn(move || -> Result<()> {
+                    for (entry, own) in part {
+                        copy_entry(entry, own)?;
+                        set_time(own, entry.metadata()?.modified()?)?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        for part in parts {
+            part.join().expect("a copying thread panicked")?;
+        }
+        anyhow::Ok(())
+    })?;
+    Ok(files.len())
 }
 
 /// The lock at `path`, or `None` while another run holds it. A run that ends removes its lock, so one that was got on a file

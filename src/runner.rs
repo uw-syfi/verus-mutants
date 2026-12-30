@@ -1306,7 +1306,6 @@ fn execute_planted(
     let log_root = root.join("target/verus-mutants/logs");
     let mut clean = BTreeSet::new();
     let copy = materialize::Copy::of(root, &target)?;
-    let mut apart = None;
     let mutants = if share && !fail_fast {
         let shared =
             execute_together(root, &target, mutants, config, &mut clean, &copy, &mut runs)?;
@@ -1338,11 +1337,11 @@ fn execute_planted(
             if owner == Some(mutant.package.as_str()) {
                 copy.with(&planted, |source| run(source, &target))?
             } else {
-                if apart.is_none() {
-                    apart = Some(materialize::Copy::apart(root, &target)?);
-                }
-                let (copy, own) = apart.as_ref().expect("made above");
-                copy.with(&planted, |source| run(source, own))?
+                copy.with(&planted, |source| {
+                    let own = materialize::Apart::of(source, &target)?;
+                    build_planted(source, own.path(), &mutant, config)?;
+                    run(source, own.path())
+                })?
             }
         };
         let log = PathBuf::from(format!("target/verus-mutants/logs/{}.log", mutant.id));
@@ -1602,6 +1601,34 @@ fn planted_baselines(
             );
         }
     }
+    Ok(())
+}
+
+/// For a control whose edits stand in a package below its own: builds every package that holds the planted text, with nothing
+/// proved, by `[planted_features] build_command` and in the baseline's time, so the control's own time is for its proof. It
+/// decides nothing. What does not build, or not in time, fails in the control's own command too, and is judged there.
+fn build_planted(
+    source: &Path,
+    target: &Path,
+    mutant: &Mutant,
+    config: &config::Config,
+) -> Result<()> {
+    if config.planted_features.build_command.is_empty() {
+        return Ok(());
+    }
+    let command = oracle::expand(&config.planted_features.build_command, mutant, 0);
+    let limit = config.verification.baseline_timeout();
+    let _slot = Slot::take(target, &mutant.package)?;
+    let raw = oracle::run_process(source, target, &command, limit)?;
+    let how = match raw.returncode {
+        _ if raw.timed_out => "not all built: the time was over",
+        Some(0) => "built",
+        _ => "not all built: an error",
+    };
+    eprintln!(
+        "planted   the packages with the planted text, nothing proved: {how} ({:.2}s)",
+        raw.elapsed_seconds
+    );
     Ok(())
 }
 

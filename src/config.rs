@@ -463,6 +463,9 @@ pub struct PlantedFeaturesConfig {
     /// this first; only a refusal at the site counts, and any other result
     /// runs `command` on the whole package, whose verdict stands. Empty: off.
     pub scoped_command: Vec<String>,
+    /// Optional: `command` with nothing proved (`-- --no-verify`). A control whose edits stand in a package below its own
+    /// runs it first, in the time of `baseline_command`: it builds the packages between the two, and decides nothing.
+    pub build_command: Vec<String>,
     /// The included file each entry of `expect` is in, by control id.
     #[serde(skip)]
     pub expect_files: BTreeMap<String, PathBuf>,
@@ -479,6 +482,7 @@ pub struct PlantedProfile {
     pub command: Option<Vec<String>>,
     pub baseline_command: Option<Vec<String>>,
     pub scoped_command: Option<Vec<String>>,
+    pub build_command: Option<Vec<String>>,
 }
 
 impl PlantedFeaturesConfig {
@@ -499,6 +503,9 @@ impl PlantedFeaturesConfig {
         }
         if let Some(command) = profile.scoped_command {
             self.scoped_command = command;
+        }
+        if let Some(command) = profile.build_command {
+            self.build_command = command;
         }
         Ok(())
     }
@@ -521,6 +528,7 @@ impl PlantedFeaturesConfig {
                 &mut profile.command,
                 &mut profile.baseline_command,
                 &mut profile.scoped_command,
+                &mut profile.build_command,
             ]
             .into_iter()
             .flatten()
@@ -529,6 +537,7 @@ impl PlantedFeaturesConfig {
             &mut self.command,
             &mut self.baseline_command,
             &mut self.scoped_command,
+            &mut self.build_command,
         ];
         for command in commands.into_iter().chain(profiles) {
             for part in command {
@@ -563,6 +572,7 @@ impl Default for PlantedFeaturesConfig {
             expect: BTreeMap::new(),
             require_sites: false,
             scoped_command: Vec::new(),
+            build_command: Vec::new(),
             expect_files: BTreeMap::new(),
             profiles: BTreeMap::new(),
         }

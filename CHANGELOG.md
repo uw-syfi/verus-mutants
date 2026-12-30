@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.9
+
+- `run`: a control whose edit stands in a package below its own starts from the clean builds of `cargo verus focus`. Before, its target directory started empty, so every such control built each dependency again, `vstd` too, inside
+  its own time: a site's module ran into its limit there, and the whole package was verified behind it.
+- `[planted_features] build_command`, optional, at the top or in a profile: such a control first builds the packages that hold its planted text, with nothing proved and in the baseline's time. It decides nothing.
+
 ## 0.20.8
 
 - `compile`: a build that its time limit stopped says `unread`, with the number of its controls. No other build of that package is begun, no control of it is called broken, and the run fails with their names. Before, the

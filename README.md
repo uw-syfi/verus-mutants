@@ -529,7 +529,8 @@ every control alone from time to time, and compare.
 
 The edits of a control stand in one library: its own package's, or that of a package its own depends on (the id names the package that has to
 refuse it). In the second case the planted text is in every build between the two, so such a control builds in a target directory of its own
-inside the private copy, which starts empty and goes with it.
+inside the private copy, which starts with the clean builds of `cargo verus focus` and goes with the control. `build_command`
+([below](#building-what-holds-the-planted-text)) builds what holds the planted text before the control's own time begins.
 
 The control's commands are the same as those of a control behind the cfg, `--cfg` included (it then names the control in the command and
 turns nothing on), and run in the same copy.
@@ -675,10 +676,24 @@ fallback costs one extra scoped run, and the log holds both outputs. Only a scop
 run that exited 0 and cannot be judged (see above) ends there, as the control's
 `infrastructure-failure`.
 
+#### Building what holds the planted text
+
+A control may change a package that its own package depends on. Every package between the two is then built with the planted
+text before the first proof begins. With `build_command` that has a time of its own, `baseline_timeout_seconds`:
+
+```toml
+[planted_features]
+build_command = ["cargo", "verus", "focus", "-p", "{package}", "--features", "mutant", "--", "--cfg",
+                 '{cfg_key}="{control}"', "--no-verify"]
+```
+
+It runs for such a control alone, and before `scoped_command`. It decides nothing: what does not build, or not in time, fails
+in the control's own command as well and is judged there.
+
 #### Profiles
 
-`[planted_features.profiles.NAME]` sets any of `command`, `baseline_command`
-and `scoped_command`; `run --planted-profile NAME` uses them instead of the
+`[planted_features.profiles.NAME]` sets any of `command`, `baseline_command`,
+`scoped_command` and `build_command`; `run --planted-profile NAME` uses them instead of the
 top-level ones. A project can keep one configuration for a pre-merge run that
 verifies only each control's package and a post-merge run that verifies its
 dependencies too. An unknown profile name or key is an error.
