@@ -1092,6 +1092,21 @@ fn execute_vacuity_batch(
         }
         return Ok(results);
     }
+    // The files whose probes are all refused by a proof are said now: no later question touches those, and a caller whose clock ends
+    // the run during one keeps their verdicts.
+    let mut said = BTreeSet::new();
+    for file in texts.keys() {
+        let probes = || {
+            batch
+                .iter()
+                .zip(&executions)
+                .filter(|(p, _)| p.file == *file)
+        };
+        if probes().all(|(_, e)| e.outcome == Outcome::KilledByProof) {
+            say_file(worker, root, file, probes())?;
+            said.insert(file.clone());
+        }
+    }
     // One module that a `cfg` leaves out makes Verus refuse the whole run. The probes in the others are asked again without it.
     let mut asked: Vec<usize> = (0..batch.len()).collect();
     loop {
@@ -1125,29 +1140,47 @@ fn execute_vacuity_batch(
         }
         asked = left;
     }
-    let mut results: Vec<MutantResult> = Vec::new();
-    let mut probes_in: BTreeMap<PathBuf, usize> = BTreeMap::new();
-    for probe in &batch {
-        *probes_in.entry(probe.file.clone()).or_default() += 1;
+    for file in texts.keys().filter(|file| !said.contains(*file)) {
+        let probes = batch.iter().zip(&executions);
+        say_file(worker, root, file, probes.filter(|(p, _)| p.file == *file))?;
     }
-    for (mutant, execution) in batch.into_iter().zip(executions) {
-        if let Some(count) = probes_in.remove(&mutant.file) {
-            eprintln!(
-                "worker {worker} vacuity batch: {count} probe(s) in {}",
-                mutant.file.display()
-            );
-        }
-        let log = PathBuf::from(format!("target/verus-mutants/logs/{}.log", mutant.id));
-        fs::write(root.join(&log), &execution.output)?;
+    let results = batch.into_iter().zip(executions);
+    Ok(results
+        .map(|(mutant, execution)| {
+            let log = vacuity_log(&mutant);
+            result(mutant, execution, log)
+        })
+        .collect())
+}
+
+/// Where the log of a vacuity probe stands, from the project's root.
+fn vacuity_log(probe: &Mutant) -> PathBuf {
+    PathBuf::from(format!("target/verus-mutants/logs/{}.log", probe.id))
+}
+
+/// Says the verdicts of one file's probes and writes their logs: a line with their number, then one for each. Once a file.
+fn say_file<'a>(
+    worker: usize,
+    root: &Path,
+    file: &Path,
+    probes: impl Iterator<Item = (&'a Mutant, &'a oracle::Execution)>,
+) -> Result<()> {
+    let probes: Vec<_> = probes.collect();
+    eprintln!(
+        "worker {worker} vacuity batch: {} probe(s) in {}",
+        probes.len(),
+        file.display()
+    );
+    for (probe, execution) in probes {
+        fs::write(root.join(vacuity_log(probe)), &execution.output)?;
         eprintln!(
             "worker {worker}   {} {}: {:?}",
-            mutant.id,
-            mutant.function.as_deref().unwrap_or("?"),
+            probe.id,
+            probe.function.as_deref().unwrap_or("?"),
             execution.outcome
         );
-        results.push(result(mutant, execution, log));
     }
-    Ok(results)
+    Ok(())
 }
 
 /// Asks the probes of `batch` that are over the solver's limit once more, all in
