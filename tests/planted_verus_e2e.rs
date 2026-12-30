@@ -408,7 +408,7 @@ fn a_control_with_its_edit_in_a_crate_below_builds_what_holds_it_and_nothing_els
         ("mut-refused", "reads", "3"),
         ("mut-elsewhere", "still", "3"),
         ("mut-broken", "reads", "no_such_name()"),
-        ("mut-harmless", "reads", "1 + 1"),
+        ("mut-harmless", "reads", "1int + 1int"),
     ];
     for (name, site, with) in controls {
         append(
@@ -433,11 +433,18 @@ fn a_control_with_its_edit_in_a_crate_below_builds_what_holds_it_and_nothing_els
     assert_eq!(
         pairs(&outcomes(&root, &output)),
         [
-            ("mut-broken", "invalid"),
+            ("mut-broken", "killed-elsewhere"),
             ("mut-elsewhere", "killed-elsewhere"),
             ("mut-harmless", "survived"),
             ("mut-refused", "killed-by-proof"),
         ],
+        "{said}"
+    );
+    // One that does not compile is named as that, and never as refused by a proof.
+    let broken = "in crate-b/src/reads.rs::reads; refused by the compiler (crate-a/src/lib.rs";
+    assert_eq!(said.matches(broken).count(), 1, "{said}");
+    assert!(
+        said.contains("do not compile, so no proof was asked (1, the first PF-crate-b.mut-broken)"),
         "{said}"
     );
     assert_eq!(said.matches("nothing proved: built (").count(), 3, "{said}");
