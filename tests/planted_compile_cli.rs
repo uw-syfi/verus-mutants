@@ -111,6 +111,39 @@ fn controls_of_a_package_compile_together_and_one_the_compiler_refuses_alone() {
 }
 
 #[test]
+fn a_build_that_does_not_end_in_its_time_says_nothing_of_any_control() {
+    // The compiler never comes to the end of it.
+    let endless = (
+        "mut-endless",
+        "last",
+        "proof",
+        "last",
+        "1",
+        "{ const NEVER: u64 = loop {}; NEVER }",
+    );
+    for controls in [&[ALL, endless, TYPED][..], &[endless][..]] {
+        let dir = project("", controls);
+        let config = dir.path().join(".verus-mutants.toml");
+        let text = fs::read_to_string(&config).unwrap();
+        fs::write(&config, text + "[verification]\ntimeout_seconds = 5\n").unwrap();
+        let (ok, text) = compile(dir.path(), &[]);
+        assert!(!ok, "{text}");
+        assert!(text.contains("unread  app: "), "{text}");
+        assert!(text.contains("did not end in 5 s"), "{text}");
+        assert!(
+            !text.contains("BROKEN") && !text.contains("split") && text.contains(", 1 build(s)"),
+            "{text}"
+        );
+        let last = text.lines().last().unwrap();
+        assert!(
+            last.contains(&format!("{} control(s) were not read", controls.len()))
+                && controls.iter().all(|c| last.contains(c.0)),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn a_control_that_no_longer_compiles_is_broken_by_name() {
     let dir = project("", &[ALL, STALE, TYPED]);
     let (ok, text) = compile(dir.path(), &[]);

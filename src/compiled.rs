@@ -14,6 +14,9 @@
 //! compiler refuses is always planted alone. Each line says the seconds of its build, so a run that is stopped has said where its time
 //! went.
 //!
+//! A build that does not end in its time says nothing: its controls are named as not read, no other build of that package is begun, and
+//! the run fails without calling one of them broken.
+//!
 //! With [`Front::Ghost`] Verus reads the planted code, and proves nothing: a name that is gone from a proof block or a spec function is
 //! seen too, and a control that the compiler has to refuse has to be refused here.
 //!
@@ -49,6 +52,8 @@ pub struct Report {
     pub runs: usize,
     /// Each control that is broken, and why.
     pub broken: Vec<(String, String)>,
+    /// The controls without an answer: the build of their package did not end in its time.
+    pub unread: Vec<String>,
 }
 
 /// Builds the library of each package with its `controls` planted. `unverified`: the packages Verus checks nothing in. `answered` hears of each
@@ -100,9 +105,15 @@ pub fn check(
     }
     let mut groups: Vec<Group<'_>> = groups.into_iter().collect();
     groups.sort_by_key(|((package, _), _)| order.iter().position(|name| name == package));
+    let mut stopped: BTreeMap<&str, String> = BTreeMap::new();
     for ((package, _), group) in groups {
         let builds = apart(root, group);
         let mut parts: Vec<Vec<&Mutant>> = builds.into_iter().rev().collect();
+        // One build of this package did not end in its time: each other one has as much to do.
+        if let Some(why) = stopped.get(package) {
+            let left: Vec<&Mutant> = parts.drain(..).flatten().collect();
+            unread(&mut report, package, &left, why);
+        }
         while let Some(part) = parts.pop() {
             let together: Vec<Edit> = part.iter().flat_map(|c| c.edits.clone()).collect();
             // Nothing but this build refuses it then.
@@ -115,11 +126,16 @@ pub fn check(
             let start = Instant::now();
             // The controls that hold an error, and none of them is surely its maker, by their places in `part`.
             let mut doubted = BTreeSet::new();
+            let mut late = None;
             // What is broken, by its place in `part`; `None`: they fail, and no error names one.
             let found = match edits::plant(&together, |file| planted::read(root, file)) {
                 Ok(planted) => copy.with(&planted, |source| {
                     report.runs += 1;
                     let built = oracle::compile(source, target, package, build)?;
+                    if let Compiled::Stopped(why) = built {
+                        late = Some(why);
+                        return Ok(None);
+                    }
                     Ok(match (part.as_slice(), built) {
                         ([control], built) => Some(
                             broken(source, control, last, built)
@@ -128,7 +144,7 @@ pub fn check(
                                 .collect::<Vec<_>>(),
                         ),
                         (_, Compiled::Clean) => Some(Vec::new()),
-                        (_, Compiled::Unknown(_)) => None,
+                        (_, Compiled::Unknown(_) | Compiled::Stopped(_)) => None,
                         (_, Compiled::Refused(output)) => {
                             let (own, held) = own_errors(root, &part, &output);
                             doubted = held;
@@ -144,6 +160,14 @@ pub fn check(
                 Err(_) => None,
             };
             let took = format!("({:.1} s)", start.elapsed().as_secs_f64());
+            if let Some(why) = late {
+                // No word on any of them, so none is broken, and halves would only take as long again.
+                let left: Vec<&Mutant> =
+                    part.into_iter().chain(parts.drain(..).flatten()).collect();
+                unread(&mut report, package, &left, &why);
+                stopped.insert(package, why);
+                continue;
+            }
             match found {
                 Some(found) if found.is_empty() => {
                     match part.as_slice() {
@@ -226,6 +250,14 @@ pub fn check(
     }
     report.broken.sort();
     Ok(report)
+}
+
+/// Says that nobody has read `left`, and why.
+fn unread(report: &mut Report, package: &str, left: &[&Mutant], why: &str) {
+    println!("unread  {package}: {} controls: {why}", left.len());
+    report
+        .unread
+        .extend(left.iter().map(|control| control.id.clone()));
 }
 
 /// `group` in as few parts as this finds, no two edits of a part in one place. A control whose places are not found joins
@@ -421,7 +453,7 @@ fn broken(source: &Path, control: &Mutant, last: Option<&str>, built: Compiled) 
             })
         }
         Compiled::Clean => return None,
-        Compiled::Unknown(why) => return Some(why),
+        Compiled::Unknown(why) | Compiled::Stopped(why) => return Some(why),
         Compiled::Refused(output) => output,
     };
     let place = site.and_then(Site::parse);

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.8
+
+- `compile`: a build that its time limit stopped says `unread`, with the number of its controls. No other build of that package is begun, no control of it is called broken, and the run fails with their names. Before, the
+  stop counted as "they fail together": the controls were halved and built again, each time to the same limit, and the last one alone was called `BROKEN`.
+
 ## 0.20.7
 
 - `compile`: a control with `by = "compiler"` that is refused in its site for a name that is not there (E0425, E0433, E0599, E0609) is broken. Before, one whose name a refactor had taken away passed for rightly refused. An entry whose

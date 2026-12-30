@@ -225,6 +225,12 @@ pub fn compile(
         "{} control(s) are broken under {by}",
         report.broken.len()
     );
+    anyhow::ensure!(
+        report.unread.is_empty(),
+        "{} control(s) were not read, for their build did not end in its time: {}",
+        report.unread.len(),
+        report.unread.join(" ")
+    );
     Ok(())
 }
 
