@@ -359,6 +359,112 @@ fn a_control_builds_one_crate() {
     }
 }
 
+/// Controls of `crate-b` whose edit stands in `crate-a`: each has the verdict that it has always had, and only the two crates that
+/// hold the planted text are built for it, before the control's own time.
+#[test]
+#[ignore = "needs cargo verus and VERUS_FIXTURE_VSTD"]
+fn a_control_with_its_edit_in_a_crate_below_builds_what_holds_it_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, target) = (dir.path().join("w"), dir.path().join("target"));
+    let build = "build_command = [\"cargo\", \"verus\", \"focus\", \"-p\", \"{package}\", \"--features\", \"mutant\", \"--\", \
+                 \"--cfg\", 'verus_mutant=\"{control}\"', \"--no-verify\"]\n";
+    workspace(
+        &root,
+        &FOCUS.replacen(
+            "[planted_features.profiles",
+            &format!("{build}[planted_features.profiles"),
+            1,
+        ),
+    );
+    let append = |file: &str, text: &str| {
+        let old = fs::read_to_string(root.join(file)).unwrap();
+        fs::write(root.join(file), old + text).unwrap();
+    };
+    append(
+        "crate-a/src/lib.rs",
+        "verus! {\npub open spec fn two() -> int { 2 }\n}\n",
+    );
+    let manifest = fs::read_to_string(root.join("crate-b/Cargo.toml")).unwrap();
+    let manifest = manifest.replace(
+        "[package.metadata",
+        "[features]\nmutant = []\n[package.metadata",
+    );
+    fs::write(root.join("crate-b/Cargo.toml"), manifest).unwrap();
+    append("crate-b/src/lib.rs", "pub mod reads;\npub mod still;\n");
+    let module = |name: &str, what: &str| {
+        format!("use vstd::prelude::*;\nverus! {{\npub proof fn {name}() ensures {what} {{}}\n}}\n")
+    };
+    fs::write(
+        root.join("crate-b/src/reads.rs"),
+        module("reads", "crate_a::two() == 2"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("crate-b/src/still.rs"),
+        module("still", "1 + 1 == 2"),
+    )
+    .unwrap();
+    let controls = [
+        ("mut-refused", "reads", "3"),
+        ("mut-elsewhere", "still", "3"),
+        ("mut-broken", "reads", "no_such_name()"),
+        ("mut-harmless", "reads", "1 + 1"),
+    ];
+    for (name, site, with) in controls {
+        append(
+            ".verus-mutants.toml",
+            &format!(
+                "[planted_features.expect.\"PF-crate-b.{name}\"]\nsite = \"crate-b/src/{site}.rs::{site}\"\n\
+                 [[planted_features.expect.\"PF-crate-b.{name}\".edit]]\nfile = \"crate-a/src/lib.rs\"\nfn = \"two\"\n\
+                 replace = \"{{ 2 }}\"\nwith = \"{{ {with} }}\"\n"
+            ),
+        );
+    }
+    let mut args = Vec::new();
+    let ids: Vec<String> = controls
+        .iter()
+        .map(|c| format!("PF-crate-b.{}", c.0))
+        .collect();
+    for id in &ids {
+        args.extend(["--mutant", id.as_str()]);
+    }
+    let output = tool(&root, &target, &[], &args).output().unwrap();
+    let said = text(&output);
+    assert_eq!(
+        pairs(&outcomes(&root, &output)),
+        [
+            ("mut-broken", "invalid"),
+            ("mut-elsewhere", "killed-elsewhere"),
+            ("mut-harmless", "survived"),
+            ("mut-refused", "killed-by-proof"),
+        ],
+        "{said}"
+    );
+    assert_eq!(said.matches("nothing proved: built (").count(), 3, "{said}");
+    assert_eq!(
+        said.matches("nothing proved: not all built: an error")
+            .count(),
+        1,
+        "{said}"
+    );
+    for (name, ..) in controls.iter().filter(|c| c.0 != "mut-broken") {
+        let log = root.join(format!("target/verus-mutants/logs/PF-crate-b.{name}.log"));
+        let log = fs::read_to_string(log).unwrap();
+        let built = log
+            .lines()
+            .filter(|l| l.contains("Checking ") || l.contains("Compiling "));
+        assert!(
+            built.clone().all(|l| l.contains("crate-b ")),
+            "{name}, in its own time: {log}"
+        );
+    }
+    // Nothing planted is left where the clean builds are: the project's own crates verify there, and none of them is built again.
+    let clean = tool(&root, &target, &[], &["--mutant", "PF-crate-b.mut-refused"])
+        .output()
+        .unwrap();
+    assert!(clean.status.success(), "{}", text(&clean));
+}
+
 /// What `compile` says of the controls `edits` of `crate-a`, each its name, how it is refused, its site, and what is replaced by what in `src/ghost.rs`.
 fn compiled(edits: &[(&str, &str, &str, &str, &str)], args: &[&str]) -> (bool, String) {
     const GHOST: &str = "use vstd::prelude::*;\nverus! {\npub struct Way { pub steps: nat }\npub open spec fn long(w: Way) -> bool { w.steps > 3 }\n\

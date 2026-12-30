@@ -593,6 +593,7 @@ fn features(config: &PlantedFeaturesConfig) -> BTreeSet<&str> {
         &config.command,
         &config.baseline_command,
         &config.scoped_command,
+        &config.build_command,
     ];
     let named = commands.into_iter().flat_map(|command| {
         let cargo = command.split(|word| word == "--").next().unwrap_or(command);

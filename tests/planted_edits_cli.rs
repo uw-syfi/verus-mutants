@@ -644,7 +644,7 @@ fn an_edit_in_a_dependency_builds_in_a_target_directory_that_goes_with_the_copy(
         !targets.is_empty()
             && targets
                 .lines()
-                .all(|t| t.contains("build/verus-mutants-sources/run-") && t.ends_with("/target")),
+                .all(|t| t.ends_with("build/verus-mutants-sources/copy/target")),
         "never the project's own: {targets}"
     );
     let left = fs::read_dir(root.join("build/verus-mutants-sources"));
@@ -654,6 +654,73 @@ fn an_edit_in_a_dependency_builds_in_a_target_directory_that_goes_with_the_copy(
     assert!(ok && text.contains("1 package(s), 1 build(s)"), "{text}");
     let base = fs::read_to_string(root.join("base/src/lib.rs")).unwrap();
     assert!(base.contains("n < 4"));
+}
+
+/// Such a control starts from the clean builds, each as old as it is, and its `build_command` goes first; how that ends
+/// decides nothing.
+#[test]
+fn an_edit_in_a_dependency_starts_from_the_clean_builds_and_builds_before_it_proves() {
+    let ends = [
+        ("exit 0", "built ("),
+        ("exit 7", "not all built: an error"),
+        ("sleep 30", "not all built: the time was over"),
+    ];
+    for (end, said) in ends {
+        let dir = two_packages("base/src/lib.rs", "");
+        let root = dir.path();
+        write(
+            root,
+            "build/verus-partial/debug/deps/libbase.rmeta",
+            "clean",
+        );
+        write(root, "build/verus-partial/debug/incremental/x", "large");
+        write(root, "build/debug/deps/other", "not of cargo verus focus");
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let lib = root.join("build/verus-partial/debug/deps/libbase.rmeta");
+        let lib = fs::File::options().append(true).open(lib).unwrap();
+        lib.set_modified(old).unwrap();
+        let build = format!(
+            "cd $CARGO_TARGET_DIR; echo build $PWD >> {0}/targets; find . -type f -name '[a-z]*' >> {0}/found; \
+             stat -c %Y verus-partial/debug/deps/libbase.rmeta >> {0}/found; grep -c true ../base/src/lib.rs >> {0}/found; {end}",
+            root.display()
+        );
+        let build = toml::Value::String(build);
+        let config = fs::read_to_string(root.join(".verus-mutants.toml")).unwrap();
+        let config = config.replace(
+            "baseline_command = [\"true\"]\n",
+            &format!("baseline_command = [\"true\"]\nbuild_command = [\"sh\", \"-c\", {build}]\n"),
+        );
+        let limit = "[verification]\ntimeout_seconds = 60\nbaseline_timeout_seconds = 2\n";
+        write(root, ".verus-mutants.toml", &format!("{config}{limit}"));
+        let (ok, text) = tool(root, &["run", "--planted-only"]);
+        assert!(ok && text.contains(said), "{end}: {text}");
+        let killed = ("mut-base".to_owned(), "killed-by-proof".to_owned());
+        assert_eq!(outcomes(root), [killed], "{end}");
+        let found = fs::read_to_string(root.join("found")).unwrap();
+        assert_eq!(
+            found, "./verus-partial/debug/deps/libbase.rmeta\n1700000000\n1\n",
+            "the clean build alone, with its time, beside the planted text"
+        );
+        let targets = fs::read_to_string(root.join("targets")).unwrap();
+        let first: Vec<bool> = targets.lines().map(|l| l.starts_with("build ")).collect();
+        assert_eq!(first, [true, false], "{targets}");
+        let clean = fs::read_to_string(root.join("build/verus-partial/debug/deps/libbase.rmeta"));
+        assert_eq!(clean.unwrap(), "clean");
+    }
+}
+
+/// A control in its own package has no such build: nothing of it stands in another one.
+#[test]
+fn an_edit_in_the_controls_own_package_runs_no_build_command() {
+    let dir = project(CLEAN, &[("mut-all", TAKES_ALL)]);
+    let config = fs::read_to_string(dir.path().join(".verus-mutants.toml")).unwrap();
+    let config = config.replace(
+        "command = [\"true\"]\n",
+        "command = [\"true\"]\nbuild_command = [\"false\"]\n",
+    );
+    write(dir.path(), ".verus-mutants.toml", &config);
+    let (ok, text) = tool(dir.path(), &["run", "--planted-only"]);
+    assert!(ok && !text.contains("nothing proved"), "{text}");
 }
 
 #[test]
