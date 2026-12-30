@@ -319,6 +319,8 @@ pub enum Compiled {
     Refused(String),
     /// Neither: why nothing is known.
     Unknown(String),
+    /// The build's own time was over before it ended: it says nothing of what it built.
+    Stopped(String),
 }
 
 /// The cfg of a build by [`compile`]. It gives these builds a place of their own in the target directory, so the
@@ -366,7 +368,7 @@ pub fn compile(
     let raw = run_process(source, target, &command, timeout_seconds)?;
     let end = || tail(&raw.output, 4000).to_owned();
     Ok(match raw.returncode {
-        _ if raw.timed_out => Compiled::Unknown(format!(
+        _ if raw.timed_out => Compiled::Stopped(format!(
             "`{}` did not end in {timeout_seconds} s",
             command.join(" ")
         )),
