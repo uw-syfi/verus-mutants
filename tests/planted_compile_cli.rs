@@ -123,10 +123,7 @@ fn a_build_that_does_not_end_in_its_time_says_nothing_of_any_control() {
     );
     for controls in [&[ALL, endless, TYPED][..], &[endless][..]] {
         let dir = project("", controls);
-        let config = dir.path().join(".verus-mutants.toml");
-        let text = fs::read_to_string(&config).unwrap();
-        fs::write(&config, text + "[verification]\ntimeout_seconds = 5\n").unwrap();
-        let (ok, text) = compile(dir.path(), &[]);
+        let (ok, text) = compile(dir.path(), &["--build-seconds", "5"]);
         assert!(!ok, "{text}");
         assert!(text.contains("unread  app: "), "{text}");
         assert!(text.contains("did not end in 5 s"), "{text}");

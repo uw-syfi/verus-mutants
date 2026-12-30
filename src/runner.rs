@@ -150,13 +150,15 @@ fn retain_packages(mutants: &mut Vec<Mutant>, root: &Path, selected: &[String]) 
 }
 
 /// `compile`: the controls kept outside the source, of `selected` packages (all when empty) and `ids` (all when empty).
-/// `answered`: the file that gets each one's id as soon as it is judged. `front`: who reads the planted code.
+/// `answered`: the file that gets each one's id as soon as it is judged. `front`: who reads the planted code. `build_seconds`: the time of
+/// each build, in place of the configured one.
 pub fn compile(
     manifest: &Path,
     selected: &[String],
     ids: &[String],
     front: Front,
     answered: Option<&Path>,
+    build_seconds: Option<u64>,
 ) -> Result<()> {
     let started = Instant::now();
     let mut loaded = config::load(manifest)?;
@@ -179,7 +181,7 @@ pub fn compile(
     let target = cargo::target_directory(&loaded.root)?;
     let unverified = cargo::unverified(&loaded.root)?;
     let packages = cargo::workspace_packages(&loaded.root)?;
-    let timeout = loaded.config.verification.timeout_seconds;
+    let timeout = build_seconds.unwrap_or(loaded.config.verification.timeout_seconds);
     let mut said = match answered {
         None => None,
         Some(file) => {

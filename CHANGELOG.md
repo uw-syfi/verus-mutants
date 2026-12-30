@@ -4,6 +4,7 @@
 
 - `compile`: a build that its time limit stopped says `unread`, with the number of its controls. No other build of that package is begun, no control of it is called broken, and the run fails with their names. Before, the
   stop counted as "they fail together": the controls were halved and built again, each time to the same limit, and the last one alone was called `BROKEN`.
+- `compile --build-seconds N`: the time of each build, in place of `verification.timeout_seconds`, for a caller with a clock of its own over the whole run.
 
 ## 0.20.7
 

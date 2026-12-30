@@ -126,6 +126,11 @@ struct CompileArgs {
     /// no answer.
     #[arg(long, value_name = "FILE")]
     answered: Option<PathBuf>,
+
+    /// The time of each build in seconds, in place of `verification.timeout_seconds`: for a caller with a clock of its own over the
+    /// whole run.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    build_seconds: Option<u64>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -419,6 +424,7 @@ fn run(cli: Cli) -> Result<()> {
                 oracle::Front::Plain
             },
             args.answered.as_deref(),
+            args.build_seconds,
         ),
         Command::Plain(args) => runner::plain(runner::PlainOptions {
             manifest: &args.manifest_path,
