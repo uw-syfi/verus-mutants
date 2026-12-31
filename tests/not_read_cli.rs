@@ -86,7 +86,10 @@ fn a_file_that_does_not_parse_is_named() {
                 .any(|l| l.starts_with(&format!("warning: not read: app/src/broken.rs: {place}"))),
             "{errors}"
         );
-        assert_eq!(text(&output.stdout).trim(), "1 mutant(s) selected, none run");
+        assert_eq!(
+            text(&output.stdout).trim(),
+            "1 mutant(s) selected, none run"
+        );
     }
 }
 
