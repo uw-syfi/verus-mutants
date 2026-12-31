@@ -1,10 +1,17 @@
 # Changelog
 
-## 0.21.0
+## 0.22.0
 
 - New probe `--operator unreached-branch`: an assertion of `false` at the entry of each `match` arm, `if` or `else` block and `else` of a `let`, in exec and proof functions. One that verifies is `unreached`: nothing reaches the
   branch, so what is proved in it is proved of nothing. All branches of a file are asked in one run. Never implied; a run with such a finding ends with 5, as one with a vacuous requires does. A branch that says itself that
   nothing reaches it (`unreached()`, `assert(false)`) is printed and not asked.
+
+## 0.21.0
+
+- Discovery reads a file whose plain code has one of Verus's keywords for a name (a field `exec`), as `plain` did already. Before, `run` and `list` skipped such a file whole, with a warning, so no requires in it was probed.
+- A file, or a `verus!` body, that does not parse is named in one form, `warning: not read: PATH: line L, column C: why`, in place of two. The run goes on; a caller that wants every requires asked fails on that line.
+- `run --select-only` says how many mutants a selection has and builds, runs and writes nothing. Asked for the vacuity probes of named files it reads no other file. A caller that put a file where the log folder belongs, to stop a run before its first build, got an error instead of an answer since 0.20.0,
+  because a run first removes the verdicts of the one before.
 
 ## 0.20.10
 
