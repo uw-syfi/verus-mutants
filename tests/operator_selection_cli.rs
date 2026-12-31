@@ -112,3 +112,35 @@ fn a_package_with_no_mutant_is_an_empty_selection() {
         "{out}"
     );
 }
+
+/// The edits of a package are looked for in it alone: a file of another one that does not parse is not its business. A
+/// name that no operator has is refused as before.
+#[test]
+fn the_edits_of_a_package_are_looked_for_in_it_alone() {
+    let project = project();
+    fs::write(
+        project.path().join("lemmas/src/lib.rs"),
+        "use vstd::prelude::*;\nverus! {\nfn f(x: u32) -> u32 {\n    if x < 3 { 1 } else { 2 }\n}\n} // verus!\n",
+    )
+    .unwrap();
+    fs::write(
+        project.path().join("trusted/src/lib.rs"),
+        "verus! {\n}\nfn a() -> {\n}\n",
+    )
+    .unwrap();
+    let select = |args: &[&str]| {
+        let all = [&["--automatic-only", "--select-only"], args].concat();
+        run(project.path(), &all)
+    };
+    let (ok, alone) = select(&["-p", "lemmas"]);
+    assert!(ok && !alone.contains("not read"), "{alone}");
+    let (ok, all) = select(&[]);
+    assert!(ok && all.contains("not read: trusted/src/lib.rs"), "{all}");
+    let count = |said: &str| {
+        let line = said.lines().find(|l| l.contains(" selected, none run"));
+        line.expect("a count").to_owned()
+    };
+    assert_eq!(count(&alone), count(&all), "the other package has no edit");
+    let (ok, said) = select(&["-p", "lemmas", "--operator", "no-such"]);
+    assert!(!ok && said.contains("no-such"), "{said}");
+}
