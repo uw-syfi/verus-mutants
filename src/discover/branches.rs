@@ -3,6 +3,7 @@
 //! nothing decides: `if arbitrary::<int>() == N { assert(false); }`. So the code behind it is reached as before, and
 //! the probe of an outer branch hides none of those inside.
 
+use proc_macro2::Span;
 use verus_syn::spanned::Spanned;
 use verus_syn::visit::{self, Visit};
 use verus_syn::{Block, Expr, Item, Lit, Local, Macro, Stmt, UnOp};
@@ -14,6 +15,8 @@ pub struct Site {
     pub start: usize,
     pub end: usize,
     pub replacement: String,
+    /// The branch with its pattern or condition.
+    pub branch: (usize, usize),
     /// What it is: `match arm `Some(x)``, `if a < b`, `else of if a < b`, with `proof:` before one in proof code.
     pub label: String,
 }
@@ -57,8 +60,16 @@ impl Walk<'_> {
         }
     }
 
-    /// `body`, the block of a branch, and what is inside.
-    fn block(&mut self, body: &Block, proof: bool, label: String) {
+    /// From the start of `first` to the end of `last`.
+    fn reach(&self, first: Span, last: Span) -> Option<(usize, usize)> {
+        Some((
+            byte_range(self.source, first)?.0,
+            byte_range(self.source, last)?.1,
+        ))
+    }
+
+    /// `body`, the block of a branch that begins at `from`, and what is inside.
+    fn block(&mut self, body: &Block, proof: bool, from: Span, label: String) {
         let label = named(proof, label);
         if says_so(body) {
             self.found.said.push(label);
@@ -71,6 +82,7 @@ impl Walk<'_> {
                     start,
                     end,
                     replacement: format!("{{ {}", Self::probe(proof, start)),
+                    branch: self.reach(from, body.span()).unwrap_or((start, end)),
                     label,
                 });
             }
@@ -87,10 +99,10 @@ impl Walk<'_> {
     }
 
     /// A branch that is an expression. One with branches inside is asked through those: what reaches one of them reaches it.
-    fn expression(&mut self, body: &Expr, proof: bool, label: String) {
+    fn expression(&mut self, body: &Expr, proof: bool, from: Span, label: String) {
         match body {
             Expr::Block(block) if block.label.is_none() && block.attrs.is_empty() => {
-                return self.block(&block.block, proof, label);
+                return self.block(&block.block, proof, from, label);
             }
             _ if says_so_itself(body) => {
                 self.found.said.push(named(proof, label));
@@ -118,6 +130,7 @@ impl Walk<'_> {
                     Self::probe(proof, start),
                     &self.source[start..end]
                 ),
+                branch: self.reach(from, body.span()).unwrap_or((start, end)),
                 label: named(proof, label),
             });
         }
@@ -125,11 +138,23 @@ impl Walk<'_> {
 
     fn branch_of_if(&mut self, node: &verus_syn::ExprIf, proof: bool) {
         let condition = truncate(&span_text(self.source, node.cond.span()), 120);
-        self.block(&node.then_branch, proof, format!("if {condition}"));
+        self.block(
+            &node.then_branch,
+            proof,
+            node.if_token.span(),
+            format!("if {condition}"),
+        );
         match node.else_branch.as_ref().map(|(_, other)| &**other) {
             Some(Expr::If(next)) if proof => self.branch_of_if(next, proof),
             Some(Expr::If(next)) => self.visit_expr_if(next),
-            Some(other) => self.expression(other, proof, format!("else of if {condition}")),
+            Some(other) => {
+                self.expression(
+                    other,
+                    proof,
+                    other.span(),
+                    format!("else of if {condition}"),
+                );
+            }
             None => {}
         }
     }
@@ -137,7 +162,12 @@ impl Walk<'_> {
     fn arms(&mut self, node: &verus_syn::ExprMatch, proof: bool) {
         for arm in &node.arms {
             let pattern = truncate(&span_text(self.source, arm.pat.span()), 80);
-            self.expression(&arm.body, proof, format!("match arm `{pattern}`"));
+            self.expression(
+                &arm.body,
+                proof,
+                arm.pat.span(),
+                format!("match arm `{pattern}`"),
+            );
         }
     }
 
@@ -233,7 +263,12 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         self.visit_expr(&init.expr);
         if let Some((_, otherwise)) = &init.diverge {
             let pattern = truncate(&span_text(self.source, node.pat.span()), 80);
-            self.expression(otherwise, false, format!("else of let {pattern}"));
+            self.expression(
+                otherwise,
+                false,
+                node.pat.span(),
+                format!("else of let {pattern}"),
+            );
         }
     }
 
@@ -298,6 +333,20 @@ mod tests {
         let mut text = source.to_owned();
         for probe in probes.iter().rev() {
             assert_eq!(&text[probe.start..probe.end], probe.original);
+            // Its own lines are those of its pattern or condition and of its body.
+            let (from, to) = probe.branch.expect("a branch");
+            assert!(from <= probe.start && probe.end <= to);
+            let label = probe.detail.as_deref().unwrap();
+            let label = label.trim_start_matches("proof: ");
+            let named = label
+                .trim_start_matches("match arm `")
+                .trim_start_matches("else of let ")
+                .trim_end_matches('`');
+            assert!(
+                label.starts_with("else of if") || source[from..to].starts_with(named),
+                "{label}: {}",
+                &source[from..to]
+            );
             text.replace_range(probe.start..probe.end, &probe.replacement);
         }
         verus_syn::parse_file(&text).expect("the probes parse");

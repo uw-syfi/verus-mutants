@@ -404,6 +404,7 @@ impl ExecVisitor<'_> {
             expected_occurrences: 1,
             detail,
             scope: None,
+            branch: None,
             before_reveals: None,
             needs_package: self.needs_package,
             inline: self.inline.clone(),
@@ -527,6 +528,7 @@ impl ExecVisitor<'_> {
             if self.mutants.len() > before {
                 if let Some(probe) = self.mutants.last_mut() {
                     probe.scope = byte_range(self.source, item);
+                    probe.branch = Some(site.branch);
                 }
             }
         }

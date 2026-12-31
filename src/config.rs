@@ -856,6 +856,7 @@ impl ManualMutantConfig {
             expected_occurrences: self.expected_occurrences,
             detail: None,
             scope: None,
+            branch: None,
             before_reveals: None,
             needs_package: false,
             inline: Vec::new(),

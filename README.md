@@ -794,7 +794,8 @@ block's value are asked, not those in the value of a `let` (mostly spec expressi
 nothing. The body of a closure and of an assertion with a solver of its own (`by (nonlinear_arith)`) is not looked into.
 
 It runs only when named (`--operator unreached-branch` or `[operators] unreached_branch = true`), with the commands, the
-batches, the second question and `--in-diff` of the vacuity probe, and with `--multiple-errors` set so that Verus says every
+batches and the second question of the vacuity probe (`--in-diff` keeps the branches that hold a changed line, their pattern
+or condition included), and with `--multiple-errors` set so that Verus says every
 error of a function.
 
 | Verdict | Means |
