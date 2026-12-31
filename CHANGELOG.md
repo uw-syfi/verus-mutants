@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.0
+
+- `run --automatic-only --operator vacuous-requires --file ..` reads the named files alone, as `--select-only` did. Before, each such run parsed every file of the workspace first, a minute in one of 4,600 files. So it no longer says
+  how many functions of the workspace a `cfg` leaves out, and names only its own files as not read; a run without `--file` does both.
+
 ## 0.23.0
 
 - `vacuous-requires` also asks the methods of a trait. One without a body gets one for its probe: `{ assert(false); }`, with a value of `::vstd::pervasive::proof_from_false()` when it returns one, and for an exec method `{ proof { assert(false); } ::vstd::pervasive::unreached() }`. One with a body is

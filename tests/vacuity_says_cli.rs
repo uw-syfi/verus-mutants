@@ -40,8 +40,8 @@ fn write(root: &Path, file: &str, text: &str) {
     fs::write(path, text).unwrap();
 }
 
-#[test]
-fn a_file_that_is_settled_is_said_before_the_others_are_asked_again_and_once() {
+/// The workspace with `FILES`, whose Verus is [`VERIFY`].
+fn workspace() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write(
@@ -65,6 +65,13 @@ fn a_file_that_is_settled_is_said_before_the_others_are_asked_again_and_once() {
             sh(&format!("export AGAIN=1; {VERIFY}"))
         ),
     );
+    dir
+}
+
+#[test]
+fn a_file_that_is_settled_is_said_before_the_others_are_asked_again_and_once() {
+    let dir = workspace();
+    let root = dir.path();
     let output = Command::new(env!("CARGO_BIN_EXE_cargo-verus-mutants"))
         .args([
             "verus-mutants",
@@ -109,4 +116,53 @@ fn a_file_that_is_settled_is_said_before_the_others_are_asked_again_and_once() {
         "{said}"
     );
     assert!(again < at(" no_such: Vacuous"), "{said}");
+}
+
+/// A run over named files reads these alone: one beside them that does not parse is not its business. An entry of
+/// `vacuity_before_reveals` that names no probe stops it all the same.
+#[test]
+fn a_run_over_named_files_reads_no_other() {
+    let dir = workspace();
+    let root = dir.path();
+    write(
+        root,
+        "app/src/lib.rs",
+        "pub mod broken;\npub mod half;\npub mod holds;\npub mod settled;\n",
+    );
+    write(root, "app/src/broken.rs", "fn a() -> {\n}\n");
+    let run = |files: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_cargo-verus-mutants"))
+            .args(["verus-mutants", "run", "--automatic-only"])
+            .args(["--operator", "vacuous-requires", "--manifest-path"])
+            .arg(root)
+            .args(files.iter().flat_map(|f| ["--file", f]))
+            .env("CARGO_TARGET_DIR", root.join("build"))
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (ok, said) = run(&["app/src/settled.rs"]);
+    assert!(ok, "{said}");
+    assert!(said.contains(" one: KilledByProof") && said.contains(" two: KilledByProof"));
+    assert!(
+        !said.contains("not read") && !said.contains("quick"),
+        "{said}"
+    );
+    let (_, whole) = run(&[]);
+    assert!(
+        whole.contains("not read: app/src/broken.rs") && whole.contains(" quick: "),
+        "{whole}"
+    );
+    let config = root.join(".verus-mutants.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        text + "vacuity_before_reveals = [\"app/src/half.rs::gone\"]\n",
+    )
+    .unwrap();
+    let (ok, said) = run(&["app/src/settled.rs"]);
+    assert!(!ok && said.contains("app/src/half.rs::gone"), "{said}");
 }
