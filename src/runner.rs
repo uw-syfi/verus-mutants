@@ -533,6 +533,15 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     if !selected_operators.is_empty() {
         let selected: BTreeSet<_> = selected_operators.iter().collect();
         mutants.retain(|mutant| selected.contains(&mutant.operator));
+        // The packages were read alone: whether another has the operator is asked when they have not.
+        if !selected_packages.is_empty()
+            && !selected
+                .iter()
+                .all(|operator| known_operators.contains(*operator))
+        {
+            let everywhere = discover_since(&loaded, selection, None, only, &[])?;
+            known_operators.extend(everywhere.into_iter().map(|m| m.operator));
+        }
         let found: BTreeSet<_> = known_operators.iter().collect();
         let missing: Vec<_> = selected.difference(&found).collect();
         anyhow::ensure!(

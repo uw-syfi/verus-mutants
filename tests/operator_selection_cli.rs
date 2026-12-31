@@ -144,3 +144,36 @@ fn the_edits_of_a_package_are_looked_for_in_it_alone() {
     let (ok, said) = select(&["-p", "lemmas", "--operator", "no-such"]);
     assert!(!ok && said.contains("no-such"), "{said}");
 }
+
+/// An operator that finds its edits in another package alone is known: for this one it is an empty selection, not a
+/// name that nobody has.
+#[test]
+fn an_operator_that_another_package_has_is_known() {
+    let project = project();
+    fs::write(
+        project.path().join("lemmas/src/lib.rs"),
+        "use vstd::prelude::*;\nverus! {\nfn f(x: u32) -> u32 {\n    if x < 3 { 1 } else { 2 }\n}\n} // verus!\n",
+    )
+    .unwrap();
+    let select = |package: &str| {
+        let operator = "replace-relational-operator";
+        run(
+            project.path(),
+            &[
+                "--automatic-only",
+                "--select-only",
+                "--operator",
+                operator,
+                "-p",
+                package,
+            ],
+        )
+    };
+    let (ok, said) = select("lemmas");
+    assert!(ok && said.contains(" selected, none run"), "{said}");
+    let (ok, said) = select("trusted");
+    assert!(
+        ok && said.contains("no mutants in the selected packages, files or diff"),
+        "{said}"
+    );
+}
