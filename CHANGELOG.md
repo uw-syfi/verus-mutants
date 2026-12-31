@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.1
+
+- `compile --mutant ID` finds and judges the named controls alone, as `run --mutant ID` does. Before, it planted every control of the workspace first: 70 processor seconds for 2,700 of them, to build two. `list`, and `compile`
+  without names, still judge all of them.
+
 ## 0.24.0
 
 - `run --automatic-only --operator vacuous-requires --file ..` reads the named files alone, as `--select-only` did. Before, each such run parsed every file of the workspace first, a minute in one of 4,600 files. So it no longer says

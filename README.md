@@ -567,6 +567,7 @@ says so too, but later. A control that a proof must refuse has to compile. One w
 do not count. The controls of a package are planted together, those whose edits overlap in different builds. When a build fails, each error in the text of one control
 names it at once, unless another control can have made it, and the others are built again without it; where no error names one, they are halved. So each broken
 one is named by itself. One that compiles only beside another one passes here, and is caught by `run`.
+With `--mutant` the other controls are not looked at, so a place that one of them has lost is not said here: `list` says it.
 
 Plain cargo erases ghost code, so what is planted inside a proof, a `proof` block or a contract is not compiled by it. With `--ghost` Verus reads the
 planted code instead and proves nothing (`cargo verus focus --lib -- --no-verify`): a lemma or a field that was renamed there is seen too, by the same rules, and a control with

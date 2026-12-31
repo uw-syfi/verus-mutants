@@ -415,3 +415,17 @@ fn a_name_that_is_no_control_outside_the_source_and_a_build_that_says_nothing_ar
         "{text}"
     );
 }
+
+#[test]
+fn a_control_that_is_named_is_found_without_the_others() {
+    // The place that this one replaces is gone from the source.
+    let lost = ("mut-lost", "last", "proof", "last", "gone()", "2");
+    let dir = project("", &[ALL, lost]);
+    let (ok, text) = compile(dir.path(), &["--mutant", "PF-app.mut-all"]);
+    assert!(ok && text.contains("0 of 1 control(s)"), "{text}");
+    for args in [&["--mutant", "PF-app.mut-lost"][..], &[]] {
+        let (ok, text) = compile(dir.path(), args);
+        assert!(!ok && text.contains("PF-app.mut-lost"), "{text}");
+        assert!(!text.contains("build(s)"), "no build before: {text}");
+    }
+}
