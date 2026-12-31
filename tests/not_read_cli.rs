@@ -67,7 +67,7 @@ fn a_file_with_a_verus_word_for_a_name_is_read() {
     assert!(!errors.contains("not read"), "{errors}");
 }
 
-/// Neither text parses in any way: its place is said, and the other files are asked all the same.
+/// Neither text parses in any way: its place is said. A question about another file does not read it.
 #[test]
 fn a_file_that_does_not_parse_is_named() {
     for (source, place) in [
@@ -78,7 +78,7 @@ fn a_file_that_does_not_parse_is_named() {
         ("fn a() -> {\n}\n\nverus! {\n}\n", "line 1, "),
     ] {
         let dir = workspace("broken", source);
-        let output = select(dir.path(), "lib");
+        let output = select(dir.path(), "broken");
         let errors = text(&output.stderr);
         assert!(output.status.success(), "{errors}");
         assert!(
@@ -89,8 +89,12 @@ fn a_file_that_does_not_parse_is_named() {
         );
         assert_eq!(
             text(&output.stdout).trim(),
-            "1 mutant(s) selected, none run"
+            "no mutants in the selected packages, files or diff"
         );
+        let other = select(dir.path(), "lib");
+        assert!(other.status.success());
+        assert_eq!(text(&other.stdout).trim(), "1 mutant(s) selected, none run");
+        assert!(!text(&other.stderr).contains("not read"));
     }
 }
 
