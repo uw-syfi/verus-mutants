@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.1
+
+- `run -p PACKAGE --operator NAME`, where another package alone has edits of that operator, is an empty selection again. 0.25.0 read the package alone and refused the name as one that no operator has.
+
 ## 0.25.0
 
 - `run --automatic-only -p PACKAGE` looks for edits in that package alone. Before, it parsed every file of the workspace and then dropped what stood elsewhere, a minute in one of 4,600 files. What it selects is the same. A run with the
