@@ -61,6 +61,62 @@ pub axiom fn axiom_sound(x: nat)
         x == 7,
 ;
 
+// A trait's methods, without a body and with one: asked for any implementation.
+pub trait Steps {
+    spec fn ready(&self) -> bool;
+
+    proof fn method_contradictory(&self, x: nat)
+        requires
+            x < 3,
+            x > 5,
+    ;
+
+    proof fn method_sound(&self, x: nat)
+        requires
+            self.ready(),
+            x > 5,
+    ;
+
+    proof fn method_gives_contradictory(&self, x: nat) -> (y: nat)
+        requires
+            x < 3,
+            x > 5,
+        ensures
+            y == x,
+    ;
+
+    proof fn method_gives_sound(&self, x: nat) -> (y: nat)
+        requires
+            self.ready(),
+        ensures
+            y == x,
+    ;
+
+    fn method_step_contradictory(&mut self, x: u32) -> (r: u32)
+        requires
+            x < 3,
+            x > 5,
+        ensures
+            r == x,
+    ;
+
+    fn method_step_sound(&mut self, x: u32) -> (r: u32)
+        requires
+            old(self).ready(),
+        ensures
+            r == x,
+    ;
+
+    fn method_with_body(&self, x: u32) -> (r: u32)
+        requires
+            x < 100,
+        ensures
+            r == x,
+    {
+        x
+    }
+}
+
 pub proof fn lemma_free(x: nat)
     ensures
         x + 0 == x,

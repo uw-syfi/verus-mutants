@@ -289,6 +289,14 @@ struct ExecVisitor<'a> {
     unread: Option<String>,
 }
 
+/// What stands behind a function's contract.
+#[derive(Clone, Copy)]
+enum Body<'a> {
+    Block(&'a Block),
+    /// The `;` of a trait's method without a body.
+    Missing(Span),
+}
+
 /// Which code an `ExecVisitor` edits.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Code {
@@ -428,12 +436,14 @@ impl ExecVisitor<'_> {
     /// they are satisfiable as far as the solver can tell. Spec functions have
     /// no proof obligations and `external_body` functions are not verified, so
     /// neither is probed. An `axiom fn ..;` has no body to open: its probe is the
-    /// same signature as a `proof fn` whose body is the assertion.
+    /// same signature as a `proof fn` whose body is the assertion. A trait's method
+    /// without a body gets one for its probe, with the assertion: Verus then asks
+    /// the question for any implementation of the trait.
     fn discover_vacuity(
         &mut self,
         attrs: &[verus_syn::Attribute],
         sig: &verus_syn::Signature,
-        block: &Block,
+        body: Body<'_>,
         item: Span,
     ) {
         if !self.operators.vacuous_requires || Self::in_spec(&sig.mode) || has_external_body(attrs)
@@ -455,24 +465,45 @@ impl ExecVisitor<'_> {
         // probe goes right after the leading run of such statements, else right after the brace. After
         // leading `reveal(..)`s it also sees what they unfold, and so finds more; when that is more than
         // the solver's limit takes, the probe is asked again before them (`before_reveals`).
-        let axiom = match &sig.mode {
-            FnMode::ProofAxiom(mode) => self.axiom_probe(mode.axiom_token.span, block),
+        let given = match (&sig.mode, body) {
+            (FnMode::ProofAxiom(mode), Body::Block(block)) => {
+                self.axiom_probe(mode.axiom_token.span, block)
+            }
+            (_, Body::Missing(semicolon)) => {
+                // What the method returns, never reached behind the assertion.
+                let returns = !matches!(sig.output, ReturnType::Default);
+                let rest = match (Self::in_exec(&sig.mode), returns) {
+                    (true, _) => " ::vstd::pervasive::unreached()",
+                    (false, true) => " ::vstd::pervasive::proof_from_false()",
+                    (false, false) => "",
+                };
+                byte_range(self.source, semicolon)
+                    .map(|(start, end)| (start, end, format!(" {{ {probe}{rest} }}")))
+            }
             _ => None,
+        };
+        let none = Vec::new();
+        let stmts = match body {
+            Body::Block(block) => &block.stmts,
+            Body::Missing(_) => &none,
         };
         let place = |headers: usize| -> Option<(usize, usize, String)> {
             let Some(last) = headers.checked_sub(1) else {
+                let Body::Block(block) = body else {
+                    return None;
+                };
                 let (start, end) = byte_range(self.source, block.brace_token.span.open())?;
                 return Some((start, end, format!("{{ {probe}")));
             };
-            let (start, end) = byte_range(self.source, block.stmts[last].span())?;
+            let (start, end) = byte_range(self.source, stmts[last].span())?;
             Some((start, end, format!("{} {probe}", &self.source[start..end])))
         };
-        let headers = block.stmts.iter().take_while(|s| is_body_header(s)).count();
-        let unrevealed = block.stmts[..headers]
+        let headers = stmts.iter().take_while(|s| is_body_header(s)).count();
+        let unrevealed = stmts[..headers]
             .iter()
             .take_while(|s| !is_reveal(s))
             .count();
-        let Some((start, end, replacement)) = axiom.or_else(|| place(headers)) else {
+        let Some((start, end, replacement)) = given.or_else(|| place(headers)) else {
             return;
         };
         let clauses = requires.exprs.exprs.len();
@@ -819,6 +850,11 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
         {
             let previous = self.function.replace(node.sig.ident.to_string());
             self.discover_contract(&node.sig);
+            let body = node.default.as_ref().map(Body::Block);
+            let body = body.or_else(|| node.semi_token.map(|t| Body::Missing(t.span())));
+            if let (Code::Verified, Some(body)) = (self.code, body) {
+                self.discover_vacuity(&node.attrs, &node.sig, body, node.span());
+            }
             self.function = previous;
         }
         if self.code != Code::Verified {
@@ -840,7 +876,12 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
         if !self.excluded_functions.is_match(node.sig.ident.to_string()) {
             let previous = self.function.replace(node.sig.ident.to_string());
             self.discover_contract(&node.sig);
-            self.discover_vacuity(&node.attrs, &node.sig, &node.block, node.span());
+            self.discover_vacuity(
+                &node.attrs,
+                &node.sig,
+                Body::Block(&node.block),
+                node.span(),
+            );
             self.discover_branches(&node.attrs, &node.sig, &node.block, node.span());
             self.function = previous;
         }
@@ -879,7 +920,12 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
         if !self.excluded_functions.is_match(node.sig.ident.to_string()) {
             let previous = self.function.replace(node.sig.ident.to_string());
             self.discover_contract(&node.sig);
-            self.discover_vacuity(&node.attrs, &node.sig, &node.block, node.span());
+            self.discover_vacuity(
+                &node.attrs,
+                &node.sig,
+                Body::Block(&node.block),
+                node.span(),
+            );
             self.discover_branches(&node.attrs, &node.sig, &node.block, node.span());
             self.function = previous;
         }
@@ -2383,6 +2429,31 @@ fn f(o: Option<u32>, r: Result<u32, u32>) -> u32 {
             "{applied}"
         );
         verus_syn::parse_file(&applied).expect("probe parses");
+        // a trait's methods: one without a body gets it for the probe, on the lines it had
+        let methods = "verus! {\ntrait T {\n    proof fn law(&self, x: nat)\n        requires x > 1,\n        ensures x > 0,\n    ;\n    fn step(&mut self, x: u32) -> (r: u32)\n        requires x > 1;\n    proof fn gives(&self, x: nat) -> (y: nat)\n        requires x > 1;\n    fn own(&self, x: u32) -> u32\n        requires x > 1,\n    {\n        x\n    }\n    spec fn s(&self) -> bool;\n    fn free(&self);\n}\n}\n";
+        let probes: Vec<_> = discover_source(methods, &operators)
+            .into_iter()
+            .filter(|m| m.operator == crate::model::VACUITY_OPERATOR)
+            .collect();
+        let of = |name: &str| {
+            let found: Vec<_> = probes
+                .iter()
+                .filter(|m| m.function.as_deref() == Some(name))
+                .collect();
+            assert_eq!(found.len(), 1, "one probe of {name}");
+            let applied = apply_to(methods, found[0]);
+            verus_syn::parse_file(&applied).expect("probe parses");
+            assert_eq!(applied.lines().count(), methods.lines().count());
+            applied
+        };
+        assert_eq!(probes.len(), 4);
+        assert!(of("gives")
+            .contains("requires x > 1 { assert(false); ::vstd::pervasive::proof_from_false() }\n"));
+        assert!(of("law").contains("ensures x > 0,\n     { assert(false); }\n"));
+        assert!(of("step").contains(
+            "requires x > 1 { proof { assert(false); } ::vstd::pervasive::unreached() }\n"
+        ));
+        assert!(of("own").contains("    { proof { assert(false); }\n        x\n"));
         // a body that opens with `hide(..)` keeps it first
         let hidden = "verus! {\npub proof fn lemma_h(x: nat)\n    requires x > 1,\n{\n    hide(f);\n    broadcast use g;\n    assert(x > 0);\n}\n}\n";
         let probe = discover_source(hidden, &operators)
