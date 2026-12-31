@@ -268,6 +268,8 @@ pub struct RunOptions<'a> {
     pub worker_root: Option<&'a Path>,
     /// Fail when a clean run does not say what it verified.
     pub verified_baselines: bool,
+    /// Say how many mutants the selection has, and nothing more.
+    pub select_only: bool,
 }
 
 /// `--shard`'s value: `K/N` with 1 <= K <= N.
@@ -447,6 +449,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         together,
         worker_root,
         verified_baselines,
+        select_only,
     } = options;
     anyhow::ensure!(jobs > 0, "--jobs must be greater than zero");
     anyhow::ensure!(
@@ -469,7 +472,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         can_share(&loaded.config)?;
     }
     let root = &loaded.root;
-    if !baseline_only {
+    if !baseline_only && !select_only {
         // The verdicts of an earlier run must not stand there as those of this one, should it end before it has any.
         report::forget(root)?;
     }
@@ -566,6 +569,10 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
             println!("no mutants in shard {shard}/{of}");
             return Ok(());
         }
+    }
+    if select_only {
+        println!("{} mutant(s) selected, none run", mutants.len());
+        return Ok(());
     }
     let digest = source_digest(root)?;
     let mut baselines = Vec::new();

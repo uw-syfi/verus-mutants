@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.0
+
+- Discovery reads a file whose plain code has one of Verus's keywords for a name (a field `exec`), as `plain` did already. Before, `run` and `list` skipped such a file whole, with a warning, so no requires in it was probed.
+- A file, or a `verus!` body, that does not parse is named in one form, `warning: not read: PATH: line L, column C: why`, in place of two. The run goes on; a caller that wants every requires asked fails on that line.
+- `run --select-only` says how many mutants a selection has and builds, runs and writes nothing. A caller that put a file where the log folder belongs, to stop a run before its first build, got an error instead of an answer since 0.20.0,
+  because a run first removes the verdicts of the one before.
+
 ## 0.20.10
 
 - A vacuity run of several files says the verdicts of each file whose probes are all refused by a proof as soon as the run has ended, before it asks the others once more (a probe over the solver's limit, or one that verified).

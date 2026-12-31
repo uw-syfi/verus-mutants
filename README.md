@@ -780,6 +780,16 @@ another function, an rlimit included, never changes its verdict.
 function span against the diff's new-side lines; an untracked file counts
 whole). `--file` probes every function with a requires in the named files.
 
+A file is read with Verus's keywords as plain names outside `verus!` (a field
+named `exec` is ordinary Rust). A file, or a `verus!` body, that still does not
+parse has no mutant and no probe: each is named on stderr as `warning: not read:
+PATH: line L, column C: why`, and the run goes on. A caller that wants every
+requires asked has to fail on that line.
+
+`run .. --select-only` answers which of these a selection has before any build:
+it prints `N mutant(s) selected, none run`, or `no mutants in the selected
+packages, files or diff`, exits 0, and writes nothing.
+
 ### Accepted-survivor baseline
 
 `--baseline FILE` (TOML, or JSON when the name ends in `.json`) lists survivors

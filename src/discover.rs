@@ -142,15 +142,14 @@ fn discover_file(
     mutants: &mut Vec<Mutant>,
 ) -> Result<()> {
     let source = fs::read_to_string(root.join(relative))?;
-    let syntax = match verus_syn::parse_file(&source) {
+    let syntax = match gate::parse(&source) {
         Ok(syntax) => syntax,
         Err(error) => {
-            eprintln!("warning: skipping {}: {error}", relative.display());
+            not_read(relative, &error);
             return Ok(());
         }
     };
     let mut macros = VerusMacroVisitor {
-        root,
         package,
         relative,
         source: &source,
@@ -164,8 +163,19 @@ fn discover_file(
     Ok(())
 }
 
+/// Names a file with code that discovery could not read, on a line of its own whose form a caller can count on: what is
+/// in that code has no mutant and no probe.
+fn not_read(file: &Path, error: &verus_syn::Error) {
+    let at = error.span().start();
+    eprintln!(
+        "warning: not read: {}: line {}, column {}: {error}",
+        file.display(),
+        at.line,
+        at.column + 1
+    );
+}
+
 struct VerusMacroVisitor<'a> {
-    root: &'a Path,
     package: &'a WorkspacePackage,
     relative: &'a Path,
     source: &'a str,
@@ -212,10 +222,7 @@ impl<'ast> Visit<'ast> for VerusMacroVisitor<'_> {
                     };
                     visitor.visit_file(&file);
                 }
-                Err(error) => eprintln!(
-                    "warning: cannot parse verus! body in {}: {error}",
-                    self.root.join(self.relative).display()
-                ),
+                Err(error) => not_read(self.relative, &error),
             }
         } else {
             visit::visit_item_macro(self, node);
@@ -1261,7 +1268,7 @@ impl LeftOut {
     fn add(&mut self, file: &Path) -> Result<()> {
         let source = fs::read_to_string(file)?;
         if source.contains("requires") && source.contains("cfg(") {
-            if let Ok(syntax) = verus_syn::parse_file(&source) {
+            if let Ok(syntax) = gate::parse(&source) {
                 self.visit_file(&syntax);
             }
         }
