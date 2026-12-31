@@ -18,6 +18,8 @@ use verus_syn::{
 };
 use walkdir::WalkDir;
 
+mod branches;
+
 use crate::cargo::WorkspacePackage;
 use crate::config::{Config, ManualOracleConfig, OperatorsConfig};
 use crate::gate;
@@ -417,6 +419,7 @@ impl ExecVisitor<'_> {
             expected_occurrences: 1,
             detail,
             scope: None,
+            branch: None,
             before_reveals: None,
             needs_package: self.needs_package,
             inline: self.inline.clone(),
@@ -522,6 +525,48 @@ impl ExecVisitor<'_> {
                 probe.scope = Some(scope);
                 if unrevealed < headers {
                     probe.before_reveals = place(unrevealed);
+                }
+            }
+        }
+    }
+
+    /// `unreached-branch`: an assertion of `false` at the entry of each branch of the function's body (`branches`).
+    /// A branch that says itself that nothing reaches it is counted, and not asked: Verus proves what it says.
+    fn discover_branches(
+        &mut self,
+        attrs: &[verus_syn::Attribute],
+        sig: &verus_syn::Signature,
+        block: &Block,
+        item: Span,
+    ) {
+        if !self.operators.unreached_branch
+            || Self::in_spec(&sig.mode)
+            || matches!(sig.mode, FnMode::ProofAxiom(_))
+            || has_external_body(attrs)
+        {
+            return;
+        }
+        let found = branches::of(self.source, block, !Self::in_exec(&sig.mode));
+        let name = self.function.as_deref().unwrap_or("?");
+        for label in &found.said {
+            eprintln!(
+                "branch that says nothing reaches it: {}::{name}: {label}",
+                self.relative.display()
+            );
+        }
+        for site in found.asked {
+            let before = self.mutants.len();
+            self.add_range(
+                site.start,
+                site.end,
+                crate::model::BRANCH_OPERATOR,
+                site.replacement,
+                Some(site.label),
+            );
+            if self.mutants.len() > before {
+                if let Some(probe) = self.mutants.last_mut() {
+                    probe.scope = byte_range(self.source, item);
+                    probe.branch = Some(site.branch);
                 }
             }
         }
@@ -837,6 +882,7 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
                 Body::Block(&node.block),
                 node.span(),
             );
+            self.discover_branches(&node.attrs, &node.sig, &node.block, node.span());
             self.function = previous;
         }
         if !(Self::in_exec(&node.sig.mode)
@@ -880,6 +926,7 @@ impl<'ast> Visit<'ast> for ExecVisitor<'_> {
                 Body::Block(&node.block),
                 node.span(),
             );
+            self.discover_branches(&node.attrs, &node.sig, &node.block, node.span());
             self.function = previous;
         }
         if !(Self::in_exec(&node.sig.mode)

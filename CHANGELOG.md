@@ -1,9 +1,15 @@
 # Changelog
 
-## 0.22.0
+## 0.23.0
 
 - `vacuous-requires` also asks the methods of a trait. One without a body gets one for its probe: `{ assert(false); }`, with a value of `::vstd::pervasive::proof_from_false()` when it returns one, and for an exec method `{ proof { assert(false); } ::vstd::pervasive::unreached() }`. One with a body is
   opened like any function. Before, neither had a probe, so a contradictory requires in a trait was found by nobody, though each implementation is proved under it.
+
+## 0.22.0
+
+- New probe `--operator unreached-branch`: an assertion of `false` at the entry of each `match` arm, `if` or `else` block and `else` of a `let`, in exec and proof functions. One that verifies is `unreached`: nothing reaches the
+  branch, so what is proved in it is proved of nothing. All branches of a file are asked in one run. Never implied; a run with such a finding ends with 5, as one with a vacuous requires does. A branch that says itself that
+  nothing reaches it (`unreached()`, `assert(false)`) is printed and not asked.
 
 ## 0.21.0
 
