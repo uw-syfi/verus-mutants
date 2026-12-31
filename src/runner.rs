@@ -167,7 +167,7 @@ pub fn compile(
     // Named controls are found and judged alone, as `run` does it: `list` answers for the others.
     let named: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
     let only = (!named.is_empty()).then_some(&named);
-    let mut controls = discover_since(&loaded, Selection::PlantedOnly, None, only)?;
+    let mut controls = discover_since(&loaded, Selection::PlantedOnly, None, only, &[])?;
     let outside: BTreeSet<&String> = controls
         .iter()
         .filter(|c| !c.edits.is_empty())
