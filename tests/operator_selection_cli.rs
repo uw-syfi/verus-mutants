@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// Package `lemmas` has a proof fn with a requires and a body (one vacuity
-/// probe); package `traits` has a requires only on a bodiless trait method.
+/// probe); package `trusted` has a requires only on a function that Verus is told not to read.
 fn project() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -19,9 +19,9 @@ fn project() -> tempfile::TempDir {
     };
     write(
         "Cargo.toml",
-        "[workspace]\nmembers = [\"lemmas\", \"traits\"]\nresolver = \"2\"\n",
+        "[workspace]\nmembers = [\"lemmas\", \"trusted\"]\nresolver = \"2\"\n",
     );
-    for p in ["lemmas", "traits"] {
+    for p in ["lemmas", "trusted"] {
         write(
             &format!("{p}/Cargo.toml"),
             &format!("[package]\nname = \"{p}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
@@ -32,9 +32,9 @@ fn project() -> tempfile::TempDir {
         "use vstd::prelude::*;\nverus! {\nproof fn lemma_a(x: nat)\n    requires x < 3,\n{\n}\n} // verus!\n",
     );
     write(
-        "traits/src/lib.rs",
-        "use vstd::prelude::*;\nverus! {\npub trait Store {\n    spec fn len(&self) -> nat;\n    \
-         fn put(&mut self, at: usize)\n        requires at < old(self).len(),\n    ;\n}\n} // verus!\n",
+        "trusted/src/lib.rs",
+        "use vstd::prelude::*;\nverus! {\n#[verifier::external_body]\n\
+         pub fn put(at: usize)\n    requires at < 3,\n{\n}\n} // verus!\n",
     );
     write(
         ".verus-mutants.toml",
@@ -67,9 +67,9 @@ fn a_known_operator_with_no_mutant_in_the_selected_file_is_an_empty_selection() 
             "--operator",
             "vacuous-requires",
             "-p",
-            "traits",
+            "trusted",
             "--file",
-            "traits/src/lib.rs",
+            "trusted/src/lib.rs",
         ],
     );
     assert!(ok, "{out}");
@@ -89,9 +89,9 @@ fn an_operator_no_package_yields_is_refused() {
             "--operator",
             "vacuous-requirez",
             "-p",
-            "traits",
+            "trusted",
             "--file",
-            "traits/src/lib.rs",
+            "trusted/src/lib.rs",
         ],
     );
     assert!(!ok, "{out}");
@@ -103,9 +103,9 @@ fn an_operator_no_package_yields_is_refused() {
 
 #[test]
 fn a_package_with_no_mutant_is_an_empty_selection() {
-    // `traits` has no exec body to mutate and no vacuity probe: selecting it alone passes.
+    // `trusted` has no exec body to mutate and no vacuity probe: selecting it alone passes.
     let project = project();
-    let (ok, out) = run(project.path(), &["--automatic-only", "-p", "traits"]);
+    let (ok, out) = run(project.path(), &["--automatic-only", "-p", "trusted"]);
     assert!(ok, "{out}");
     assert!(
         out.contains("no mutants in the selected packages, files or diff"),
