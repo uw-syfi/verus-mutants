@@ -164,7 +164,10 @@ pub fn compile(
     let started = Instant::now();
     let mut loaded = config::load(manifest)?;
     set_feature_prefix(&mut loaded, None, Selection::PlantedOnly)?;
-    let mut controls = discover_all(&loaded, Selection::PlantedOnly)?;
+    // Named controls are found and judged alone, as `run` does it: `list` answers for the others.
+    let named: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+    let only = (!named.is_empty()).then_some(&named);
+    let mut controls = discover_since(&loaded, Selection::PlantedOnly, None, only)?;
     let outside: BTreeSet<&String> = controls
         .iter()
         .filter(|c| !c.edits.is_empty())
@@ -175,7 +178,7 @@ pub fn compile(
         wrong.is_empty(),
         "no controls kept outside the source: {wrong:?}"
     );
-    controls.retain(|c| !c.edits.is_empty() && (ids.is_empty() || ids.contains(&c.id)));
+    controls.retain(|c| !c.edits.is_empty());
     // In the order in which the caller names them: what it cares for most is answered first.
     controls.sort_by_key(|c| ids.iter().position(|id| *id == c.id));
     retain_packages(&mut controls, &loaded.root, selected)?;
@@ -2262,6 +2265,7 @@ fn check_before_reveals(loaded: &config::LoadedConfig) -> Result<()> {
     ask_before_reveals(&loaded.root, &mut probes, listed)
 }
 
+#[cfg(test)]
 fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<Vec<Mutant>> {
     discover_since(loaded, selection, None, None)
 }
