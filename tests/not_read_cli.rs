@@ -10,7 +10,7 @@ fn write(root: &Path, file: &str, text: &str) {
     fs::write(path, text).unwrap();
 }
 
-/// A workspace whose crate `app` has this file beside a `lib.rs` that names it.
+/// A workspace whose crate `app` has this file beside a `lib.rs` that names it and has one probe.
 fn workspace(file: &str, text: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -20,7 +20,13 @@ fn workspace(file: &str, text: &str) -> tempfile::TempDir {
         "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
     );
     write(root, "app/Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[package.metadata.verus]\nverify = true\n");
-    write(root, "app/src/lib.rs", &format!("pub mod {file};\n"));
+    write(
+        root,
+        "app/src/lib.rs",
+        &format!(
+            "pub mod {file};\nverus! {{\nproof fn two(x: int)\n    requires x > 2,\n{{\n}}\n}}\n"
+        ),
+    );
     write(root, &format!("app/src/{file}.rs"), text);
     dir
 }
@@ -72,11 +78,6 @@ fn a_file_that_does_not_parse_is_named() {
         ("fn a() -> {\n}\n\nverus! {\n}\n", "line 1, "),
     ] {
         let dir = workspace("broken", source);
-        write(
-            dir.path(),
-            "app/src/lib.rs",
-            "pub mod broken;\nverus! {\nproof fn two(x: int)\n    requires x > 2,\n{\n}\n}\n",
-        );
         let output = select(dir.path(), "lib");
         let errors = text(&output.stderr);
         assert!(output.status.success(), "{errors}");
