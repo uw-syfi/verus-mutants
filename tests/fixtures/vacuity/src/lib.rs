@@ -77,6 +77,21 @@ pub trait Steps {
             x > 5,
     ;
 
+    proof fn method_gives_contradictory(&self, x: nat) -> (y: nat)
+        requires
+            x < 3,
+            x > 5,
+        ensures
+            y == x,
+    ;
+
+    proof fn method_gives_sound(&self, x: nat) -> (y: nat)
+        requires
+            self.ready(),
+        ensures
+            y == x,
+    ;
+
     fn method_step_contradictory(&mut self, x: u32) -> (r: u32)
         requires
             x < 3,

@@ -467,11 +467,12 @@ impl ExecVisitor<'_> {
                 self.axiom_probe(mode.axiom_token.span, block)
             }
             (_, Body::Missing(semicolon)) => {
-                // What an exec method returns is never reached behind the assertion.
-                let rest = if Self::in_exec(&sig.mode) {
-                    " ::vstd::pervasive::unreached()"
-                } else {
-                    ""
+                // What the method returns, never reached behind the assertion.
+                let returns = !matches!(sig.output, ReturnType::Default);
+                let rest = match (Self::in_exec(&sig.mode), returns) {
+                    (true, _) => " ::vstd::pervasive::unreached()",
+                    (false, true) => " ::vstd::pervasive::proof_from_false()",
+                    (false, false) => "",
                 };
                 byte_range(self.source, semicolon)
                     .map(|(start, end)| (start, end, format!(" {{ {probe}{rest} }}")))
@@ -2382,7 +2383,7 @@ fn f(o: Option<u32>, r: Result<u32, u32>) -> u32 {
         );
         verus_syn::parse_file(&applied).expect("probe parses");
         // a trait's methods: one without a body gets it for the probe, on the lines it had
-        let methods = "verus! {\ntrait T {\n    proof fn law(&self, x: nat)\n        requires x > 1,\n        ensures x > 0,\n    ;\n    fn step(&mut self, x: u32) -> (r: u32)\n        requires x > 1;\n    fn own(&self, x: u32) -> u32\n        requires x > 1,\n    {\n        x\n    }\n    spec fn s(&self) -> bool;\n    fn free(&self);\n}\n}\n";
+        let methods = "verus! {\ntrait T {\n    proof fn law(&self, x: nat)\n        requires x > 1,\n        ensures x > 0,\n    ;\n    fn step(&mut self, x: u32) -> (r: u32)\n        requires x > 1;\n    proof fn gives(&self, x: nat) -> (y: nat)\n        requires x > 1;\n    fn own(&self, x: u32) -> u32\n        requires x > 1,\n    {\n        x\n    }\n    spec fn s(&self) -> bool;\n    fn free(&self);\n}\n}\n";
         let probes: Vec<_> = discover_source(methods, &operators)
             .into_iter()
             .filter(|m| m.operator == crate::model::VACUITY_OPERATOR)
@@ -2398,7 +2399,9 @@ fn f(o: Option<u32>, r: Result<u32, u32>) -> u32 {
             assert_eq!(applied.lines().count(), methods.lines().count());
             applied
         };
-        assert_eq!(probes.len(), 3);
+        assert_eq!(probes.len(), 4);
+        assert!(of("gives")
+            .contains("requires x > 1 { assert(false); ::vstd::pervasive::proof_from_false() }\n"));
         assert!(of("law").contains("ensures x > 0,\n     { assert(false); }\n"));
         assert!(of("step").contains(
             "requires x > 1 { proof { assert(false); } ::vstd::pervasive::unreached() }\n"
