@@ -780,6 +780,32 @@ another function, an rlimit included, never changes its verdict.
 function span against the diff's new-side lines; an untracked file counts
 whole). `--file` probes every function with a requires in the named files.
 
+### Probe of the branches
+
+`unreached-branch` asks whether anything reaches a branch. Verus is content with whatever stands in a branch that a
+function's `requires` shut out, so an arm written for a new case can be green while nobody can call it with that case. At
+the entry of each branch it plants an assertion of `false` under a condition of its own that nothing decides:
+`if arbitrary::<int>() == 1234 { assert(false); }` (inside `proof { }` in exec code). So the code behind it is reached as
+before, no probe hides another, and all branches of a file are asked in one run.
+
+Branches are the arms of a `match`, the blocks of an `if` and the `else` of a `let`, in exec and proof functions. An arm
+whose expression has branches of its own is asked through those. In proof code only those that stand as a statement or as a
+block's value are asked, not those in the value of a `let` (mostly spec expressions), and not the empty ones, which claim
+nothing. The body of a closure and of an assertion with a solver of its own (`by (nonlinear_arith)`) is not looked into.
+
+It runs only when named (`--operator unreached-branch` or `[operators] unreached_branch = true`), with the commands, the
+batches, the second question and `--in-diff` of the vacuity probe, and with `--multiple-errors` set so that Verus says every
+error of a function.
+
+| Verdict | Means |
+| --- | --- |
+| killed by Verus (at the probe's own assertion) | something may reach the branch, as far as the solver can tell |
+| `unreached` | the probe verified: nothing reaches the branch; its own "Unreached branches" section, and fails the run |
+| `not-in-build`, timed out | as for the vacuity probe |
+
+A branch that is meant to be out of reach says so itself: `unreached()`, `unreachable!()`, `proof_from_false()` or an
+`assert(false)` among its own statements. Verus proves that, so it is not asked; discovery prints each such branch.
+
 ### Accepted-survivor baseline
 
 `--baseline FILE` (TOML, or JSON when the name ends in `.json`) lists survivors

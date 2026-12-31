@@ -160,6 +160,12 @@ pub struct OperatorsConfig {
     /// false; reported as `vacuous` and fails the run. Enabled here or with
     /// `--operator vacuous-requires` (not by `--redundancy`).
     pub vacuous_requires: bool,
+    /// Probe of the branches: an assertion of `false` at the entry of each
+    /// `match` arm, `if` or `else` block and `else` of a `let`, in exec and
+    /// proof functions. A probe that verifies means that nothing reaches the
+    /// branch; reported as `unreached` and fails the run. Enabled here or with
+    /// `--operator unreached-branch` (not by `--redundancy`).
+    pub unreached_branch: bool,
     /// A `return` expression whose text, ignoring whitespace, contains one of
     /// these marks its branch as a refusal for `dead-refusal`.
     pub refusal_patterns: Vec<String>,
@@ -186,6 +192,7 @@ impl Default for OperatorsConfig {
             drop_ensures: false,
             dead_refusal: false,
             vacuous_requires: false,
+            unreached_branch: false,
             refusal_patterns: vec!["return Err(".into(), "return None".into()],
         }
     }

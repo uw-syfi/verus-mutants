@@ -497,6 +497,55 @@ pub fn vacuity(
     )
 }
 
+/// The verdict on a probe of a branch, whose assertion stands at `place` (its line and columns) in a function of the
+/// `lines` (first, last). Verus says every error of the function, so what is not among them is proved. The refusals of the
+/// other probes there say nothing of this one.
+/// - Refused at `place`: `RefusedByProof` (something may reach the branch, as far as the solver can tell).
+/// - The solver's limit in this function, or a run that timed out: `Inconclusive`. An error there that nobody knows:
+///   `UnknownDiagnostic`. No verdict without an end of the run, as for [`vacuity`].
+/// - Else `Unreached`, a finding, once the runner has seen that the function is in the build.
+pub fn branch(
+    mutant: &Mutant,
+    place: (usize, (usize, usize)),
+    lines: (usize, usize),
+    reading: &Reading,
+    output: &str,
+) -> Finding {
+    let (at, (first, last)) = place;
+    let file = mutant.file.to_string_lossy();
+    let own = reading.errors.iter().find(|error| {
+        let there = error.report.at.as_ref();
+        error.kind == Kind::Proof("assertion")
+            && there.is_some_and(|(path, line, column)| {
+                same_file(&file, path) && *line == at && (first..=last).contains(column)
+            })
+    });
+    if let (Some(error), true) = (own, reading.end == End::Judged) {
+        let found = Finding::because(Class::RefusedByProof, "assertion");
+        return Finding {
+            evidence: Some(Evidence {
+                function: mutant.function.clone(),
+                ..error.evidence(Path::new(""))
+            }),
+            ..found
+        };
+    }
+    // No line of a file is 0, so this asks everything but the probe's own place.
+    let found = vacuity(mutant, 0, lines, reading, output);
+    match found.class {
+        Class::Vacuous | Class::RefusedElsewhere => Finding::because(
+            Class::Unreached,
+            format!(
+                "assert(false) at {}:{at} verified: nothing reaches this branch of `{}`: {}",
+                mutant.file.display(),
+                mutant.function.as_deref().unwrap_or("?"),
+                mutant.detail.as_deref().unwrap_or("?")
+            ),
+        ),
+        _ => found,
+    }
+}
+
 /// Whether the compiler's `path` names `file`: one may start higher up than the other.
 pub fn same_file(file: &str, path: &str) -> bool {
     let path = path.trim_start_matches("./");

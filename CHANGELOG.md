@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.21.0
+
+- New probe `--operator unreached-branch`: an assertion of `false` at the entry of each `match` arm, `if` or `else` block and `else` of a `let`, in exec and proof functions. One that verifies is `unreached`: nothing reaches the
+  branch, so what is proved in it is proved of nothing. All branches of a file are asked in one run. Never implied; a run with such a finding ends with 5, as one with a vacuous requires does. A branch that says itself that
+  nothing reaches it (`unreached()`, `assert(false)`) is printed and not asked.
+
 ## 0.20.10
 
 - A vacuity run of several files says the verdicts of each file whose probes are all refused by a proof as soon as the run has ended, before it asks the others once more (a probe over the solver's limit, or one that verified).

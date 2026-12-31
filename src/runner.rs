@@ -43,6 +43,7 @@ fn enable_redundancy(loaded: &mut config::LoadedConfig, all: bool, selected: &[S
     operators.dead_refusal |= wanted("dead-refusal");
     // Not part of `--redundancy`: a vacuous probe fails the run.
     operators.vacuous_requires |= selected.iter().any(|s| s == crate::model::VACUITY_OPERATOR);
+    operators.unreached_branch |= selected.iter().any(|s| s == crate::model::BRANCH_OPERATOR);
 }
 
 /// Which campaigns discovery includes.
@@ -310,7 +311,7 @@ impl Failed {
             | Class::NotInBuild
             | Class::Survived => 3,
             Class::RefusedElsewhere => 4,
-            Class::Vacuous => 5,
+            Class::Vacuous | Class::Unreached => 5,
             Class::Invalid => 6,
             Class::Inconclusive => 7,
             Class::Crashed => 8,
@@ -372,6 +373,10 @@ fn unanswered(results: &[MutantResult]) -> Result<()> {
         (
             Class::Vacuous,
             "one or more functions have requires that prove false (vacuous)",
+        ),
+        (
+            Class::Unreached,
+            "nothing reaches one or more branches, so what is proved there is proved of nothing",
         ),
     ] {
         let ids = named(class);
@@ -511,7 +516,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         retain_in_scope(&mut mutants, root, &changed, exhaustive_operators)?;
         // A vacuity probe asks about one function's requires, so a diff selects the probes of the
         // functions it adds or changes, not every function of a changed file.
-        if mutants.iter().any(Mutant::is_vacuity) {
+        if mutants.iter().any(Mutant::is_probe) {
             let lines = changed_lines_since(root, reference)?;
             retain_changed_functions(&mut mutants, root, &lines)?;
         }
@@ -971,10 +976,11 @@ fn work_units(
     scoped: impl Fn(&Mutant) -> bool,
 ) -> Vec<Vec<Mutant>> {
     let mut units: Vec<Vec<Mutant>> = Vec::new();
-    let mut unit_of: BTreeMap<(String, PathBuf, Vec<String>), usize> = BTreeMap::new();
-    let mut open: BTreeMap<String, (usize, usize)> = BTreeMap::new(); // package: its unit, that unit's files
+    let mut unit_of: BTreeMap<(String, String, PathBuf, Vec<String>), usize> = BTreeMap::new();
+    // Package and operator: the unit, and that unit's files. An assertion at a function's entry hides those in its branches.
+    let mut open: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
     for mutant in mutants {
-        if !mutant.is_vacuity() {
+        if !mutant.is_probe() {
             units.push(vec![mutant]);
             continue;
         }
@@ -983,13 +989,15 @@ fn work_units(
         } else {
             Vec::new()
         };
-        let key = (mutant.package.clone(), mutant.file.clone(), inline);
+        let kind = (mutant.package.clone(), mutant.operator.clone());
+        let (package, operator) = kind.clone();
+        let key = (package, operator, mutant.file.clone(), inline);
         if let Some(&unit) = unit_of.get(&key) {
             units[unit].push(mutant);
             continue;
         }
         let shares = scoped(&mutant);
-        match open.get_mut(&mutant.package).filter(|_| shares) {
+        match open.get_mut(&kind).filter(|_| shares) {
             Some((unit, files)) if *files < FILES_A_RUN => {
                 *files += 1;
                 unit_of.insert(key, *unit);
@@ -998,7 +1006,7 @@ fn work_units(
             _ => {
                 unit_of.insert(key, units.len());
                 if shares {
-                    open.insert(mutant.package.clone(), (units.len(), 1));
+                    open.insert(kind, (units.len(), 1));
                 }
                 units.push(vec![mutant]);
             }
@@ -1244,8 +1252,14 @@ fn confirm_in_build(
     executions: &mut [oracle::Execution],
     run: impl Fn(&[Mutant]) -> Result<Vec<oracle::Execution>>,
 ) -> Result<()> {
+    // A function with a branch that was refused is in it.
+    let seen: BTreeSet<_> = (0..batch.len())
+        .filter(|&i| batch[i].is_branch() && executions[i].outcome == Outcome::KilledByProof)
+        .map(|i| (&batch[i].file, batch[i].scope))
+        .collect();
     let mut open: Vec<usize> = (0..batch.len())
         .filter(|&i| oracle::maybe_not_in_build(&executions[i]))
+        .filter(|&i| !seen.contains(&(&batch[i].file, batch[i].scope)))
         .collect();
     while !open.is_empty() {
         eprintln!(
@@ -1279,6 +1293,7 @@ fn stops_fail_fast(result: &MutantResult) -> bool {
         result.outcome,
         Outcome::Survived
             | Outcome::Vacuous
+            | Outcome::Unreached
             | Outcome::Timeout
             | Outcome::InfrastructureFailure
             | Outcome::KilledElsewhere
@@ -1879,7 +1894,7 @@ fn execute_worker(
     let judged: Vec<_> = units
         .iter()
         .flatten()
-        .filter(|m| !m.is_vacuity())
+        .filter(|m| !m.is_probe())
         .cloned()
         .collect();
     let commands = baseline_commands(&judged, verification, worker, dependents)?;
@@ -1912,7 +1927,7 @@ fn execute_worker(
 
     let mut results = Vec::new();
     for mut unit in units {
-        if unit[0].is_vacuity() {
+        if unit[0].is_probe() {
             results.extend(execute_vacuity_batch(
                 worker,
                 root,
@@ -2075,7 +2090,7 @@ fn retain_changed_functions(
     let mut texts: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut keep = Vec::with_capacity(mutants.len());
     for mutant in mutants.drain(..) {
-        if !mutant.is_vacuity() {
+        if !mutant.is_probe() {
             keep.push(mutant);
             continue;
         }

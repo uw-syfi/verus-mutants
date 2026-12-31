@@ -119,6 +119,9 @@ pub const REDUNDANCY_OPERATORS: &[&str] = &["drop-requires", "drop-ensures", "de
 /// The vacuity probe: its survival means the function's requires prove false.
 pub const VACUITY_OPERATOR: &str = "vacuous-requires";
 
+/// The probe of a branch: its survival means that nothing reaches the branch.
+pub const BRANCH_OPERATOR: &str = "unreached-branch";
+
 impl Mutant {
     pub fn is_redundancy(&self) -> bool {
         REDUNDANCY_OPERATORS.contains(&self.operator.as_str())
@@ -129,6 +132,16 @@ impl Mutant {
     /// false).
     pub fn is_vacuity(&self) -> bool {
         self.operator == VACUITY_OPERATOR
+    }
+
+    /// A probe of a branch, asked and judged as a vacuity probe is.
+    pub fn is_branch(&self) -> bool {
+        self.operator == BRANCH_OPERATOR
+    }
+
+    /// An assertion of `false` whose answer is its own function's: many share a run.
+    pub fn is_probe(&self) -> bool {
+        self.is_vacuity() || self.is_branch()
     }
 
     /// A planted control: it runs in place, with no source edit.
@@ -231,6 +244,8 @@ pub enum Class {
     Survived,
     Redundant,
     Vacuous,
+    /// Nothing reaches the branch.
+    Unreached,
     NotInBuild,
     /// It does not compile, so no proof was asked.
     Invalid,
@@ -258,6 +273,7 @@ impl Class {
             Class::Survived => Outcome::Survived,
             Class::Redundant => Outcome::Redundant,
             Class::Vacuous => Outcome::Vacuous,
+            Class::Unreached => Outcome::Unreached,
             Class::NotInBuild => Outcome::NotInBuild,
             Class::Invalid => Outcome::Invalid,
             Class::Inconclusive => Outcome::Timeout,
@@ -305,6 +321,10 @@ pub enum Outcome {
     /// is non-empty) that verified: the requires prove false, so the function
     /// states nothing. A finding that fails the run.
     Vacuous,
+    /// A probe at the entry of a branch that verified: nothing reaches the
+    /// branch, so whatever is proved in it is proved of nothing. A finding
+    /// that fails the run.
+    Unreached,
     /// A vacuity probe whose function is not in the build that ran, because a
     /// `cfg` leaves it out: a name that does not exist, put into its body,
     /// raised no error. Not judged: neither a finding nor a pass.
