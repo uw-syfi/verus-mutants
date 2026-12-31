@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.0
+
+- `run --automatic-only -p PACKAGE` looks for edits in that package alone. Before, it parsed every file of the workspace and then dropped what stood elsewhere, a minute in one of 4,600 files. What it selects is the same. A run with the
+  vacuity probes and no `--file` still reads all, for the check of `vacuity_before_reveals`.
+
 ## 0.24.1
 
 - `compile --mutant ID` finds and judges the named controls alone, as `run --mutant ID` does. Before, it planted every control of the workspace first: 70 processor seconds for 2,700 of them, to build two. `list`, and `compile`

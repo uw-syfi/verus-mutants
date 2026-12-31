@@ -114,7 +114,7 @@ pub fn list(options: ListOptions<'_>) -> Result<()> {
     if together {
         can_share(&loaded.config)?;
     }
-    let mut mutants = discover_since(&loaded, selection, none_new_inside, None)?;
+    let mut mutants = discover_since(&loaded, selection, none_new_inside, None, &[])?;
     check_before_reveals(&loaded)?;
     retain_packages(&mut mutants, &loaded.root, selected_packages)?;
     let mut turns = BTreeMap::new();
@@ -509,7 +509,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         }
         probes
     } else {
-        discover_since(&loaded, selection, None, only)?
+        discover_since(&loaded, selection, None, only, selected_packages)?
     };
     // An operator is known if it finds a mutant anywhere in the workspace: a selected package
     // or file where it finds none is an empty selection, not a misspelt operator.
@@ -2267,7 +2267,7 @@ fn check_before_reveals(loaded: &config::LoadedConfig) -> Result<()> {
 
 #[cfg(test)]
 fn discover_all(loaded: &config::LoadedConfig, selection: Selection) -> Result<Vec<Mutant>> {
-    discover_since(loaded, selection, None, None)
+    discover_since(loaded, selection, None, None, &[])
 }
 
 /// `none_new_inside`: a commit since which no planted control may have come into the source. `only`: of the planted
@@ -2277,6 +2277,7 @@ fn discover_since(
     selection: Selection,
     none_new_inside: Option<&str>,
     only: Option<&BTreeSet<&str>>,
+    of: &[String],
 ) -> Result<Vec<Mutant>> {
     let manual_only = selection == Selection::ManualOnly;
     let automatic = matches!(selection, Selection::All | Selection::AutomaticOnly);
@@ -2328,6 +2329,16 @@ fn discover_since(
             !verified.is_empty(),
             "found no Verus workspace packages; expected package.metadata.verus.verify = true or a verus! macro"
         );
+        // The edits of some packages are looked for in these alone. Not with the vacuity probes: `ask_before_reveals` below
+        // refuses an entry of its list that names no probe, wherever it stands.
+        let verified: Vec<_> = verified
+            .into_iter()
+            .filter(|package| {
+                of.is_empty()
+                    || of.contains(&package.name)
+                    || loaded.config.operators.vacuous_requires
+            })
+            .collect();
         mutants.extend(discover::automatic_mutants(
             &loaded.root,
             &verified,
