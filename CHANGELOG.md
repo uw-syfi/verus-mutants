@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.22.0
+
+- `vacuous-requires` also asks the methods of a trait. One without a body gets one for its probe: `{ assert(false); }`, and for an exec method `{ proof { assert(false); } ::vstd::pervasive::unreached() }`. One with a body is
+  opened like any function. Before, neither had a probe, so a contradictory requires in a trait was found by nobody, though each implementation is proved under it.
+
 ## 0.21.0
 
 - Discovery reads a file whose plain code has one of Verus's keywords for a name (a field `exec`), as `plain` did already. Before, `run` and `list` skipped such a file whole, with a warning, so no requires in it was probed.

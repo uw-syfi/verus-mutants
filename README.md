@@ -780,6 +780,9 @@ another function, an rlimit included, never changes its verdict.
 function span against the diff's new-side lines; an untracked file counts
 whole). `--file` probes every function with a requires in the named files.
 
+A trait's method is asked in the trait, for any implementation: `Self` and the
+trait's generics stay open. One without a body is given `{ assert(false); }`.
+
 A file is read with Verus's keywords as plain names outside `verus!` (a field
 named `exec` is ordinary Rust). A file, or a `verus!` body, that still does not
 parse has no mutant and no probe: each is named on stderr as `warning: not read:

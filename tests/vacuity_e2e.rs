@@ -26,6 +26,11 @@ fn vacuous_requires_findings_and_non_findings() {
             ("lemma_contradictory", "vacuous"),
             ("lemma_refusal_only", "vacuous"),
             ("lemma_sound", "killed-by-proof"),
+            ("method_contradictory", "vacuous"),
+            ("method_sound", "killed-by-proof"),
+            ("method_step_contradictory", "vacuous"),
+            ("method_step_sound", "killed-by-proof"),
+            ("method_with_body", "killed-by-proof"),
         ],
         "lemma_free has no requires and is not probed"
     );
@@ -76,6 +81,11 @@ fn a_scoped_batch_judges_the_crate_root_and_a_file_mounted_elsewhere() {
             ("lemma_moved", "vacuous"),
             ("lemma_refusal_only", "vacuous"),
             ("lemma_sound", "killed-by-proof"),
+            ("method_contradictory", "vacuous"),
+            ("method_sound", "killed-by-proof"),
+            ("method_step_contradictory", "vacuous"),
+            ("method_step_sound", "killed-by-proof"),
+            ("method_with_body", "killed-by-proof"),
         ]
     );
 }
