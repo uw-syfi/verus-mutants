@@ -114,6 +114,7 @@ fn into_mutant(
         expected_occurrences: 1,
         detail: None,
         scope: None,
+        branch: None,
         before_reveals: None,
         needs_package: false,
         inline: Vec::new(),

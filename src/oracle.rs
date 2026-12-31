@@ -641,7 +641,11 @@ pub fn execute_vacuity_batch(
     places.dedup_by_key(|p| (&p.file, &p.inline));
     let modules: Vec<_> = places.iter().map(|p| probe_module(source, p)).collect();
     let template = scope_to_modules(template, &modules);
-    let command = expand(&template, &scoped, worker);
+    let mut command = expand(&template, &scoped, worker);
+    if first.is_branch() {
+        all_errors(&mut command);
+    }
+    let places = planted_places(texts, probes);
     // The first run in a worker's target builds the dependencies, as a baseline does.
     let (raw, reading) = ask(
         source,
@@ -654,11 +658,16 @@ pub fn execute_vacuity_batch(
     let share = raw.elapsed_seconds / probes.len() as f64;
     Ok(probes
         .iter()
-        .map(|probe| {
+        .zip(places)
+        .map(|(probe, place)| {
             // The probe's assertion follows the replaced text (the opening brace or the last header).
             let at = line_of(texts, probe, probe.end);
             let lines = probe_lines(texts, probe);
-            let found = verdict::vacuity(probe, at, lines, &reading, &raw.output);
+            let found = if probe.is_branch() {
+                verdict::branch(probe, place, lines, &reading, &raw.output)
+            } else {
+                verdict::vacuity(probe, at, lines, &reading, &raw.output)
+            };
             let raw = RawExecution {
                 elapsed_seconds: share,
                 ..raw.clone()
@@ -669,6 +678,46 @@ pub fn execute_vacuity_batch(
 }
 
 type Texts = std::collections::BTreeMap<std::path::PathBuf, String>;
+
+/// How many errors Verus says of one function in a run of branch probes: it stops at the second otherwise, and a branch
+/// whose probe was not reached by then would look like one that nothing reaches.
+const ERRORS_A_FUNCTION: usize = 10_000;
+
+/// Has Verus say every error of a function.
+fn all_errors(command: &mut Vec<String>) {
+    const FLAG: &str = "--multiple-errors";
+    if let Some(at) = command.iter().position(|part| part == FLAG) {
+        command.drain(at..command.len().min(at + 2));
+    }
+    if !command.iter().any(|part| part == "--") {
+        command.push("--".into());
+    }
+    command.extend([FLAG.into(), ERRORS_A_FUNCTION.to_string()]);
+}
+
+/// The line and the columns (first, last; from 1) of each probe's assertion in the text with all `probes` in it, which
+/// come in the order of their files and places. Several can stand on one line.
+fn planted_places(texts: &Texts, probes: &[Mutant]) -> Vec<(usize, (usize, usize))> {
+    let mut planted: std::collections::BTreeMap<&std::path::Path, (usize, String)> =
+        std::collections::BTreeMap::new();
+    probes
+        .iter()
+        .map(|probe| {
+            let clean = texts.get(&probe.file).map_or("", String::as_str);
+            let (from, text) = planted.entry(&probe.file).or_default();
+            text.push_str(clean.get(*from..probe.start).unwrap_or(""));
+            let at = text.len() + probe.replacement.find(ASSERTION).unwrap_or(0);
+            text.push_str(&probe.replacement);
+            *from = probe.end;
+            let line = text[..at].matches('\n').count() + 1;
+            let column = text[..at].chars().rev().take_while(|&c| c != '\n').count() + 1;
+            (line, (column, column + ASSERTION.len()))
+        })
+        .collect()
+}
+
+/// What every probe plants.
+const ASSERTION: &str = "assert(false);";
 
 /// The line of `offset` in the text of `probe`'s file, from 1; 0 when there is none.
 fn line_of(texts: &Texts, probe: &Mutant, offset: usize) -> usize {
@@ -691,7 +740,7 @@ const NO_SUCH_FUNCTION: &str = "verus_mutants_no_such_function";
 /// build: Verus reported results and refused nothing in it, or did not know its
 /// module.
 pub fn maybe_not_in_build(execution: &Execution) -> bool {
-    execution.outcome == Outcome::Vacuous || module_unknown(execution)
+    matches!(execution.outcome, Outcome::Vacuous | Outcome::Unreached) || module_unknown(execution)
 }
 
 /// Verus did not know a module of the run, so it judged no probe of it.
@@ -710,7 +759,7 @@ pub fn uncompilable(probe: &Mutant) -> Mutant {
     let mut out = probe.clone();
     out.replacement = out
         .replacement
-        .replace("assert(false);", &format!("{NO_SUCH_FUNCTION}();"));
+        .replace(ASSERTION, &format!("{NO_SUCH_FUNCTION}();"));
     out
 }
 
@@ -761,7 +810,10 @@ pub fn ran_into_rlimit(execution: &Execution) -> bool {
 /// such, or `first` when it has none.
 pub fn asked_again(first: Execution, second: Execution, how: &str) -> Execution {
     let elapsed_seconds = first.elapsed_seconds + second.elapsed_seconds;
-    if !matches!(second.class, Class::RefusedByProof | Class::Vacuous) {
+    if !matches!(
+        second.class,
+        Class::RefusedByProof | Class::Vacuous | Class::Unreached
+    ) {
         return Execution {
             elapsed_seconds,
             ..first
@@ -1028,6 +1080,7 @@ mod tests {
             expected_occurrences: 1,
             detail: None,
             scope: None,
+            branch: None,
             before_reveals: None,
             needs_package: false,
             inline: Vec::new(),

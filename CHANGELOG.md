@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.22.0
+
+- New probe `--operator unreached-branch`: an assertion of `false` at the entry of each `match` arm, `if` or `else` block and `else` of a `let`, in exec and proof functions. One that verifies is `unreached`: nothing reaches the
+  branch, so what is proved in it is proved of nothing. All branches of a file are asked in one run. Never implied; a run with such a finding ends with 5, as one with a vacuous requires does. A branch that says itself that
+  nothing reaches it (`unreached()`, `assert(false)`) is printed and not asked.
+
 ## 0.21.0
 
 - Discovery reads a file whose plain code has one of Verus's keywords for a name (a field `exec`), as `plain` did already. Before, `run` and `list` skipped such a file whole, with a warning, so no requires in it was probed.

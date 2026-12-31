@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [record, verdict_verus_e2e, planted_verus_e2e, manual_verus_e2e, vacuity_e2e, redundancy_e2e, atomic_e2e]
+        part: [record, verdict_verus_e2e, planted_verus_e2e, manual_verus_e2e, vacuity_e2e, unreached_e2e, redundancy_e2e, atomic_e2e]
         verus:
           - release: 0.2026.07.18.3a4d30b
             sha256: 7097a91ea4bf5896a418d90743626cbe5c085ce5ef8a64ed8d84c0aa5e49ac55

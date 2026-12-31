@@ -182,7 +182,7 @@ depends_on = ["baseline", "cargo", "compiled", "config", "discover", "edits", "i
 [[forbid]]
 name = "verus-syntax"
 patterns = ["verus_syn"]
-allow = ["src/discover.rs", "src/gate.rs", "src/imports.rs", "src/modules.rs"]
+allow = ["src/discover.rs", "src/discover/branches.rs", "src/gate.rs", "src/imports.rs", "src/modules.rs"]
 
 # Oracle commands must stop their whole process group on timeout; waiting on a
 # child anywhere else would bring back orphaned verifier processes.

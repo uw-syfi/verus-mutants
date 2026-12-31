@@ -104,6 +104,10 @@ pub fn publish(root: &Path, summary: &RunSummary, json_stdout: bool) -> Result<(
             count(Outcome::Vacuous)
         );
         println!(
+            "  {} unreached (branches that nothing reaches)",
+            count(Outcome::Unreached)
+        );
+        println!(
             "  {} not judged (a cfg leaves the function out of the build)",
             count(Outcome::NotInBuild)
         );
@@ -153,6 +157,7 @@ pub fn publish(root: &Path, summary: &RunSummary, json_stdout: bool) -> Result<(
         );
         print_section("Redundant", summary, Outcome::Redundant);
         print_section("Vacuous requires", summary, Outcome::Vacuous);
+        print_section("Unreached branches", summary, Outcome::Unreached);
         print_section("Not judged, not in the build", summary, Outcome::NotInBuild);
         print_section("Timed out", summary, Outcome::Timeout);
         print_section(
