@@ -485,15 +485,26 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     // A run that names its planted controls is one part of a listed whole: it asks nothing about the others.
     let named: BTreeSet<&str> = selected_ids.iter().map(String::as_str).collect();
     let only = (selection == Selection::PlantedOnly && !named.is_empty()).then_some(&named);
-    // Which of some files have a vacuity probe is a question about these files alone: no other is read.
-    let probes_of_files = select_only
-        && selection == Selection::AutomaticOnly
+    // The vacuity probes of some files are a question about these files alone: no other is read. In a workspace of 4,600
+    // files the search took a minute of each run, however few it was asked about.
+    let probes_of_files = selection == Selection::AutomaticOnly
         && !selected_files.is_empty()
         && matches!(selected_operators, [one] if one == crate::model::VACUITY_OPERATOR);
     let mut mutants = if probes_of_files {
-        let files = selected_files.iter().cloned().collect();
+        let files: BTreeSet<PathBuf> = selected_files.iter().cloned().collect();
         let packages = cargo::workspace_packages(root)?;
-        discover::vacuity_probes(root, &packages, &loaded.config, &files)?
+        let mut probes = discover::vacuity_probes(root, &packages, &loaded.config, &files)?;
+        if !select_only {
+            check_before_reveals(&loaded)?; // a stale entry stops this run as it stops one over all files
+            let listed = &loaded.config.verification.vacuity_before_reveals;
+            let of_these = |entry: &&String| {
+                let file = entry.split_once("::").map(|(file, _)| Path::new(file));
+                file.is_some_and(|file| files.contains(file))
+            };
+            let mine: Vec<String> = listed.iter().filter(of_these).cloned().collect();
+            ask_before_reveals(root, &mut probes, &mine)?;
+        }
+        probes
     } else {
         discover_since(&loaded, selection, None, only)?
     };

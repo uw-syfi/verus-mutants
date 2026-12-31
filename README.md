@@ -791,9 +791,10 @@ requires asked has to fail on that line.
 
 `run .. --select-only` answers which of these a selection has before any build:
 it prints `N mutant(s) selected, none run`, or `no mutants in the selected
-packages, files or diff`, exits 0, and writes nothing. With `--automatic-only
---operator vacuous-requires --file ..` it reads the named files alone, so it
-takes seconds in a large workspace, and names only those as not read.
+packages, files or diff`, exits 0, and writes nothing.
+
+With `--automatic-only --operator vacuous-requires --file ..` a run, and this
+question, read the named files alone, and name only those as not read.
 
 ### Probe of the branches
 
