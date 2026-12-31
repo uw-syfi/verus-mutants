@@ -268,6 +268,8 @@ pub struct RunOptions<'a> {
     pub worker_root: Option<&'a Path>,
     /// Fail when a clean run does not say what it verified.
     pub verified_baselines: bool,
+    /// Say how many mutants the selection has, and nothing more.
+    pub select_only: bool,
 }
 
 /// `--shard`'s value: `K/N` with 1 <= K <= N.
@@ -447,6 +449,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         together,
         worker_root,
         verified_baselines,
+        select_only,
     } = options;
     anyhow::ensure!(jobs > 0, "--jobs must be greater than zero");
     anyhow::ensure!(
@@ -469,7 +472,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         can_share(&loaded.config)?;
     }
     let root = &loaded.root;
-    if !baseline_only {
+    if !baseline_only && !select_only {
         // The verdicts of an earlier run must not stand there as those of this one, should it end before it has any.
         report::forget(root)?;
     }
@@ -477,10 +480,25 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     // A run that names its planted controls is one part of a listed whole: it asks nothing about the others.
     let named: BTreeSet<&str> = selected_ids.iter().map(String::as_str).collect();
     let only = (selection == Selection::PlantedOnly && !named.is_empty()).then_some(&named);
-    let mut mutants = discover_since(&loaded, selection, None, only)?;
+    // Which of some files have a vacuity probe is a question about these files alone: no other is read.
+    let probes_of_files = select_only
+        && selection == Selection::AutomaticOnly
+        && !selected_files.is_empty()
+        && matches!(selected_operators, [one] if one == crate::model::VACUITY_OPERATOR);
+    let mut mutants = if probes_of_files {
+        let files = selected_files.iter().cloned().collect();
+        let packages = cargo::workspace_packages(root)?;
+        discover::vacuity_probes(root, &packages, &loaded.config, &files)?
+    } else {
+        discover_since(&loaded, selection, None, only)?
+    };
     // An operator is known if it finds a mutant anywhere in the workspace: a selected package
     // or file where it finds none is an empty selection, not a misspelt operator.
-    let known_operators: BTreeSet<String> = mutants.iter().map(|m| m.operator.clone()).collect();
+    let mut known_operators: BTreeSet<String> =
+        mutants.iter().map(|m| m.operator.clone()).collect();
+    if probes_of_files {
+        known_operators.insert(crate::model::VACUITY_OPERATOR.to_owned());
+    }
     retain_packages(&mut mutants, root, selected_packages)?;
     let discovered = mutants.clone();
     if !selected_ids.is_empty() {
@@ -566,6 +584,10 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
             println!("no mutants in shard {shard}/{of}");
             return Ok(());
         }
+    }
+    if select_only {
+        println!("{} mutant(s) selected, none run", mutants.len());
+        return Ok(());
     }
     let digest = source_digest(root)?;
     let mut baselines = Vec::new();

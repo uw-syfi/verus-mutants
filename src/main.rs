@@ -284,6 +284,9 @@ struct RunArgs {
     /// Give each class of failure an exit status of its own (README, "Exit status"). Without it every failed run exits with 1.
     #[arg(long)]
     class_exit_codes: bool,
+    /// Say how many mutants the selection has, and build, run and write nothing.
+    #[arg(long, conflicts_with = "baseline_only")]
+    select_only: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -355,6 +358,7 @@ fn run(cli: Cli) -> Result<()> {
             worker_root: None,
             require_verified_baselines: false,
             class_exit_codes: false,
+            select_only: false,
         }))
     }) {
         Command::List(args) => {
@@ -470,6 +474,7 @@ fn run(cli: Cli) -> Result<()> {
             together: args.together,
             worker_root: args.worker_root.as_deref(),
             verified_baselines: args.require_verified_baselines,
+            select_only: args.select_only,
         }),
     }
 }
