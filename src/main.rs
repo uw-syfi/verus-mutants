@@ -70,6 +70,18 @@ enum Command {
     Plain(PlainArgs),
 }
 
+/// `PACKAGE=WHERE`, neither of them empty.
+fn clean_proved(text: &str) -> Result<(String, String), String> {
+    match text.split_once('=') {
+        Some((package, place)) if !package.is_empty() && !place.trim().is_empty() => {
+            Ok((package.to_owned(), place.to_owned()))
+        }
+        _ => {
+            Err("expected PACKAGE=WHERE: which package, and where its clean code was proved".into())
+        }
+    }
+}
+
 #[derive(Debug, clap::Args)]
 #[command(group = clap::ArgGroup::new("which").required(true).multiple(true))]
 struct ConvertArgs {
@@ -281,6 +293,10 @@ struct RunArgs {
     /// does: such a run does not say that the clean source verifies.
     #[arg(long)]
     require_verified_baselines: bool,
+    /// The clean code of PACKAGE is proved already, at WHERE: an automatic or manual mutant of it is asked with no baseline first.
+    /// The caller answers for it that this is the same source, by the same Verus; the report and the summary say WHERE.
+    #[arg(long = "clean-proved", value_name = "PACKAGE=WHERE", value_parser = clean_proved, conflicts_with = "require_verified_baselines")]
+    clean_proved: Vec<(String, String)>,
     /// Give each class of failure an exit status of its own (README, "Exit status"). Without it every failed run exits with 1.
     #[arg(long)]
     class_exit_codes: bool,
@@ -357,6 +373,7 @@ fn run(cli: Cli) -> Result<()> {
             together: false,
             worker_root: None,
             require_verified_baselines: false,
+            clean_proved: Vec::new(),
             class_exit_codes: false,
             select_only: false,
         }))
@@ -474,6 +491,7 @@ fn run(cli: Cli) -> Result<()> {
             together: args.together,
             worker_root: args.worker_root.as_deref(),
             verified_baselines: args.require_verified_baselines,
+            clean_proved: &args.clean_proved,
             select_only: args.select_only,
         }),
     }

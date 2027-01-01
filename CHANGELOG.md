@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.26.0
+
+- `run --clean-proved PACKAGE=WHERE`: the clean code of this package is proved already, so its automatic and manual mutants are asked with no baseline first. The caller answers for it that it is the same source under the same Verus; the
+  report and `baselines` in the summary (`proved_at`) say where. For a campaign that is spread over several jobs: each proved the same crate anew, 320 s for one change of 200 s.
+
 ## 0.25.1
 
 - `run -p PACKAGE --operator NAME`, where another package alone has edits of that operator, is an empty selection again. 0.25.0 read the package alone and refused the name as one that no operator has.

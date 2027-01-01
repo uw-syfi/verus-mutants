@@ -910,7 +910,8 @@ invariants may be open at once), `atomic`, `bit-vector`, `compute` (`by (compute
 baseline that fails ends the run with no verdict, and the summary of an earlier run is taken away when a run starts. A Verus
 baseline must report at least one verified function and no error. The baseline of planted controls and of the redundancy campaign may also be a
 command that does not verify (an `echo`, `--no-verify`), for a source that was verified before: its `verified` is `null`, the report says so,
-and `--require-verified-baselines` refuses it. That the baseline has the flags of the mutants' own commands is up to the configuration; the
+and `--require-verified-baselines` refuses it. `run --clean-proved PACKAGE=WHERE` leaves out the baseline of an automatic or manual
+mutant's package that was proved before: the caller answers for the same source and the same Verus, and `proved_at` says where. That the baseline has the flags of the mutants' own commands is up to the configuration; the
 built-in commands do. A focused test baseline must pass at least `required_test_count` tests, or one test by default. A vacuity
 probe has no baseline and needs none.
 

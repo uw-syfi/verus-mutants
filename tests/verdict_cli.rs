@@ -309,3 +309,51 @@ fn kept_runs_are_read_again() {
         "{moved}"
     );
 }
+
+/// `--clean-proved`: a package whose clean code was proved elsewhere has no baseline, and the report and the summary say
+/// where. The verdicts are as ever. A word for another package, or one without a place, leaves the baseline or is refused.
+#[test]
+fn a_clean_source_that_was_proved_elsewhere_is_not_proved_again() {
+    let project =
+        project("baseline_command = [\"sh\", \"-c\", \"echo ran >> $RAN; sh verus.sh\"]\n");
+    let root = project.path();
+    // Outside of the project, which each worker copies.
+    let outside = tempfile::tempdir().unwrap();
+    let list = outside.path().join("ran");
+    let ran = || {
+        fs::read_to_string(&list)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let run = |id: &str, more: &[&str]| {
+        let args = ["run", "--manual-only", "--mutant", id, "--class-exit-codes"];
+        tool(
+            root,
+            &[&args[..], more].concat(),
+            &[("RAN", list.to_str().unwrap())],
+        )
+    };
+    for (id, code) in [("M-2", 0), ("M-3", 3)] {
+        let output = run(id, &["--clean-proved", "app=main at 1234"]);
+        assert_eq!(output.status.code(), Some(code), "{}", text(&output));
+        assert!(text(&output).contains("baseline of app: not run, proved at main at 1234"));
+        let clean = &summary(root)["baselines"][0];
+        assert_eq!(clean["proved_at"], "main at 1234");
+        assert_eq!(clean["verified"], serde_json::Value::Null);
+    }
+    assert_eq!(ran(), 0);
+    let other = run("M-2", &["--clean-proved", "another=main at 1234"]);
+    assert_eq!(other.status.code(), Some(0), "{}", text(&other));
+    assert!(text(&other).contains("baseline of app: 4 verified, 0 errors"));
+    assert!(summary(root)["baselines"][0].get("proved_at").is_none());
+    for refused in [
+        &["--clean-proved", "app"][..],
+        &["--clean-proved", "app="],
+        &["--clean-proved", "=main"],
+        &["--clean-proved", "app=main", "--require-verified-baselines"],
+    ] {
+        assert_eq!(run("M-2", refused).status.code(), Some(2), "{refused:?}");
+    }
+    assert_eq!(ran(), 1);
+}

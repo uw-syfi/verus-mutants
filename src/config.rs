@@ -98,6 +98,9 @@ pub struct VerificationConfig {
     /// The messages, each whole, that the project's own `#[verifier::custom_err("..")]` put in place of Verus's. An error with
     /// one of them is a failed proof obligation of kind `custom`; with any other unknown message it is no refusal.
     pub proof_messages: Vec<String>,
+    /// `run --clean-proved`, never of the file: package -> where its clean code was proved, so no baseline of it runs.
+    #[serde(skip)]
+    pub clean_proved: std::collections::BTreeMap<String, String>,
 }
 
 impl VerificationConfig {
@@ -129,6 +132,7 @@ impl Default for VerificationConfig {
             baseline_timeout_seconds: None,
             structured_output: true,
             proof_messages: Vec::new(),
+            clean_proved: std::collections::BTreeMap::new(),
         }
     }
 }

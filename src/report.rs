@@ -132,9 +132,10 @@ pub fn publish(root: &Path, summary: &RunSummary, json_stdout: bool) -> Result<(
             }
         }
         for clean in &summary.baselines {
-            let said = match clean.verified {
-                Some(verified) => format!("{verified} verified, 0 errors"),
-                None => "passed, and did not say what it verified".into(),
+            let said = match (clean.verified, &clean.proved_at) {
+                (_, Some(place)) => format!("not run, proved at {place}"),
+                (Some(verified), None) => format!("{verified} verified, 0 errors"),
+                (None, None) => "passed, and did not say what it verified".into(),
             };
             println!("  baseline of {}: {said}", clean.package);
         }

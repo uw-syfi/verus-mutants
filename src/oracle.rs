@@ -893,6 +893,7 @@ pub fn baseline(
         verified: said.then_some(verified),
         errors: said.then_some(errors),
         log: log.to_path_buf(),
+        proved_at: None,
     };
     if let Some(verified) = clean.verified {
         eprintln!("baseline of {package}: {verified} verified, 0 errors");
