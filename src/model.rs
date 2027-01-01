@@ -406,6 +406,9 @@ pub struct CleanRun {
     pub verified: Option<usize>,
     pub errors: Option<usize>,
     pub log: PathBuf,
+    /// `run --clean-proved`: no run at all, for the caller said that the clean source was proved there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proved_at: Option<String>,
 }
 
 /// One edit of the `plain` campaign: `mutant` changes code outside `verus!`.

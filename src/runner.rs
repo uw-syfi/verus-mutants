@@ -272,6 +272,8 @@ pub struct RunOptions<'a> {
     pub worker_root: Option<&'a Path>,
     /// Fail when a clean run does not say what it verified.
     pub verified_baselines: bool,
+    /// `--clean-proved`: packages whose clean code was proved elsewhere, and where.
+    pub clean_proved: &'a [(String, String)],
     /// Say how many mutants the selection has, and nothing more.
     pub select_only: bool,
 }
@@ -457,6 +459,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
         together,
         worker_root,
         verified_baselines,
+        clean_proved,
         select_only,
     } = options;
     anyhow::ensure!(jobs > 0, "--jobs must be greater than zero");
@@ -479,6 +482,7 @@ pub fn run(options: RunOptions<'_>) -> Result<()> {
     if together {
         can_share(&loaded.config)?;
     }
+    loaded.config.verification.clean_proved = clean_proved.iter().cloned().collect();
     let root = &loaded.root;
     if !baseline_only && !select_only {
         // The verdicts of an earlier run must not stand there as those of this one, should it end before it has any.
@@ -1945,6 +1949,23 @@ fn execute_worker(
     let commands = baseline_commands(&judged, verification, worker, dependents)?;
     let mut clean = Vec::new();
     for (key, baseline) in dependencies_first(&commands, dependents) {
+        let package = &baseline.package;
+        // A baseline that is another command (a test, a script) is no proof of the package.
+        let proved = (baseline.kind == crate::model::OracleKind::Verus)
+            .then(|| verification.clean_proved.get(package))
+            .flatten();
+        if let Some(place) = proved {
+            eprintln!("worker {worker} baseline of {package}: not run, proved at {place}");
+            clean.push(CleanRun {
+                package: package.clone(),
+                command: Vec::new(),
+                verified: None,
+                errors: None,
+                log: PathBuf::new(),
+                proved_at: Some(place.clone()),
+            });
+            continue;
+        }
         if place.root.is_some() && baseline.kind == crate::model::OracleKind::Verus {
             let dir = place.package_dirs.get(&baseline.package).with_context(|| {
                 format!(
